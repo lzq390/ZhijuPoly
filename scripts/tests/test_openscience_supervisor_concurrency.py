@@ -162,7 +162,7 @@ class Started(threading.Thread):
 
 
 class ColdStartLockScopeTest(unittest.TestCase):
-    """Owners share admission, but one cold start's readiness wait holds only its own workspace."""
+    """Owners share admission, but a readiness probe holds only its own workspace."""
 
     def setUp(self):
         directory = TemporaryDirectory()
@@ -173,7 +173,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
                          "max_active": 2, "idle_seconds": 1800}
         registry.save()
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
-        self.entered, self.release, self.fail_readiness = threading.Event(), threading.Event(), False
+        self.entered, self.gates, self.entries = {}, {}, []
+        self.probe_failures, self.cleanup_failures = {}, set()
         test = self
 
         def resource(ws, role):
@@ -190,14 +191,17 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 test.containers[(ws.row["id"], role)] = {"state": "running", "id": ws.user + "-" + role}
 
         def ready(ws, fixture, backend):
-            if ws.user == "test-user-a":
-                test.entered.set()
-                assert test.release.wait(5), "test did not release A's readiness probe"
-                if test.fail_readiness:
-                    ws.row["last_readiness_failure"] = {"probe_result": "URLError"}
-                    raise manager.Problem("Workspace readiness failed: synthetic")
+            test.entered.setdefault(ws.user, threading.Event()).set()
+            gate = test.gates.get(ws.user)
+            if gate is not None:
+                assert gate.wait(5), "test did not release the readiness probe"
+            if ws.user in test.probe_failures:
+                ws.row["last_readiness_failure"] = test.probe_failures[ws.user]
+                raise manager.Problem("Workspace readiness failed: synthetic")
 
         def remove_pair(ws, **_):
+            if ws.user in test.cleanup_failures:
+                raise manager.Problem("Docker rm failed: synthetic")
             test.removed.append(ws.user)
             for role in ("backend", "fixture"):
                 test.containers.pop((ws.row["id"], role), None)
@@ -211,16 +215,38 @@ class ColdStartLockScopeTest(unittest.TestCase):
         def admit(registry, ws):
             test.admissions.append((ws.user, {key[0] for key in test.containers if key[1] == "backend"}))
 
-        for name, value in (("verify_template_files", lambda ws: None), ("prepare_volume", prepare_volume),
+        def verify_template_files(ws):
+            test.entries.append(ws.user)
+
+        for name, value in (("verify_template_files", verify_template_files), ("prepare_volume", prepare_volume),
                             ("verify_pair", lambda ws, *a, **k: None), ("resource", resource),
                             ("create_pair", create_pair), ("ready", ready), ("remove_pair", remove_pair),
                             ("state", state)):
             patcher = patch.object(manager.Workspace, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(manager.Registry, "admit", admit)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.admit = patch.object(manager.Registry, "admit", admit)
+        self.admit.start()
+        self.addCleanup(self.admit.stop)
+        self.threads = []
+        # Cleanups run last-in first-out: release and join probes before the patches stop.
+        self.addCleanup(self.finish_threads)
+
+    def finish_threads(self):
+        for gate in self.gates.values():
+            gate.set()
+        for thread in self.threads:
+            thread.join(10)
+
+    def start(self, command, user):
+        thread = Started(self.run_command, command, user)
+        self.threads.append(thread)
+        return thread
+
+    def gate(self, user):
+        self.gates[user] = threading.Event()
+        self.entered[user] = threading.Event()
+        return self.gates[user]
 
     def run_command(self, command, user):
         return manager.execute(SimpleNamespace(state_dir=self.root, command=command,
@@ -239,15 +265,20 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 self.assertTrue(available, name)
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
+    def assert_workspace_lock(self, user, kind, held):
+        with manager.workspace_lock(self.root, "dev-m1", user, kind=kind, blocking=False) as owned:
+            self.assertEqual(owned, not held, (user, kind))
+
     def test_other_owner_starts_and_saves_while_a_cold_start_waits_for_readiness(self):
-        a = Started(self.run_command, "ensure", "test-user-a")
-        self.assertTrue(self.entered.wait(5))
-        # A holds its own workspace and the shared configuration lock, not lifecycle.
+        release = self.gate("test-user-a")
+        a = self.start("ensure", "test-user-a")
+        self.assertTrue(self.entered["test-user-a"].wait(5))
+        # A holds its workspace, its probe marker and the shared configuration lock, not lifecycle.
         self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
         self.assert_lock("supervisor.lock", fcntl.LOCK_EX, False)
-        with manager.workspace_lock(self.root, "dev-m1", "test-user-a", blocking=False) as owned:
-            self.assertFalse(owned)
-        b = Started(self.run_command, "ensure", "test-user-b")
+        self.assert_workspace_lock("test-user-a", "lock", True)
+        self.assert_workspace_lock("test-user-a", "probe", True)
+        b = self.start("ensure", "test-user-b")
         b.join(5)
         self.assertFalse(b.is_alive())
         self.assertIsNone(b.error)
@@ -257,12 +288,12 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertIn(("test-user-b", {a_id}), self.admissions)
         touched = time.time()
         self.assertEqual(self.run_command("touch", "test-user-b")["state"], "running")
-        # A second request for A queues behind A's start and then reuses it.
-        again = Started(self.run_command, "ensure", "test-user-a")
+        # A second request for A waits on A's workspace lock without entering ensure.
+        again = self.start("ensure", "test-user-a")
         again.join(0.3)
         self.assertTrue(again.is_alive())
-        self.assertTrue(a.is_alive())
-        self.release.set()
+        self.assertEqual(self.entries.count("test-user-a"), 1)
+        release.set()
         a.join(5)
         again.join(5)
         self.assertIsNone(a.error)
@@ -270,19 +301,62 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual((a.result["state"], a.result["generation"]), ("running", 1))
         self.assertEqual((again.result["state"], again.result["generation"]), ("running", 1))
         self.assertEqual(self.created, ["test-user-a", "test-user-b"])
+        self.assert_workspace_lock("test-user-a", "probe", False)
         # A's result was applied to a fresh registry copy without losing B's writes.
         a_row, b_row = self.row("test-user-a"), self.row("test-user-b")
         self.assertEqual((a_row["generation"], a_row["failed_starts"], a_row["retry_after"]), (1, 0, 0))
         self.assertEqual((b_row["generation"], b_row["failed_starts"]), (1, 0))
         self.assertGreaterEqual(b_row["last_activity"], touched)
 
+    def test_cold_start_returns_while_another_owners_running_probe_still_waits(self):
+        self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        probe_b = self.gate("test-user-b")
+        b = self.start("ensure", "test-user-b")
+        self.assertTrue(self.entered["test-user-b"].wait(5))
+        # B probes its running pair holding only its own workspace and probe marker.
+        self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+        self.assert_workspace_lock("test-user-b", "probe", True)
+        a = self.start("ensure", "test-user-a")
+        a.join(5)
+        self.assertFalse(a.is_alive())
+        self.assertIsNone(a.error)
+        self.assertEqual(a.result["state"], "running")
+        self.assertTrue(b.is_alive())
+        probe_b.set()
+        b.join(5)
+        self.assertIsNone(b.error)
+        self.assertEqual((b.result["state"], b.result["generation"]), ("running", 1))
+        self.assertEqual(self.created, ["test-user-b", "test-user-a"])
+
+    def test_operator_restart_probes_without_holding_other_owners(self):
+        self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        b_ws = manager.Registry(self.root).workspace("dev-m1", "test-user-b")
+        b_ws.control.mkdir(parents=True, exist_ok=True)
+        before = self.row("test-user-b")["last_activity"]
+        probe_b = self.gate("test-user-b")
+        with patch.object(manager, "docker", return_value=""), \
+                patch.object(manager.Workspace, "activity", lambda ws, *a: None), \
+                patch.object(manager.Workspace, "retire_generation", lambda ws: None), \
+                patch.object(manager.Workspace, "rotate_credential", lambda ws: None):
+            restart = self.start("restart", "test-user-b")
+            self.assertTrue(self.entered["test-user-b"].wait(5))
+            self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+            self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
+            probe_b.set()
+            restart.join(5)
+        self.assertIsNone(restart.error)
+        self.assertEqual(restart.result["state"], "running")
+        self.assertGreater(self.row("test-user-b")["last_activity"], before)
+        self.assertFalse((b_ws.control / "draining").exists())
+
     def test_failed_readiness_is_recorded_after_relocking_and_keeps_other_owner_rows(self):
-        self.fail_readiness = True
-        a = Started(self.run_command, "ensure", "test-user-a")
-        self.assertTrue(self.entered.wait(5))
+        release = self.gate("test-user-a")
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError"}
+        a = self.start("ensure", "test-user-a")
+        self.assertTrue(self.entered["test-user-a"].wait(5))
         self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         before = time.time()
-        self.release.set()
+        release.set()
         a.join(5)
         self.assertIsInstance(a.error, manager.Problem)
         self.assertIn("synthetic", str(a.error))
@@ -294,6 +368,50 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual((b_row["generation"], b_row["failed_starts"]), (1, 0))
         self.assertEqual(self.run_command("status", "test-user-b")["state"], "running")
 
+    def test_failed_cleanup_keeps_the_probe_error_and_its_saved_diagnostics(self):
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError", "exit_code": 132}
+        self.cleanup_failures.add("test-user-a")
+        before = time.time()
+        with self.assertRaises(manager.Problem) as caught:
+            self.run_command("ensure", "test-user-a")
+        message = str(caught.exception)
+        self.assertIn("Workspace readiness failed: synthetic", message)
+        self.assertIn("Docker rm failed: synthetic", message)
+        self.assertIn("synthetic", str(caught.exception.__cause__))
+        row = self.row("test-user-a")
+        self.assertEqual(row["last_readiness_failure"], {"probe_result": "URLError", "exit_code": 132})
+        self.assertEqual(row["failed_starts"], 1)
+        self.assertGreater(row["retry_after"], before)
+        self.assert_workspace_lock("test-user-a", "probe", False)
+
+    def test_single_slot_admission_reclaims_a_stopped_pair_behind_a_queued_request(self):
+        self.admit.stop()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = 1
+        registry.save()
+        stopped = registry.workspace("dev-m1", "test-user-b", create=True)
+        self.containers[(stopped.row["id"], "backend")] = {"state": "exited", "id": "b"}
+        self.containers[(stopped.row["id"], "fixture")] = {"state": "running", "id": "f"}
+
+        def residents(registry):
+            return {key[0] for key in self.containers}
+
+        with patch.object(manager.Registry, "resident_ids", residents), \
+                patch.object(manager, "host_available_mib", return_value=1 << 30), \
+                patch.object(manager.Workspace, "volume_free_mib", lambda ws: 1 << 30):
+            # B's probe is in flight: its pair stays charged and A is refused.
+            with manager.workspace_lock(self.root, "dev-m1", "test-user-b", kind="probe") as owned:
+                self.assertTrue(owned)
+                with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                    self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removed, [])
+            # B's status only queues behind the lifecycle lock: A reclaims the stopped pair.
+            with manager.workspace_lock(self.root, "dev-m1", "test-user-b") as owned:
+                self.assertTrue(owned)
+                self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-b"])
+        self.assertEqual(self.created, ["test-user-a"])
+
     def test_registry_writes_are_refused_while_the_lifecycle_lock_is_released(self):
         with manager.locked_registry(self.root, False, operation="ensure",
                                      workspace=("dev-m1", "test-user-a")) as registry:
@@ -304,21 +422,12 @@ class ColdStartLockScopeTest(unittest.TestCase):
         with self.assertRaisesRegex(manager.Problem, "lifecycle operations"):
             with manager.locked_registry(self.root, False, operation="set-capacity", workspace=("dev-m1", "x-y")):
                 pass
-
-    def test_reconciliation_never_reclaims_a_pair_whose_owner_holds_its_workspace(self):
-        registry = manager.Registry(self.root)
-        starting = registry.workspace("dev-m1", "test-user-b", create=True)
-        candidate = registry.workspace("dev-m1", "test-user-a", create=True)
-        self.containers[(starting.row["id"], "backend")] = {"state": "exited", "id": "b"}
-        self.containers[(starting.row["id"], "fixture")] = {"state": "running", "id": "f"}
-        residents = {starting.row["id"]}
-        with patch.object(manager.Registry, "resident_ids", return_value=residents):
-            with manager.workspace_lock(self.root, "dev-m1", "test-user-b") as owned:
-                self.assertTrue(owned)
-                self.assertEqual(registry.reconcile_residents(residents, candidate.row["id"]), residents)
-            self.assertEqual(self.removed, [])
-            registry.reconcile_residents(residents, candidate.row["id"])
-        self.assertEqual(self.removed, ["test-user-b"])
+        with self.assertRaisesRegex(manager.Problem, "requires the lifecycle lock"):
+            manager.Registry(self.root).workspace("dev-m1", "test-user-a", create=True).ensure(unlocked_readiness=True)
+        self.assertEqual(self.created, [])
+        with self.assertRaisesRegex(manager.Problem, "Unsupported workspace environment"):
+            manager.execute(SimpleNamespace(state_dir=self.root, command="status", environment="Dev_M1",
+                                            user_id="test-user-a"))
 
 
 class SupervisorWorkerTest(unittest.TestCase):

@@ -628,10 +628,11 @@ class Registry:
         for binding in self.bindings():
             if binding.row["id"] == candidate or binding.row["id"] not in residents:
                 continue
-            # A starting owner waits for readiness outside the lifecycle lock but keeps
-            # its workspace lock. Its created pair stays charged and is never reclaimed.
-            with workspace_lock(self.root, binding.env, binding.user, blocking=False) as owned:
-                if not owned:
+            # A readiness probe runs without the lifecycle lock but holds its owner's probe
+            # marker; that pair stays charged and is never reclaimed. Requests that merely
+            # queue for the lifecycle lock hold only the workspace lock and do not block this.
+            with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
+                if not idle:
                     continue
                 backend = binding.resource("backend")
                 if backend and backend["state"] not in stopped:
@@ -1059,6 +1060,8 @@ class Workspace:
         return True
 
     def ensure(self, *, unlocked_readiness=False):
+        if unlocked_readiness and not (self.registry.locks and self.registry.locks.lifecycle_held):
+            raise Problem("An unlocked readiness probe requires the lifecycle lock")
         self.verify_template_files()
         backend, fixture = self.resource("backend"), self.resource("fixture")
         if backend and fixture and backend["state"] == fixture["state"] == "running":
@@ -1066,6 +1069,11 @@ class Workspace:
             if not self.resource("volume") or not self.row["initialized"]:
                 raise Problem("Active workspace storage is inconsistent with its registry")
             (self.control / "draining").unlink(missing_ok=True)
+            if unlocked_readiness:
+                current, failure = self.probe_unlocked(fixture, backend)
+                if failure is not None:
+                    raise failure
+                return current.state()
             self.ready(fixture, backend)
             return self.state()
         if self.row["retry_after"] > time.time():
@@ -1098,50 +1106,61 @@ class Workspace:
             self.verify_pair(backend, fixture)
             if not unlocked_readiness:
                 self.ready(fixture, backend)
-        except Exception:
-            self.start_failed()
-            raise
+        except Exception as error:
+            self.fail_start(error)
         if unlocked_readiness:
-            return self.finish_start_unlocked(fixture, backend)
+            current, failure = self.probe_unlocked(fixture, backend)
+            if failure is not None:
+                current.fail_start(failure)
+            current.start_succeeded()
+            return current.state()
         self.start_succeeded()
         return self.state()
 
-    def start_failed(self):
-        self.remove_pair()
+    def fail_start(self, failure):
+        """Record the failed start before removing its pair, then raise its error."""
         self.row["failed_starts"] += 1
         self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
         self.registry.save()
+        try:
+            self.remove_pair()
+        except Exception as cleanup:
+            raise Problem(f"{failure}; removing the failed workspace pair also failed: {cleanup}") from failure
+        raise failure
 
     def start_succeeded(self):
         self.row.update(last_activity=time.time(), failed_starts=0, retry_after=0)
         self.registry.save()
 
-    def finish_start_unlocked(self, fixture, backend):
-        """Wait for a created pair without holding the cross-workspace lifecycle lock.
+    def probe_unlocked(self, fixture, backend):
+        """Probe a created pair's readiness without the cross-workspace lifecycle lock.
 
-        Admission, storage checks and container creation stay serialized. The created
-        pair is already a Docker resident, so other admissions charge it. This owner's
-        workspace lock still excludes its other lifecycle work and offline file access,
-        and the shared supervisor lock still excludes configuration and backups.
+        Admission, storage checks and container creation stay serialized. The pair is a
+        Docker resident, so other admissions charge it, and the probe marker keeps
+        reconciliation from reclaiming it. This owner's workspace lock still excludes its
+        other lifecycle work and offline file access; the shared supervisor lock still
+        excludes configuration and backups. Returns this workspace re-read under the
+        reacquired lifecycle lock and the probe's exception, whose diagnostics are saved
+        before the caller removes anything.
         """
         identity = (self.row["id"], self.row["generation"])
+        before = self.row.get("last_readiness_failure")
         failure = None
-        with self.registry.locks.lifecycle_released():
-            try:
-                self.ready(fixture, backend)
-            except Exception as error:  # Recorded below under the lifecycle lock.
-                failure = error
+        with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
+            with self.registry.locks.lifecycle_released():
+                try:
+                    self.ready(fixture, backend)
+                except Exception as error:  # Recorded below under the lifecycle lock.
+                    failure = error
         # Other owners saved the registry meanwhile; apply this result to a fresh copy.
         current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
         if (current.row["id"], current.row["generation"]) != identity:
-            raise Problem("Workspace registration changed while its backend started") from failure
-        if failure is not None:
-            if "last_readiness_failure" in self.row:
-                current.row["last_readiness_failure"] = self.row["last_readiness_failure"]
-            current.start_failed()
-            raise failure
-        current.start_succeeded()
-        return current.state()
+            raise Problem("Workspace registration changed during its readiness probe") from failure
+        note = self.row.get("last_readiness_failure")
+        if failure is not None and note is not before:
+            current.row["last_readiness_failure"] = note
+            current.registry.save()
+        return current, failure
 
     def activity(self, backend, idle_only):
         if self.row["leases"]:
@@ -1172,7 +1191,7 @@ class Workspace:
                 return True
         return False
 
-    def drain(self, command):
+    def drain(self, command, *, unlocked_readiness=False):
         backend, fixture = self.resource("backend"), self.resource("fixture")
         if backend and backend["state"] not in ("running", "exited", "dead", "created"):
             return self.state("activity_unknown")
@@ -1180,13 +1199,13 @@ class Workspace:
             if command == "restart":
                 if self.quota_binding:
                     self.quota_status()
-                return self.ensure()
+                return self.ensure(unlocked_readiness=unlocked_readiness)
             self.remove_pair()
             return self.state()
         if not fixture or fixture["state"] not in ("running", "exited", "dead"):
             return self.state("activity_unknown")
         if fixture["state"] != "running" and command == "restart":
-            return self.ensure()
+            return self.ensure(unlocked_readiness=unlocked_readiness)
         if command == "restart":
             self.registry.check_disk_admission(start=True)
         if self.retain_for_disk_recovery(command):
@@ -1206,9 +1225,16 @@ class Workspace:
                 docker("stop", "--time", "10", backend["id"])
                 self.rotate_credential()
                 docker("start", backend["id"])
-                self.ready(fixture, backend)
-                self.row["last_activity"] = time.time()
-                self.registry.save()
+                if unlocked_readiness:
+                    current, failure = self.probe_unlocked(fixture, backend)
+                    if failure is not None:
+                        raise failure
+                    current.row["last_activity"] = time.time()
+                    current.registry.save()
+                else:
+                    self.ready(fixture, backend)
+                    self.row["last_activity"] = time.time()
+                    self.registry.save()
             else:
                 # Activity inspection can take several seconds. Check again immediately
                 # before removing the read/delete path of an already admitted user.
@@ -1266,15 +1292,23 @@ class RegistryLocks:
 
 
 @contextmanager
-def workspace_lock(root, env, user, *, blocking=True):
-    """Serialize one owner's lifecycle work; yields whether the lock is held."""
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", env) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", user):
+def workspace_lock(root, env, user, *, kind="lock", blocking=True):
+    """Take one owner's lock and yield whether it is held.
+
+    "lock" serializes the owner's lifecycle work. "probe" marks a readiness probe that
+    runs without the lifecycle lock; it is taken and released under that lock.
+    """
+    if kind not in ("lock", "probe"):
+        raise Problem("Unknown workspace lock")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", env):
+        raise Problem("Unsupported workspace environment")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}", user):
         raise Problem("Expected a stable user identifier")
     directory = root / WORKSPACE_LOCKS
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink() or not directory.is_dir():
         raise Problem("Workspace lock directory is unsafe")
-    name = hashlib.sha256((env + "/" + user).encode()).hexdigest()[:32] + ".lock"
+    name = hashlib.sha256((env + "/" + user).encode()).hexdigest()[:32] + "." + kind
     descriptor = os.open(directory / name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try:
@@ -1354,7 +1388,7 @@ def execute(args):
             elif args.command == "status":
                 output = project.state()
             elif args.command in ("reap", "recycle", "restart"):
-                output = project.drain(args.command)
+                output = project.drain(args.command, unlocked_readiness=args.command == "restart")
             else:
                 output = project.business(args.command, getattr(args, "lease", None))
     return output
