@@ -1,6 +1,7 @@
 """Concurrency at the private supervisor socket and its cross-process locks."""
 
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import fcntl
 import hashlib
 import json
@@ -175,6 +176,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
+        self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
+        self.saves_fail = self.reload_fails = False
         test = self
 
         def resource(ws, role):
@@ -197,6 +200,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 assert gate.wait(5), "test did not release the readiness probe"
             if ws.user in test.probe_failures:
                 ws.row["last_readiness_failure"] = test.probe_failures[ws.user]
+                test.saves_fail = test.fail_saves_after_probe
+                test.reload_fails = test.fail_reload_after_probe
                 raise manager.Problem("Workspace readiness failed: synthetic")
 
         def remove_pair(ws, **_):
@@ -223,6 +228,22 @@ class ColdStartLockScopeTest(unittest.TestCase):
                             ("create_pair", create_pair), ("ready", ready), ("remove_pair", remove_pair),
                             ("state", state)):
             patcher = patch.object(manager.Workspace, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        save, lookup = manager.Registry.save, manager.Registry.workspace
+
+        def failing_save(registry):
+            if test.saves_fail:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return save(registry)
+
+        def failing_lookup(registry, *args, **kwargs):
+            if test.reload_fails:
+                raise manager.Problem("registry unreadable")
+            return lookup(registry, *args, **kwargs)
+
+        for name, value in (("save", failing_save), ("workspace", failing_lookup)):
+            patcher = patch.object(manager.Registry, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.admit = patch.object(manager.Registry, "admit", admit)
@@ -411,6 +432,98 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
         self.assertEqual(self.removed, ["test-user-b"])
         self.assertEqual(self.created, ["test-user-a"])
+
+    def test_failed_start_removes_its_pair_when_recording_the_failure_fails(self):
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError"}
+        self.fail_saves_after_probe = True
+        with self.assertRaises(manager.Problem) as caught:
+            self.run_command("ensure", "test-user-a")
+        message = str(caught.exception)
+        self.assertIn("Workspace readiness failed: synthetic", message)
+        self.assertIn("recording the failed start also failed", message)
+        self.assertIn("No space left on device", message)
+        self.assertIn("synthetic", str(caught.exception.__cause__))
+        self.assertEqual(self.removed, ["test-user-a"])
+        self.saves_fail = False
+        self.assertNotIn((self.row("test-user-a")["id"], "backend"), self.containers)
+
+    def test_failed_start_removes_its_pair_when_the_registry_cannot_be_reread(self):
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError"}
+        self.fail_reload_after_probe = True
+        with self.assertRaises(manager.Problem) as caught:
+            self.run_command("ensure", "test-user-a")
+        message = str(caught.exception)
+        self.assertIn("could not be re-read", message)
+        self.assertIn("registry unreadable", message)
+        self.assertIn("readiness probe: Workspace readiness failed: synthetic", message)
+        self.assertEqual(self.removed, ["test-user-a"])
+        self.reload_fails = False
+        # The stale copy was never saved over the registry.
+        self.assertEqual(self.row("test-user-a")["failed_starts"], 0)
+
+    def test_abandoned_pair_waits_for_the_backoff_and_is_then_rebuilt(self):
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError"}
+        self.cleanup_failures.add("test-user-a")
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.run_command("ensure", "test-user-a")
+        a_id = self.row("test-user-a")["id"]
+        self.assertEqual(self.containers[(a_id, "backend")]["state"], "running")
+        self.assertEqual(self.row("test-user-a")["failed_starts"], 1)
+        # The probe would now pass, but the failed start's pair is never reused.
+        del self.probe_failures["test-user-a"]
+        self.cleanup_failures.clear()
+        with self.assertRaisesRegex(manager.Problem, "backoff"):
+            self.run_command("ensure", "test-user-a")
+        self.assertEqual((self.created, self.removed), (["test-user-a"], []))
+        registry = manager.Registry(self.root)
+        registry.data["workspaces"]["dev-m1/test-user-a"]["retry_after"] = time.time() - 1
+        registry.save()
+        result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual((self.created, self.removed), (["test-user-a", "test-user-a"], ["test-user-a"]))
+        self.assertEqual(self.row("test-user-a")["failed_starts"], 0)
+
+    def test_running_pair_without_its_tool_authorization_is_rebuilt(self):
+        overlay = self.root / "overlay"
+        marker = overlay / "generations" / "test-user-a"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("a" * 64)
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
+            self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+            ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+            running = {"state": "running", "id": "x"}
+            self.assertFalse(ws.removal_pending(running))
+            self.assertFalse(ws.removal_pending(None))
+            # Removal retires the authorization before stopping; a failed stop leaves it retired.
+            marker.unlink()
+            self.assertTrue(ws.removal_pending(running))
+            result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual((self.created, self.removed), (["test-user-a", "test-user-a"], ["test-user-a"]))
+
+    def test_single_slot_admission_reclaims_another_owners_abandoned_pair(self):
+        self.admit.stop()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = 1
+        registry.save()
+        abandoned = registry.workspace("dev-m1", "test-user-b", create=True)
+        abandoned.row["failed_starts"] = 1
+        registry.save()
+        for role in ("backend", "fixture"):
+            self.containers[(abandoned.row["id"], role)] = {"state": "running", "id": "b-" + role}
+
+        def residents(registry):
+            return {key[0] for key in self.containers}
+
+        with patch.object(manager.Registry, "resident_ids", residents), \
+                patch.object(manager, "host_available_mib", return_value=1 << 30), \
+                patch.object(manager.Workspace, "volume_free_mib", lambda ws: 1 << 30):
+            with manager.workspace_lock(self.root, "dev-m1", "test-user-b", kind="probe"):
+                with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                    self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removed, [])
+            self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-b"])
 
     def test_registry_writes_are_refused_while_the_lifecycle_lock_is_released(self):
         with manager.locked_registry(self.root, False, operation="ensure",

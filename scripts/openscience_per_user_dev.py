@@ -635,7 +635,8 @@ class Registry:
                 if not idle:
                     continue
                 backend = binding.resource("backend")
-                if backend and backend["state"] not in stopped:
+                abandoned = bool(backend) and backend["state"] == "running" and binding.removal_pending(backend)
+                if backend and backend["state"] not in stopped and not abandoned:
                     continue
                 fixture = binding.resource("fixture")
                 if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
@@ -1064,15 +1065,16 @@ class Workspace:
             raise Problem("An unlocked readiness probe requires the lifecycle lock")
         self.verify_template_files()
         backend, fixture = self.resource("backend"), self.resource("fixture")
-        if backend and fixture and backend["state"] == fixture["state"] == "running":
+        abandoned = self.removal_pending(backend)
+        if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
             self.verify_pair(backend, fixture)
             if not self.resource("volume") or not self.row["initialized"]:
                 raise Problem("Active workspace storage is inconsistent with its registry")
             (self.control / "draining").unlink(missing_ok=True)
             if unlocked_readiness:
-                current, failure = self.probe_unlocked(fixture, backend)
+                current, failure, note = self.probe_unlocked(fixture, backend)
                 if failure is not None:
-                    raise failure
+                    current.record_probe_failure(failure, note)
                 return current.state()
             self.ready(fixture, backend)
             return self.state()
@@ -1081,6 +1083,10 @@ class Workspace:
             # cold cleanup immediately while retaining the normal start backoff.
             self.registry.check_disk_admission(start=True)
             raise Problem("Workspace start backoff is active; retry shortly")
+        if abandoned:
+            # The pair of a failed start whose removal did not finish: remove it and rebuild.
+            self.remove_pair()
+            backend = fixture = None
         stable = {"running", "exited", "dead", "created"}
         if any(item and item["state"] not in stable for item in (backend, fixture)):
             raise Problem("Workspace process state is unknown; retain its reservation")
@@ -1109,23 +1115,72 @@ class Workspace:
         except Exception as error:
             self.fail_start(error)
         if unlocked_readiness:
-            current, failure = self.probe_unlocked(fixture, backend)
+            created = {"backend": backend, "fixture": fixture}
+            try:
+                current, failure, note = self.probe_unlocked(fixture, backend)
+            except Exception as error:
+                # The registry could not be re-read: keep the stale copy unsaved, but
+                # still remove the pair this start created.
+                self.fail_start(error, created=created, record=False)
             if failure is not None:
-                current.fail_start(failure)
+                current.fail_start(failure, note=note, created=created)
             current.start_succeeded()
             return current.state()
         self.start_succeeded()
         return self.state()
 
-    def fail_start(self, failure):
-        """Record the failed start before removing its pair, then raise its error."""
-        self.row["failed_starts"] += 1
-        self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
-        self.registry.save()
+    def removal_pending(self, backend):
+        """Whether this pair belongs to a failed start whose removal did not finish.
+
+        A completed start resets the failure count, so a resident pair with a recorded
+        failure was never ready. Removal also retires the tool authorization first;
+        a pair without it is never reused even if recording the failure failed.
+        """
+        if not backend:
+            return False
+        if self.row["failed_starts"]:
+            return True
+        root = self.m3_root()
+        return root is not None and not (root / "generations" / self.user).is_file()
+
+    def fail_start(self, failure, *, note=None, created=None, record=True):
+        """Record a failed start and remove the pair it created, then raise its error.
+
+        Recording and removal are attempted independently. If either fails, the raised
+        error names it and keeps the start failure as its cause. A pair that is no
+        longer the one this start created is left in place.
+        """
+        problems = []
+        if record:
+            if note is not None:
+                self.row["last_readiness_failure"] = note
+            self.row["failed_starts"] += 1
+            self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
+            try:
+                self.registry.save()
+            except Exception as error:
+                problems.append(f"recording the failed start also failed: {error}")
         try:
-            self.remove_pair()
-        except Exception as cleanup:
-            raise Problem(f"{failure}; removing the failed workspace pair also failed: {cleanup}") from failure
+            pair = {role: self.resource(role) for role in ("backend", "fixture")}
+            if created and any(pair[role] and created.get(role) and pair[role]["id"] != created[role]["id"]
+                               for role in pair):
+                problems.append("the workspace pair changed during its start and was left in place")
+            else:
+                self.remove_pair()
+        except Exception as error:
+            problems.append(f"removing the failed workspace pair also failed: {error}")
+        if problems:
+            raise Problem("; ".join([str(failure), *problems])) from failure
+        raise failure
+
+    def record_probe_failure(self, failure, note):
+        """Save a running pair's failed readiness diagnostics, then raise the probe error."""
+        if note is not None:
+            self.row["last_readiness_failure"] = note
+            try:
+                self.registry.save()
+            except Exception as error:
+                raise Problem(f"{failure}; recording its diagnostics also failed: {error}") from failure
         raise failure
 
     def start_succeeded(self):
@@ -1140,8 +1195,8 @@ class Workspace:
         reconciliation from reclaiming it. This owner's workspace lock still excludes its
         other lifecycle work and offline file access; the shared supervisor lock still
         excludes configuration and backups. Returns this workspace re-read under the
-        reacquired lifecycle lock and the probe's exception, whose diagnostics are saved
-        before the caller removes anything.
+        reacquired lifecycle lock, the probe's exception, and the diagnostics it
+        recorded; the caller saves them together with its own outcome.
         """
         identity = (self.row["id"], self.row["generation"])
         before = self.row.get("last_readiness_failure")
@@ -1152,15 +1207,18 @@ class Workspace:
                     self.ready(fixture, backend)
                 except Exception as error:  # Recorded below under the lifecycle lock.
                     failure = error
-        # Other owners saved the registry meanwhile; apply this result to a fresh copy.
-        current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
-        if (current.row["id"], current.row["generation"]) != identity:
-            raise Problem("Workspace registration changed during its readiness probe") from failure
         note = self.row.get("last_readiness_failure")
-        if failure is not None and note is not before:
-            current.row["last_readiness_failure"] = note
-            current.registry.save()
-        return current, failure
+        note = note if failure is not None and note is not before else None
+        outcome = f"; readiness probe: {failure}" if failure is not None else ""
+        # Other owners saved the registry meanwhile; apply this result to a fresh copy.
+        try:
+            current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
+        except Exception as error:
+            raise Problem(f"Workspace registration could not be re-read after its readiness probe: "
+                          f"{error}{outcome}") from failure or error
+        if (current.row["id"], current.row["generation"]) != identity:
+            raise Problem("Workspace registration changed during its readiness probe" + outcome) from failure
+        return current, failure, note
 
     def activity(self, backend, idle_only):
         if self.row["leases"]:
@@ -1226,9 +1284,9 @@ class Workspace:
                 self.rotate_credential()
                 docker("start", backend["id"])
                 if unlocked_readiness:
-                    current, failure = self.probe_unlocked(fixture, backend)
+                    current, failure, note = self.probe_unlocked(fixture, backend)
                     if failure is not None:
-                        raise failure
+                        current.record_probe_failure(failure, note)
                     current.row["last_activity"] = time.time()
                     current.registry.save()
                 else:
