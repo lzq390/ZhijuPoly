@@ -175,7 +175,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         registry.save()
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
         self.removal_attempts, self.fail_saves_after_success = [], False
-        self.partial_removals = {}
+        self.partial_removals, self.inspect_failures, self.inspections = {}, set(), []
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
         self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
@@ -183,6 +183,9 @@ class ColdStartLockScopeTest(unittest.TestCase):
         test = self
 
         def resource(ws, role):
+            test.inspections.append((ws.user, role))
+            if (ws.user, role) in test.inspect_failures:
+                raise manager.Problem("Docker inspect failed: synthetic")
             if role == "volume":
                 return {"name": ws.volume} if ws.row["initialized"] else None
             return test.containers.get((ws.row["id"], role))
@@ -503,7 +506,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
         marker = overlay / "generations" / "test-user-a"
         marker.parent.mkdir(parents=True)
         marker.write_text("a" * 64)
-        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay), \
+                patch.object(manager.Workspace, "activity", lambda ws, *a: None):
             self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
             ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
             running = {"state": "running", "id": "x"}
@@ -745,6 +749,106 @@ class ColdStartLockScopeTest(unittest.TestCase):
         result = self.run_command("ensure", "test-user-a")
         self.assertEqual((result["state"], result["generation"]), ("running", 2))
         self.assertEqual(self.created, ["test-user-a"])
+
+    def capacity(self, slots):
+        self.admit.stop()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = slots
+        registry.save()
+
+        def residents(registry):
+            return {key[0] for key in self.containers}
+
+        return (patch.object(manager.Registry, "resident_ids", residents),
+                patch.object(manager, "host_available_mib", return_value=1 << 30),
+                patch.object(manager.Workspace, "volume_free_mib", lambda ws: 1 << 30))
+
+    def check_unverifiable_instance_does_not_stop_reclaiming(self, failing_role):
+        residents, memory, volume = self.capacity(2)
+        with residents, memory, volume:
+            for user in ("test-user-a", "test-user-b"):
+                self.assertEqual(self.run_command("ensure", user)["state"], "running")
+            self.containers[(self.row("test-user-b")["id"], "backend")]["state"] = "exited"
+            self.inspect_failures.add(("test-user-a", failing_role))
+            self.inspections.clear()
+            self.assertEqual(self.run_command("ensure", "test-user-c")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-b"])
+        # A live backend is retained without inspecting its companion.
+        self.assertNotIn(("test-user-a", "fixture"), self.inspections)
+        self.assertIn((self.row("test-user-a")["id"], "backend"), self.containers)
+
+    def test_failed_companion_check_of_a_running_instance_does_not_stop_reclaiming(self):
+        self.check_unverifiable_instance_does_not_stop_reclaiming("fixture")
+
+    def test_unverifiable_instance_stays_charged_while_others_are_reclaimed(self):
+        self.check_unverifiable_instance_does_not_stop_reclaiming("backend")
+
+    def served_m3_pair(self):
+        """A ready M3 pair whose removal was interrupted after retiring its authorization."""
+        overlay = self.root / "overlay"
+        m3 = patch.object(manager.Workspace, "m3_root", lambda ws: overlay)
+        m3.start()
+        self.addCleanup(m3.stop)
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        ws.control.mkdir(parents=True, exist_ok=True)
+        return ws, overlay / "generations" / "test-user-a"
+
+    def idle_docker(self, *args, **kwargs):
+        if args[:1] == ("exec",):
+            return json.dumps({"idle": True, "last_activity_ms": None})
+        return ""
+
+    def test_failed_recycle_keeps_refusing_new_work_until_the_pair_is_removed(self):
+        ws, marker = self.served_m3_pair()
+        self.cleanup_failures.add("test-user-a")
+        with patch.object(manager, "docker", self.idle_docker):
+            with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+                self.run_command("recycle", "test-user-a")
+            self.assertFalse(marker.exists())
+            self.assertTrue((ws.control / "draining").exists())
+            with self.assertRaisesRegex(manager.Problem, "removal is pending"):
+                self.run_command("begin", "test-user-a")
+            self.assertEqual(self.row("test-user-a")["leases"], [])
+            self.cleanup_failures.clear()
+            result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual(self.removed, ["test-user-a"])
+        self.assertIsNone(self.row("test-user-a")["failed_generation"])
+
+    def test_failed_removal_of_a_served_pair_backs_off_without_becoming_a_failed_start(self):
+        ws, marker = self.served_m3_pair()
+        marker.unlink()
+        self.cleanup_failures.add("test-user-a")
+        with patch.object(manager, "docker", self.idle_docker):
+            with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+                self.run_command("ensure", "test-user-a")
+            row = self.row("test-user-a")
+            self.assertEqual((row["failed_starts"], row["failed_generation"]), (1, None))
+            self.assertGreater(row["retry_after"], time.time())
+            ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+            self.assertEqual(ws.pending_removal({"state": "running", "id": "x"}), "interrupted_removal")
+
+    def test_served_pair_with_a_lease_is_not_removed_by_its_owner_or_another_owner(self):
+        ws, marker = self.served_m3_pair()
+        registry = manager.Registry(self.root)
+        registry.data["workspaces"]["dev-m1/test-user-a"]["leases"] = ["in-flight"]
+        registry.save()
+        marker.unlink()
+        residents, memory, volume = self.capacity(1)
+        with residents, memory, volume, patch.object(manager, "docker", self.idle_docker):
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-b")
+            with self.assertRaisesRegex(manager.Problem, "deferred: busy"):
+                self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts, [])
+            self.assertTrue((ws.control / "draining").exists())
+            # Once the lease ends, another owner's admission reclaims the idle pair.
+            registry = manager.Registry(self.root)
+            registry.data["workspaces"]["dev-m1/test-user-a"]["leases"] = []
+            registry.save()
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-a"])
 
     def test_single_slot_admission_reclaims_another_owners_abandoned_pair(self):
         self.admit.stop()

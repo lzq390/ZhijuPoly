@@ -637,20 +637,10 @@ class Registry:
             with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
                 if not idle:
                     continue
-                backend, fixture = binding.resource("backend"), binding.resource("fixture")
-                if binding.removal_pending(backend, fixture):
-                    # Its owner's backoff spaces out removal attempts; unknown states are retained.
-                    if (binding.row["retry_after"] > time.time()
-                            or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
-                        continue
-                    if binding.remove_abandoned():
-                        changed = True
-                    continue
-                if backend and backend["state"] not in stopped:
-                    continue
-                if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
-                    binding.remove_pair()
-                    changed = True
+                try:
+                    changed = binding.reclaim(stopped) or changed
+                except (Problem, OSError, ValueError, KeyError, subprocess.SubprocessError):
+                    continue  # An instance that cannot be verified stays charged; scan the others.
         return self.resident_ids() if changed else residents
 
     def check_capacity(self, workspace, count, limits):
@@ -1074,7 +1064,7 @@ class Workspace:
             raise Problem("An unlocked readiness probe requires the lifecycle lock")
         self.verify_template_files()
         backend, fixture = self.resource("backend"), self.resource("fixture")
-        abandoned = self.removal_pending(backend, fixture)
+        abandoned = self.pending_removal(backend, fixture)
         if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
             self.verify_pair(backend, fixture)
             if not self.resource("volume") or not self.row["initialized"]:
@@ -1096,7 +1086,7 @@ class Workspace:
             raise Problem("Workspace process state is unknown; retain its reservation")
         if abandoned:
             # A pair whose removal did not finish, even partly removed: remove it and rebuild.
-            self.remove_abandoned(raise_error=True)
+            self.remove_abandoned(abandoned, backend, raise_error=True)
             backend = fixture = None
         self.registry.admit(self)
         if backend and backend["state"] == "running":
@@ -1142,27 +1132,55 @@ class Workspace:
         self.start_succeeded()
         return self.state()
 
+    def reclaim(self, stopped):
+        """Remove this owner's reclaimable pair for another owner's admission.
+
+        A live instance is retained without inspecting its companion. Returns whether
+        a pair was removed.
+        """
+        backend = self.resource("backend")
+        reason = None
+        if backend and backend["state"] not in stopped:
+            reason = self.pending_removal(backend) if backend["state"] == "running" else None
+            if not reason:
+                return False
+        fixture = self.resource("fixture")
+        reason = reason or self.pending_removal(backend, fixture)
+        if reason:
+            # Its owner's backoff spaces out removal attempts; unknown states are retained.
+            if (self.row["retry_after"] > time.time()
+                    or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
+                return False
+            return self.remove_abandoned(reason, backend)
+        if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
+            self.remove_pair()
+            return True
+        return False
+
     def removal_pending(self, backend, fixture=None):
-        """Whether a remaining container belongs to a pair whose removal did not finish.
+        return self.pending_removal(backend, fixture) is not None
+
+    def pending_removal(self, backend, fixture=None):
+        """Why a remaining container must be removed rather than reused, or None.
 
         Any remaining container counts, including a stopped backend or a lone companion
-        left by an interrupted removal. A start records the generation that failed, and
-        success or a restart clears it, so the resident generation with a recorded
-        failure was never ready. Removal also retires the tool authorization first; a
-        pair created with one but now without it is never reused, even if recording the
-        failure failed. Pairs created without the M3 overlay are not affected.
+        left by an interrupted removal. "failed_start": the resident generation has a
+        recorded failed start (success or a restart clears it), so it never served
+        anyone. "interrupted_removal": removal retires the tool authorization first, and
+        a pair created with one but now without it may have served its owner, so it is
+        removed only once idle. Pairs created without the M3 overlay are not affected.
         """
         if not (backend or fixture):
-            return False
+            return None
         generation = self.row["generation"]
         # Rows from before per-generation tracking: any recorded failure.
         failed = self.row.get("failed_generation", generation if self.row["failed_starts"] else None)
         if failed == generation:
-            return True
+            return "failed_start"
         root = self.m3_root()
         if root is None or (root / "generations" / self.user).is_file():
-            return False
-        return self.created_with_authorization(backend, fixture)
+            return None
+        return "interrupted_removal" if self.created_with_authorization(backend, fixture) else None
 
     def created_with_authorization(self, backend, fixture):
         """Whether the resident generation was created with an M3 tool authorization."""
@@ -1175,23 +1193,36 @@ class Workspace:
                 return any(mount.get("Destination") == M3_MOUNTS[role] for mount in mounts or [])
         return False
 
-    def back_off(self):
-        """Count a failed start or removal against this generation and space out retries."""
+    def back_off(self, *, failed_start=True):
+        """Space out retries; a failed start also marks its generation as never ready."""
+        if "failed_generation" not in self.row:
+            self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
+        if failed_start:
+            self.row["failed_generation"] = self.row["generation"]
         self.row["failed_starts"] += 1
-        self.row["failed_generation"] = self.row["generation"]
         self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
 
-    def remove_abandoned(self, *, raise_error=False):
-        """Remove an abandoned pair; on failure back off so retries are spaced out.
+    def remove_abandoned(self, reason, backend, *, raise_error=False):
+        """Remove a pair pending removal; on failure back off so retries are spaced out.
 
-        Returns whether the pair was removed. A failure is raised with any secondary
-        recording failure when raise_error is set, and otherwise reported as False.
+        A running pair whose removal was interrupted may have served its owner: new work
+        stays refused, and it is removed only once no lease or activity remains. Returns
+        whether the pair was removed. A failure or deferral is raised when raise_error is
+        set, with any secondary recording failure, and otherwise reported as False.
         """
+        if reason == "interrupted_removal" and backend and backend["state"] == "running":
+            if self.control.is_dir():
+                write_atomic(self.control / "draining", b"draining\n", 0o444)
+            busy = self.activity(backend, False)
+            if busy:
+                if raise_error:
+                    raise Problem("Workspace removal deferred: " + busy)
+                return False
         try:
             self.remove_pair()
             return True
         except Exception as error:
-            self.back_off()
+            self.back_off(failed_start=reason == "failed_start")
             try:
                 self.registry.save()
             except Exception as record:
@@ -1332,15 +1363,20 @@ class Workspace:
             return self.state(reason)
         flag = self.control / "draining"
         write_atomic(flag, b"draining\n", 0o444)
+        # Removal and restart retire the tool authorization first. If they stop part-way,
+        # keep refusing new work until the pair is removed or restarted.
+        keep_draining = False
         try:
             reason = self.activity(backend, command == "reap")
             if reason:
                 return self.state(reason)
             if command == "restart":
+                keep_draining = True
                 self.retire_generation()
                 docker("stop", "--time", "10", backend["id"])
                 self.rotate_credential()
                 docker("start", backend["id"])
+                keep_draining = False
                 if unlocked_readiness:
                     current, failure, note = self.probe_unlocked(fixture, backend)
                     if failure is not None:
@@ -1356,14 +1392,19 @@ class Workspace:
                 # before removing the read/delete path of an already admitted user.
                 if self.retain_for_disk_recovery(command):
                     return self.state("disk_recovery")
+                keep_draining = True
                 self.remove_pair()
+                keep_draining = False
         finally:
-            flag.unlink(missing_ok=True)
+            if not keep_draining:
+                flag.unlink(missing_ok=True)
         return self.state()
 
     def business(self, command, lease=None):
         if self.state()["state"] != "running":
             raise Problem("Workspace is not running")
+        if command == "begin" and self.removal_pending(self.resource("backend")):
+            raise Problem("Workspace removal is pending; start a new workspace session")
         if command == "begin":
             lease = uuid4().hex
             self.row["leases"].append(lease)
