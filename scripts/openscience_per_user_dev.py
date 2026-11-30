@@ -638,9 +638,14 @@ class Registry:
                 abandoned = bool(backend) and backend["state"] == "running" and binding.removal_pending(backend)
                 if backend and backend["state"] not in stopped and not abandoned:
                     continue
+                if abandoned and binding.row["retry_after"] > time.time():
+                    continue  # Its owner's backoff spaces out removal attempts.
                 fixture = binding.resource("fixture")
                 if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
-                    binding.remove_pair()
+                    if not abandoned:
+                        binding.remove_pair()
+                    elif not binding.remove_abandoned():
+                        continue
                     changed = True
         return self.resident_ids() if changed else residents
 
@@ -1085,7 +1090,7 @@ class Workspace:
             raise Problem("Workspace start backoff is active; retry shortly")
         if abandoned:
             # The pair of a failed start whose removal did not finish: remove it and rebuild.
-            self.remove_pair()
+            self.remove_abandoned(raise_error=True)
             backend = fixture = None
         stable = {"running", "exited", "dead", "created"}
         if any(item and item["state"] not in stable for item in (backend, fixture)):
@@ -1103,6 +1108,8 @@ class Workspace:
             self.remove_pair()
         self.prepare_volume()
         self.row["generation"] += 1
+        # create_pair writes a tool authorization exactly when the M3 overlay is configured.
+        self.row["authorized_generation"] = self.row["generation"] if self.m3_root() else None
         self.row["last_activity"] = time.time()
         self.row["leases"] = []
         self.registry.save()
@@ -1132,16 +1139,49 @@ class Workspace:
     def removal_pending(self, backend):
         """Whether this pair belongs to a failed start whose removal did not finish.
 
-        A completed start resets the failure count, so a resident pair with a recorded
-        failure was never ready. Removal also retires the tool authorization first;
-        a pair without it is never reused even if recording the failure failed.
+        A start records the generation that failed, and success or a restart clears it,
+        so the resident generation with a recorded failure was never ready. Removal also
+        retires the tool authorization first; a pair created with one but now without it
+        is never reused, even if recording the failure failed. Pairs created before the
+        M3 overlay was enabled never had an authorization and are not affected.
         """
         if not backend:
             return False
-        if self.row["failed_starts"]:
+        generation = self.row["generation"]
+        # Rows from before per-generation tracking: any recorded failure.
+        failed = self.row.get("failed_generation", generation if self.row["failed_starts"] else None)
+        if failed == generation:
             return True
         root = self.m3_root()
-        return root is not None and not (root / "generations" / self.user).is_file()
+        return (root is not None and self.row.get("authorized_generation") == generation
+                and not (root / "generations" / self.user).is_file())
+
+    def back_off(self):
+        """Count a failed start or removal against this generation and space out retries."""
+        self.row["failed_starts"] += 1
+        self.row["failed_generation"] = self.row["generation"]
+        self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
+
+    def remove_abandoned(self, *, raise_error=False):
+        """Remove an abandoned pair; on failure back off so retries are spaced out.
+
+        Returns whether the pair was removed. A failure is raised with any secondary
+        recording failure when raise_error is set, and otherwise reported as False.
+        """
+        try:
+            self.remove_pair()
+            return True
+        except Exception as error:
+            self.back_off()
+            try:
+                self.registry.save()
+            except Exception as record:
+                if raise_error:
+                    raise Problem(f"{error}; recording the deferred removal also failed: {record}") from error
+                return False
+            if raise_error:
+                raise
+            return False
 
     def fail_start(self, failure, *, note=None, created=None, record=True):
         """Record a failed start and remove the pair it created, then raise its error.
@@ -1154,8 +1194,7 @@ class Workspace:
         if record:
             if note is not None:
                 self.row["last_readiness_failure"] = note
-            self.row["failed_starts"] += 1
-            self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
+            self.back_off()
             try:
                 self.registry.save()
             except Exception as error:
@@ -1184,7 +1223,7 @@ class Workspace:
         raise failure
 
     def start_succeeded(self):
-        self.row.update(last_activity=time.time(), failed_starts=0, retry_after=0)
+        self.row.update(last_activity=time.time(), failed_starts=0, retry_after=0, failed_generation=None)
         self.registry.save()
 
     def probe_unlocked(self, fixture, backend):
@@ -1287,12 +1326,12 @@ class Workspace:
                     current, failure, note = self.probe_unlocked(fixture, backend)
                     if failure is not None:
                         current.record_probe_failure(failure, note)
-                    current.row["last_activity"] = time.time()
-                    current.registry.save()
+                    current.row["authorized_generation"] = current.row["generation"] if current.m3_root() else None
+                    current.start_succeeded()
                 else:
                     self.ready(fixture, backend)
-                    self.row["last_activity"] = time.time()
-                    self.registry.save()
+                    self.row["authorized_generation"] = self.row["generation"] if self.m3_root() else None
+                    self.start_succeeded()
             else:
                 # Activity inspection can take several seconds. Check again immediately
                 # before removing the read/delete path of an already admitted user.

@@ -174,6 +174,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
                          "max_active": 2, "idle_seconds": 1800}
         registry.save()
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
+        self.removal_attempts, self.fail_saves_after_success = [], False
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
         self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
@@ -190,6 +191,9 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
         def create_pair(ws):
             test.created.append(ws.user)
+            if root := ws.m3_root():
+                (root / "generations").mkdir(parents=True, exist_ok=True)
+                (root / "generations" / ws.user).write_text("a" * 64)
             for role in ("backend", "fixture"):
                 test.containers[(ws.row["id"], role)] = {"state": "running", "id": ws.user + "-" + role}
 
@@ -198,6 +202,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
             gate = test.gates.get(ws.user)
             if gate is not None:
                 assert gate.wait(5), "test did not release the readiness probe"
+            if ws.user not in test.probe_failures:
+                test.saves_fail = test.fail_saves_after_success
             if ws.user in test.probe_failures:
                 ws.row["last_readiness_failure"] = test.probe_failures[ws.user]
                 test.saves_fail = test.fail_saves_after_probe
@@ -205,6 +211,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 raise manager.Problem("Workspace readiness failed: synthetic")
 
         def remove_pair(ws, **_):
+            test.removal_attempts.append(ws.user)
             if ws.user in test.cleanup_failures:
                 raise manager.Problem("Docker rm failed: synthetic")
             test.removed.append(ws.user)
@@ -498,8 +505,112 @@ class ColdStartLockScopeTest(unittest.TestCase):
             marker.unlink()
             self.assertTrue(ws.removal_pending(running))
             result = self.run_command("ensure", "test-user-a")
-        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+            self.assertEqual((result["state"], result["generation"]), ("running", 2))
+            # The rebuilt pair carries a fresh authorization and is reused as a warm instance.
+            self.assertTrue(marker.is_file())
+            self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 2)
         self.assertEqual((self.created, self.removed), (["test-user-a", "test-user-a"], ["test-user-a"]))
+
+    def abandon(self, user):
+        """Leave a failed start's pair running with a recorded failure."""
+        self.probe_failures[user] = {"probe_result": "URLError"}
+        self.cleanup_failures.add(user)
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.run_command("ensure", user)
+        del self.probe_failures[user]
+
+    def expire_backoff(self, user):
+        registry = manager.Registry(self.root)
+        registry.data["workspaces"]["dev-m1/" + user]["retry_after"] = time.time() - 1
+        registry.save()
+
+    def test_failed_removal_of_an_abandoned_pair_backs_off_again(self):
+        self.abandon("test-user-a")
+        self.expire_backoff("test-user-a")
+        attempts = len(self.removal_attempts)
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.run_command("ensure", "test-user-a")
+        self.assertEqual(len(self.removal_attempts), attempts + 1)
+        row = self.row("test-user-a")
+        self.assertEqual(row["failed_starts"], 2)
+        self.assertGreater(row["retry_after"], time.time())
+        # The next retry waits for the new backoff instead of trying again under the lock.
+        with self.assertRaisesRegex(manager.Problem, "backoff"):
+            self.run_command("ensure", "test-user-a")
+        self.assertEqual(len(self.removal_attempts), attempts + 1)
+
+    def test_pair_created_before_the_tool_overlay_is_not_treated_as_abandoned(self):
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        self.assertIsNone(self.row("test-user-a")["authorized_generation"])
+        overlay = self.root / "overlay"
+        (overlay / "generations").mkdir(parents=True)
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
+            ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+            self.assertFalse(ws.removal_pending({"state": "running", "id": "x"}))
+            self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        self.assertEqual((self.created, self.removed), (["test-user-a"], []))
+
+    def test_successful_restart_clears_the_recorded_failure(self):
+        self.abandon("test-user-a")
+        self.cleanup_failures.clear()
+        a_ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        a_ws.control.mkdir(parents=True, exist_ok=True)
+        with patch.object(manager, "docker", return_value=""), \
+                patch.object(manager.Workspace, "activity", lambda ws, *a: None), \
+                patch.object(manager.Workspace, "retire_generation", lambda ws: None), \
+                patch.object(manager.Workspace, "rotate_credential", lambda ws: None):
+            self.assertEqual(self.run_command("restart", "test-user-a")["state"], "running")
+        row = self.row("test-user-a")
+        self.assertEqual((row["failed_starts"], row["retry_after"], row["failed_generation"]), (0, 0, None))
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        self.assertEqual((self.created, self.removed), (["test-user-a"], []))
+
+    def test_ready_pair_stays_reusable_when_saving_its_success_fails(self):
+        self.probe_failures["test-user-a"] = {"probe_result": "URLError"}
+        with self.assertRaisesRegex(manager.Problem, "synthetic"):
+            self.run_command("ensure", "test-user-a")
+        del self.probe_failures["test-user-a"]
+        self.expire_backoff("test-user-a")
+        self.fail_saves_after_success = True
+        with self.assertRaises(OSError):
+            self.run_command("ensure", "test-user-a")
+        self.saves_fail = self.fail_saves_after_success = False
+        row = self.row("test-user-a")
+        self.assertEqual((row["generation"], row["failed_starts"], row["failed_generation"]), (2, 1, 1))
+        # The failure belongs to generation 1; the ready generation 2 is reused, not rebuilt.
+        result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual(self.created, ["test-user-a", "test-user-a"])
+
+    def test_admission_defers_an_abandoned_pair_whose_removal_fails(self):
+        self.admit.stop()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = 1
+        registry.save()
+
+        def residents(registry):
+            return {key[0] for key in self.containers}
+
+        with patch.object(manager.Registry, "resident_ids", residents), \
+                patch.object(manager, "host_available_mib", return_value=1 << 30), \
+                patch.object(manager.Workspace, "volume_free_mib", lambda ws: 1 << 30):
+            self.abandon("test-user-b")
+            # Within B's backoff its pair is not touched, and A gets the ordinary refusal.
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts.count("test-user-b"), 1)
+            # After the backoff a failed removal is deferred again instead of failing admission.
+            self.expire_backoff("test-user-b")
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts.count("test-user-b"), 2)
+            self.assertGreater(self.row("test-user-b")["retry_after"], time.time())
+            self.assertEqual(self.row("test-user-b")["failed_starts"], 2)
+            # Once removal works again, A reclaims the slot.
+            self.cleanup_failures.clear()
+            self.expire_backoff("test-user-b")
+            self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-b"])
 
     def test_single_slot_admission_reclaims_another_owners_abandoned_pair(self):
         self.admit.stop()
