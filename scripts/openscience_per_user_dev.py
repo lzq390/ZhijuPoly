@@ -886,6 +886,7 @@ class Workspace:
 
     def retire_generation(self):
         if root := self.m3_root():
+            self.authorization_retired = True
             (root / "generations" / self.user).unlink(missing_ok=True)
 
     def rotate_credential(self):
@@ -1176,21 +1177,36 @@ class Workspace:
         # Rows from before per-generation tracking: any recorded failure.
         failed = self.row.get("failed_generation", generation if self.row["failed_starts"] else None)
         if failed == generation:
-            return "failed_start"
+            # Earlier records did not keep the reason, and a failed removal of a ready pair
+            # could also be recorded this way. Treat those as possibly having served.
+            return "failed_start" if self.row.get("failure_reason") == "failed_start" else "unverified_failure"
         root = self.m3_root()
         if root is None or (root / "generations" / self.user).is_file():
             return None
-        return "interrupted_removal" if self.created_with_authorization(backend, fixture) else None
+        return "interrupted_removal" if self.created_with_authorization(root, backend, fixture) else None
 
-    def created_with_authorization(self, backend, fixture):
-        """Whether the resident generation was created with an M3 tool authorization."""
-        if "authorized_generation" in self.row:
-            return self.row["authorized_generation"] == self.row["generation"]
-        # Records from before authorization tracking: read the remaining container's M3 mount.
+    def created_with_authorization(self, root, backend, fixture):
+        """Whether the resident generation was created with this manager's M3 authorization.
+
+        Reads the remaining container's actual M3 mount. A mount from another overlay
+        directory means this manager is configured differently from the one that started
+        the pair: that is reported as a conflict before anything about the pair changes.
+        """
+        recorded = self.row.get("authorized_generation", self.row["generation"])
+        if recorded != self.row["generation"]:
+            return False  # Created without the M3 overlay.
+        expected = {"backend": root / "code", "fixture": root / "code" / "model.py"}
         for role, item in (("backend", backend), ("fixture", fixture)):
             if item:
-                mounts = json.loads(docker("container", "inspect", "--format", "{{json .Mounts}}", item["id"]))
-                return any(mount.get("Destination") == M3_MOUNTS[role] for mount in mounts or [])
+                mounts = json.loads(docker("container", "inspect", "--format", "{{json .Mounts}}", item["id"])) or []
+                sources = [mount.get("Source") for mount in mounts if mount.get("Destination") == M3_MOUNTS[role]]
+                if not sources:
+                    return False
+                if any(not source or os.path.realpath(source) != os.path.realpath(expected[role])
+                       for source in sources):
+                    raise Problem("Workspace M3 overlay differs from this manager's configuration; "
+                                  "use the manager that started it")
+                return True
         return False
 
     def back_off(self, *, failed_start=True):
@@ -1199,6 +1215,7 @@ class Workspace:
             self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
         if failed_start:
             self.row["failed_generation"] = self.row["generation"]
+            self.row["failure_reason"] = "failed_start"
         self.row["failed_starts"] += 1
         self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
 
@@ -1210,10 +1227,15 @@ class Workspace:
         whether the pair was removed. A failure or deferral is raised when raise_error is
         set, with any secondary recording failure, and otherwise reported as False.
         """
-        if reason == "interrupted_removal" and backend and backend["state"] == "running":
+        if reason != "failed_start" and backend and backend["state"] == "running":
+            # It may have served its owner: refuse new work and remove it only once idle.
+            # A pair from an earlier record that never became ready cannot report its
+            # activity; without a lease that is not taken as business.
             if self.control.is_dir():
                 write_atomic(self.control / "draining", b"draining\n", 0o444)
             busy = self.activity(backend, False)
+            if busy == "activity_unknown" and reason == "unverified_failure" and not self.row["leases"]:
+                busy = None
             if busy:
                 if raise_error:
                     raise Problem("Workspace removal deferred: " + busy)
@@ -1273,7 +1295,8 @@ class Workspace:
         raise failure
 
     def start_succeeded(self):
-        self.row.update(last_activity=time.time(), failed_starts=0, retry_after=0, failed_generation=None)
+        self.row.update(last_activity=time.time(), failed_starts=0, retry_after=0, failed_generation=None,
+                        failure_reason=None)
         self.registry.save()
 
     def probe_unlocked(self, fixture, backend):
@@ -1371,8 +1394,9 @@ class Workspace:
             if reason:
                 return self.state(reason)
             if command == "restart":
-                keep_draining = True
+                self.authorization_retired = False
                 self.retire_generation()
+                keep_draining = self.authorization_retired
                 docker("stop", "--time", "10", backend["id"])
                 self.rotate_credential()
                 docker("start", backend["id"])
@@ -1392,9 +1416,14 @@ class Workspace:
                 # before removing the read/delete path of an already admitted user.
                 if self.retain_for_disk_recovery(command):
                     return self.state("disk_recovery")
-                keep_draining = True
-                self.remove_pair()
-                keep_draining = False
+                self.authorization_retired = False
+                try:
+                    self.remove_pair()
+                except Exception:
+                    # Before the authorization was retired the pair is unchanged: resume
+                    # service. After it, keep refusing new work until removal finishes.
+                    keep_draining = self.authorization_retired
+                    raise
         finally:
             if not keep_draining:
                 flag.unlink(missing_ok=True)
@@ -1403,7 +1432,8 @@ class Workspace:
     def business(self, command, lease=None):
         if self.state()["state"] != "running":
             raise Problem("Workspace is not running")
-        if command == "begin" and self.removal_pending(self.resource("backend")):
+        if command == "begin" and ((self.control / "draining").exists()
+                                   or self.removal_pending(self.resource("backend"))):
             raise Problem("Workspace removal is pending; start a new workspace session")
         if command == "begin":
             lease = uuid4().hex

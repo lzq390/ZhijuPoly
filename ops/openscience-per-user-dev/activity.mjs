@@ -6,6 +6,9 @@ const SOCKET = "/tmp/nexpoly-m1-activity.sock"
 const CONTROL = "/run/nexpoly-m1-control"
 const passiveMethods = new Set(["GET", "HEAD", "OPTIONS"])
 const businessEvents = new Set(["session.status", "message.updated", "message.part.updated"])
+// While draining, the original page may still cancel a running or waiting session so the
+// workspace can become idle and be released. Every other business request is refused.
+const cancellation = /^\/session\/ses_[A-Za-z0-9_-]+\/abort$/
 let probeServer
 
 function draining() {
@@ -64,7 +67,9 @@ export function createActivityTracker(inspectDirectories, isDraining = draining)
       const business = (!passiveMethods.has(method) && !(method === "POST" && path === "/log")) ||
         (method === "GET" && path === "/file/content")
       if (!business) return next()
-      if (isDraining()) return c.json({ error: "workspace_draining" }, 503)
+      if (isDraining() && !(method === "POST" && cancellation.test(path))) {
+        return c.json({ error: "workspace_draining" }, 503)
+      }
       inFlight++
       mark()
       try { return await next() } finally {

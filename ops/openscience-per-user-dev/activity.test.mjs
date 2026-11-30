@@ -66,6 +66,24 @@ test("draining rejects new work and a write crossing the snapshot keeps the inst
   assert.equal((await next).idle, true)
 })
 
+test("draining still lets the original page cancel a waiting session but refuses new work", async () => {
+  const tracker = createActivityTracker(async () => [blank()], () => true)
+  let aborted = false
+  const abort = await tracker.middleware(req("POST", "/session/ses_waiting01/abort"), async () => {
+    aborted = true
+    return { status: 200 }
+  })
+  assert.equal(aborted, true)
+  assert.equal(abort.status, 200)
+  for (const [method, path] of [["POST", "/session/ses_waiting01/message"], ["POST", "/session/ses_waiting01/prompt_async"],
+    ["POST", "/permission/per_waiting01/reply"], ["POST", "/session"], ["PUT", "/file/content"],
+    ["POST", "/session/ses_waiting01/abort/extra"], ["PUT", "/session/ses_waiting01/abort"],
+    ["DELETE", "/session/ses_waiting01"]]) {
+    const denied = await tracker.middleware(req(method, path), () => assert.fail(method + " " + path + " admitted"))
+    assert.equal(denied.status, 503, method + " " + path)
+  }
+})
+
 test("background turn completion resets idle time while heartbeat events do not", async () => {
   const tracker = createActivityTracker(async () => [])
   tracker.onEvent({ payload: { type: "server.heartbeat" } })

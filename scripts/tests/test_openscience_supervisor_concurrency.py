@@ -176,6 +176,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
         self.removal_attempts, self.fail_saves_after_success = [], False
         self.partial_removals, self.inspect_failures, self.inspections = {}, set(), []
+        self.mounts, self.activity_reason = {}, None
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
         self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
@@ -198,6 +199,12 @@ class ColdStartLockScopeTest(unittest.TestCase):
             if root := ws.m3_root():
                 (root / "generations").mkdir(parents=True, exist_ok=True)
                 (root / "generations" / ws.user).write_text("a" * 64)
+                test.mounts[ws.user + "-backend"] = [{"Destination": "/m3-code", "Source": str(root / "code")}]
+                test.mounts[ws.user + "-fixture"] = [{"Destination": "/m3-model.py",
+                                                      "Source": str(root / "code" / "model.py")}]
+            else:
+                test.mounts.pop(ws.user + "-backend", None)
+                test.mounts.pop(ws.user + "-fixture", None)
             for role in ("backend", "fixture"):
                 test.containers[(ws.row["id"], role)] = {"state": "running", "id": ws.user + "-" + role}
 
@@ -216,10 +223,13 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
         def remove_pair(ws, **_):
             test.removal_attempts.append(ws.user)
+            mode = test.partial_removals.get(ws.user)
+            if ws.user in test.cleanup_failures and mode == "before_retire":
+                raise manager.Problem("Docker inspect failed: synthetic")
             if root := ws.m3_root():
+                ws.authorization_retired = True
                 (root / "generations" / ws.user).unlink(missing_ok=True)
             if ws.user in test.cleanup_failures:
-                mode = test.partial_removals.get(ws.user)
                 if mode == "backend_exited":
                     test.containers[(ws.row["id"], "backend")]["state"] = "exited"
                 elif mode == "fixture_only":
@@ -264,6 +274,20 @@ class ColdStartLockScopeTest(unittest.TestCase):
             patcher = patch.object(manager.Registry, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        def docker(*args, **kwargs):
+            if args[:1] == ("exec",):
+                if test.activity_reason == "unreachable":
+                    raise manager.Problem("Docker exec failed: synthetic")
+                if test.activity_reason:
+                    return json.dumps({"idle": False, "reason": test.activity_reason, "last_activity_ms": 1})
+                return json.dumps({"idle": True, "last_activity_ms": None})
+            if args[:2] == ("container", "inspect") and "{{json .Mounts}}" in args:
+                return json.dumps(test.mounts.get(args[-1], []))
+            return ""
+
+        patcher = patch.object(manager, "docker", docker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.admit = patch.object(manager.Registry, "admit", admit)
         self.admit.start()
         self.addCleanup(self.admit.stop)
@@ -506,11 +530,10 @@ class ColdStartLockScopeTest(unittest.TestCase):
         marker = overlay / "generations" / "test-user-a"
         marker.parent.mkdir(parents=True)
         marker.write_text("a" * 64)
-        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay), \
-                patch.object(manager.Workspace, "activity", lambda ws, *a: None):
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
             self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
             ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
-            running = {"state": "running", "id": "x"}
+            running = {"state": "running", "id": "test-user-a-backend"}
             self.assertFalse(ws.removal_pending(running))
             self.assertFalse(ws.removal_pending(None))
             # Removal retires the authorization before stopping; a failed stop leaves it retired.
@@ -558,7 +581,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         (overlay / "generations").mkdir(parents=True)
         with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
             ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
-            self.assertFalse(ws.removal_pending({"state": "running", "id": "x"}))
+            self.assertFalse(ws.removal_pending({"state": "running", "id": "test-user-a-backend"}))
             self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
         self.assertEqual((self.created, self.removed), (["test-user-a"], []))
 
@@ -693,26 +716,18 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 self.run_command("ensure", "test-user-a")
         self.assertEqual(self.removal_attempts.count("test-user-b"), 1)
 
-    def recycle_with_tool_overlay(self, mounts):
-        """Start A, drop the authorization field like a record written before it existed,
-        then interrupt a recycle after the authorization was retired."""
+    def recycle_with_tool_overlay(self):
+        """Drop A's authorization field like a record written before it existed, then
+        interrupt a recycle after the authorization was retired."""
         overlay = self.root / "overlay"
         (overlay / "generations").mkdir(parents=True, exist_ok=True)
         registry = manager.Registry(self.root)
         del registry.data["workspaces"]["dev-m1/test-user-a"]["authorized_generation"]
         registry.save()
-
-        def docker(*args, **kwargs):
-            if args[:2] == ("container", "inspect") and "{{json .Mounts}}" in args:
-                return json.dumps([{"Destination": target} for target in mounts])
-            return ""
-
         ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
         ws.control.mkdir(parents=True, exist_ok=True)
         self.cleanup_failures.add("test-user-a")
-        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay), \
-                patch.object(manager, "docker", docker), \
-                patch.object(manager.Workspace, "activity", lambda ws, *a: None):
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay):
             with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
                 self.run_command("recycle", "test-user-a")
             self.assertFalse((overlay / "generations" / "test-user-a").exists())
@@ -722,13 +737,13 @@ class ColdStartLockScopeTest(unittest.TestCase):
     def test_recycled_pre_tracking_m3_pair_without_authorization_is_rebuilt(self):
         with patch.object(manager.Workspace, "m3_root", lambda ws: self.root / "overlay"):
             self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
-        result = self.recycle_with_tool_overlay(["/m3-code", "/data"])
+        result = self.recycle_with_tool_overlay()
         self.assertEqual((result["state"], result["generation"]), ("running", 2))
         self.assertEqual(self.created, ["test-user-a", "test-user-a"])
 
     def test_recycled_pre_tracking_pair_without_m3_mounts_is_reused(self):
         self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
-        result = self.recycle_with_tool_overlay(["/data"])
+        result = self.recycle_with_tool_overlay()
         self.assertEqual((result["state"], result["generation"]), ("running", 1))
         self.assertEqual(self.created, ["test-user-a"])
 
@@ -794,15 +809,10 @@ class ColdStartLockScopeTest(unittest.TestCase):
         ws.control.mkdir(parents=True, exist_ok=True)
         return ws, overlay / "generations" / "test-user-a"
 
-    def idle_docker(self, *args, **kwargs):
-        if args[:1] == ("exec",):
-            return json.dumps({"idle": True, "last_activity_ms": None})
-        return ""
-
     def test_failed_recycle_keeps_refusing_new_work_until_the_pair_is_removed(self):
         ws, marker = self.served_m3_pair()
         self.cleanup_failures.add("test-user-a")
-        with patch.object(manager, "docker", self.idle_docker):
+        if True:
             with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
                 self.run_command("recycle", "test-user-a")
             self.assertFalse(marker.exists())
@@ -820,14 +830,15 @@ class ColdStartLockScopeTest(unittest.TestCase):
         ws, marker = self.served_m3_pair()
         marker.unlink()
         self.cleanup_failures.add("test-user-a")
-        with patch.object(manager, "docker", self.idle_docker):
+        if True:
             with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
                 self.run_command("ensure", "test-user-a")
             row = self.row("test-user-a")
             self.assertEqual((row["failed_starts"], row["failed_generation"]), (1, None))
             self.assertGreater(row["retry_after"], time.time())
             ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
-            self.assertEqual(ws.pending_removal({"state": "running", "id": "x"}), "interrupted_removal")
+            self.assertEqual(ws.pending_removal({"state": "running", "id": "test-user-a-backend"}),
+                             "interrupted_removal")
 
     def test_served_pair_with_a_lease_is_not_removed_by_its_owner_or_another_owner(self):
         ws, marker = self.served_m3_pair()
@@ -836,7 +847,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         registry.save()
         marker.unlink()
         residents, memory, volume = self.capacity(1)
-        with residents, memory, volume, patch.object(manager, "docker", self.idle_docker):
+        with residents, memory, volume:
             with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
                 self.run_command("ensure", "test-user-b")
             with self.assertRaisesRegex(manager.Problem, "deferred: busy"):
@@ -849,6 +860,100 @@ class ColdStartLockScopeTest(unittest.TestCase):
             registry.save()
             self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         self.assertEqual(self.removed, ["test-user-a"])
+
+    def unverified_failure(self, leases):
+        """A ready M3 pair whose record an earlier version marked as a failed start."""
+        ws, marker = self.served_m3_pair()
+        marker.unlink()
+        registry = manager.Registry(self.root)
+        row = registry.data["workspaces"]["dev-m1/test-user-a"]
+        row.update(failed_starts=2, failed_generation=row["generation"], retry_after=time.time() - 1,
+                   leases=list(leases))
+        row.pop("failure_reason", None)
+        registry.save()
+        return ws
+
+    def test_unverified_failure_with_a_lease_is_kept_until_its_business_ends(self):
+        ws = self.unverified_failure(["in-flight"])
+        residents, memory, volume = self.capacity(1)
+        with residents, memory, volume:
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-b")
+            with self.assertRaisesRegex(manager.Problem, "deferred: busy"):
+                self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts, [])
+            registry = manager.Registry(self.root)
+            registry.data["workspaces"]["dev-m1/test-user-a"]["leases"] = []
+            registry.save()
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_unverified_failure_that_never_became_ready_is_still_recovered(self):
+        self.unverified_failure([])
+        self.activity_reason = "unreachable"
+        result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_pending_input_releases_the_slot_once_the_old_tab_cancels_it(self):
+        ws, marker = self.served_m3_pair()
+        marker.unlink()
+        self.activity_reason = "pending_input"
+        residents, memory, volume = self.capacity(1)
+        with residents, memory, volume:
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-b")
+            with self.assertRaisesRegex(manager.Problem, "deferred: pending_input"):
+                self.run_command("ensure", "test-user-a")
+            self.assertTrue((ws.control / "draining").exists())
+            # activity.mjs lets the original page abort the waiting session while draining.
+            self.activity_reason = None
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_recycle_failing_before_the_authorization_is_retired_resumes_service(self):
+        ws, marker = self.served_m3_pair()
+        self.cleanup_failures.add("test-user-a")
+        self.partial_removals["test-user-a"] = "before_retire"
+        with self.assertRaisesRegex(manager.Problem, "Docker inspect failed"):
+            self.run_command("recycle", "test-user-a")
+        self.assertTrue(marker.is_file())
+        self.assertFalse((ws.control / "draining").exists())
+        self.assertIn("lease", self.run_command("begin", "test-user-a"))
+
+    def test_leftover_draining_flag_refuses_leases_until_the_owner_resumes_service(self):
+        # f4c9e3a kept the flag when a recycle failed before retiring the authorization.
+        ws, marker = self.served_m3_pair()
+        write = manager.write_atomic
+        write(ws.control / "draining", b"draining\n", 0o444)
+        self.assertTrue(marker.is_file())
+        with self.assertRaisesRegex(manager.Problem, "removal is pending"):
+            self.run_command("begin", "test-user-a")
+        # The owner's next ensure reuses the healthy pair and resumes service.
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        self.assertFalse((ws.control / "draining").exists())
+        self.assertIn("lease", self.run_command("begin", "test-user-a"))
+
+    def test_m3_mount_from_another_overlay_is_reported_and_the_pair_left_unchanged(self):
+        ws, marker = self.served_m3_pair()
+        other = self.root / "other-overlay"
+        (other / "generations").mkdir(parents=True)
+        for drop in (False, True):
+            with self.subTest(pre_tracking_record=drop):
+                if drop:
+                    registry = manager.Registry(self.root)
+                    del registry.data["workspaces"]["dev-m1/test-user-a"]["authorized_generation"]
+                    registry.save()
+                with patch.object(manager.Workspace, "m3_root", lambda ws: other):
+                    with self.assertRaisesRegex(manager.Problem, "differs from this manager"):
+                        self.run_command("ensure", "test-user-a")
+                    residents, memory, volume = self.capacity(1)
+                    with residents, memory, volume:
+                        with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                            self.run_command("ensure", "test-user-b")
+                self.assertTrue(marker.is_file())
+                self.assertFalse((ws.control / "draining").exists())
+                self.assertEqual(self.removal_attempts, [])
 
     def test_single_slot_admission_reclaims_another_owners_abandoned_pair(self):
         self.admit.stop()
