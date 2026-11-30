@@ -886,8 +886,8 @@ class Workspace:
 
     def retire_generation(self):
         if root := self.m3_root():
-            self.authorization_retired = True
             (root / "generations" / self.user).unlink(missing_ok=True)
+            self.authorization_retired = True
 
     def rotate_credential(self):
         self.retire_generation()
@@ -1050,6 +1050,7 @@ class Workspace:
                 return False
             if not backend and not fixture:
                 return True
+        self.check_overlay_source(backend, fixture)
         self.retire_generation()
         for item in (backend, fixture):
             if item:
@@ -1186,28 +1187,40 @@ class Workspace:
         return "interrupted_removal" if self.created_with_authorization(root, backend, fixture) else None
 
     def created_with_authorization(self, root, backend, fixture):
-        """Whether the resident generation was created with this manager's M3 authorization.
-
-        Reads the remaining container's actual M3 mount. A mount from another overlay
-        directory means this manager is configured differently from the one that started
-        the pair: that is reported as a conflict before anything about the pair changes.
-        """
+        """Whether the resident generation was created with this manager's M3 authorization."""
         recorded = self.row.get("authorized_generation", self.row["generation"])
         if recorded != self.row["generation"]:
             return False  # Created without the M3 overlay.
-        expected = {"backend": root / "code", "fixture": root / "code" / "model.py"}
-        for role, item in (("backend", backend), ("fixture", fixture)):
+        for item in (backend, fixture):
             if item:
-                mounts = json.loads(docker("container", "inspect", "--format", "{{json .Mounts}}", item["id"])) or []
-                sources = [mount.get("Source") for mount in mounts if mount.get("Destination") == M3_MOUNTS[role]]
-                if not sources:
-                    return False
-                if any(not source or os.path.realpath(source) != os.path.realpath(expected[role])
-                       for source in sources):
-                    raise Problem("Workspace M3 overlay differs from this manager's configuration; "
-                                  "use the manager that started it")
-                return True
+                return self.check_overlay_source(backend, fixture)
         return False
+
+    def check_overlay_source(self, backend, fixture):
+        """Refuse to change a pair whose M3 mounts come from another overlay directory.
+
+        Reads the remaining containers' actual M3 mounts. A source other than this
+        manager's overlay, or an M3 mount while this manager has none, means another
+        configuration started the pair: that is reported as a conflict before any
+        draining flag, authorization or container changes. Returns whether the pair
+        has this manager's M3 mounts.
+        """
+        root = self.m3_root()
+        expected = {} if root is None else {"backend": root / "code", "fixture": root / "code" / "model.py"}
+        mounted = False
+        for role, item in (("backend", backend), ("fixture", fixture)):
+            if not item:
+                continue
+            mounts = json.loads(docker("container", "inspect", "--format", "{{json .Mounts}}", item["id"])) or []
+            sources = [mount.get("Source") for mount in mounts if mount.get("Destination") == M3_MOUNTS[role]]
+            if not sources:
+                continue
+            if role not in expected or any(not source or os.path.realpath(source) != os.path.realpath(expected[role])
+                                           for source in sources):
+                raise Problem("Workspace M3 overlay differs from this manager's configuration; "
+                              "use the manager that started it")
+            mounted = True
+        return mounted
 
     def back_off(self, *, failed_start=True):
         """Space out retries; a failed start also marks its generation as never ready."""
@@ -1227,15 +1240,14 @@ class Workspace:
         whether the pair was removed. A failure or deferral is raised when raise_error is
         set, with any secondary recording failure, and otherwise reported as False.
         """
+        self.check_overlay_source(backend, self.resource("fixture"))
         if reason != "failed_start" and backend and backend["state"] == "running":
-            # It may have served its owner: refuse new work and remove it only once idle.
-            # A pair from an earlier record that never became ready cannot report its
-            # activity; without a lease that is not taken as business.
+            # It may have served its owner: refuse new work and remove it only once the
+            # activity probe confirms it is idle. An unreachable probe holds the slot until
+            # it answers or an operator stops the backend; a stopped pair is removed.
             if self.control.is_dir():
                 write_atomic(self.control / "draining", b"draining\n", 0o444)
             busy = self.activity(backend, False)
-            if busy == "activity_unknown" and reason == "unverified_failure" and not self.row["leases"]:
-                busy = None
             if busy:
                 if raise_error:
                     raise Problem("Workspace removal deferred: " + busy)

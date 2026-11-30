@@ -23,6 +23,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import openscience_per_user_dev as manager
 import openscience_per_user_service as service
+
+REAL_REMOVE_PAIR = manager.Workspace.remove_pair
 from openscience_m5_native_storage import ssh_config_text
 
 
@@ -226,9 +228,9 @@ class ColdStartLockScopeTest(unittest.TestCase):
             mode = test.partial_removals.get(ws.user)
             if ws.user in test.cleanup_failures and mode == "before_retire":
                 raise manager.Problem("Docker inspect failed: synthetic")
-            if root := ws.m3_root():
-                ws.authorization_retired = True
-                (root / "generations" / ws.user).unlink(missing_ok=True)
+            ws.check_overlay_source(test.containers.get((ws.row["id"], "backend")),
+                                    test.containers.get((ws.row["id"], "fixture")))
+            ws.retire_generation()
             if ws.user in test.cleanup_failures:
                 if mode == "backend_exited":
                     test.containers[(ws.row["id"], "backend")]["state"] = "exited"
@@ -888,8 +890,24 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         self.assertEqual(self.removed, ["test-user-a"])
 
-    def test_unverified_failure_that_never_became_ready_is_still_recovered(self):
+    def test_unverified_failure_keeps_its_slot_while_the_probe_is_unreachable(self):
         self.unverified_failure([])
+        residents, memory, volume = self.capacity(1)
+        with residents, memory, volume:
+            for reason in ("active_session", "unreachable", "active_session"):
+                self.activity_reason = reason
+                with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                    self.run_command("ensure", "test-user-b")
+                with self.assertRaisesRegex(manager.Problem, "deferred"):
+                    self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts, [])
+            self.activity_reason = None
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_unverified_failure_with_a_stopped_backend_is_still_recovered(self):
+        self.unverified_failure([])
+        self.containers[(self.row("test-user-a")["id"], "backend")]["state"] = "exited"
         self.activity_reason = "unreachable"
         result = self.run_command("ensure", "test-user-a")
         self.assertEqual((result["state"], result["generation"]), ("running", 2))
@@ -933,6 +951,68 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
         self.assertFalse((ws.control / "draining").exists())
         self.assertIn("lease", self.run_command("begin", "test-user-a"))
+
+    def test_recycle_keeps_service_when_retiring_the_authorization_fails(self):
+        ws, marker = self.served_m3_pair()
+        unlink = Path.unlink
+
+        def refuse(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError(13, "Permission denied", str(path))
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", refuse):
+            with self.assertRaises(PermissionError):
+                self.run_command("recycle", "test-user-a")
+        self.assertTrue(marker.is_file())
+        self.assertFalse((ws.control / "draining").exists())
+        self.assertIn((self.row("test-user-a")["id"], "backend"), self.containers)
+        self.assertIn("lease", self.run_command("begin", "test-user-a"))
+
+    def test_recorded_failure_or_lone_companion_from_another_overlay_is_left_unchanged(self):
+        ws, marker = self.served_m3_pair()
+        other = self.root / "other-overlay"
+        (other / "generations").mkdir(parents=True)
+        other_marker = other / "generations" / "test-user-a"
+        other_marker.write_text("b" * 64)
+        cases = (("failed_start", False), ("unverified_failure", False), ("failed_start", True))
+        for reason, lone_companion in cases:
+            with self.subTest(reason=reason, lone_companion=lone_companion):
+                registry = manager.Registry(self.root)
+                row = registry.data["workspaces"]["dev-m1/test-user-a"]
+                row.update(failed_starts=1, failed_generation=row["generation"], retry_after=time.time() - 1)
+                row.pop("failure_reason", None)
+                if reason == "failed_start":
+                    row["failure_reason"] = "failed_start"
+                registry.save()
+                if lone_companion:
+                    self.containers.pop((row["id"], "backend"), None)
+                with patch.object(manager.Workspace, "m3_root", lambda ws: other):
+                    with self.assertRaisesRegex(manager.Problem, "differs from this manager"):
+                        self.run_command("ensure", "test-user-a")
+                    residents, memory, volume = self.capacity(1)
+                    with residents, memory, volume:
+                        with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                            self.run_command("ensure", "test-user-b")
+                self.assertEqual((self.removal_attempts, self.created), ([], ["test-user-a"]))
+                self.assertTrue(marker.is_file())
+                self.assertTrue(other_marker.is_file())
+                self.assertFalse((ws.control / "draining").exists())
+
+    def test_remove_pair_checks_the_overlay_source_before_retiring_anything(self):
+        ws, marker = self.served_m3_pair()
+        other = self.root / "other-overlay"
+        (other / "generations").mkdir(parents=True)
+        other_marker = other / "generations" / "test-user-a"
+        other_marker.write_text("b" * 64)
+        for root in (other, None):
+            with self.subTest(root=root), patch.object(manager.Workspace, "m3_root", lambda ws: root):
+                ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+                with self.assertRaisesRegex(manager.Problem, "differs from this manager"):
+                    REAL_REMOVE_PAIR(ws)
+        self.assertTrue(marker.is_file())
+        self.assertTrue(other_marker.is_file())
+        self.assertIn((self.row("test-user-a")["id"], "backend"), self.containers)
 
     def test_m3_mount_from_another_overlay_is_reported_and_the_pair_left_unchanged(self):
         ws, marker = self.served_m3_pair()
