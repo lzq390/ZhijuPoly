@@ -175,6 +175,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         registry.save()
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
         self.removal_attempts, self.fail_saves_after_success = [], False
+        self.partial_removals = {}
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
         self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
@@ -212,7 +213,14 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
         def remove_pair(ws, **_):
             test.removal_attempts.append(ws.user)
+            if root := ws.m3_root():
+                (root / "generations" / ws.user).unlink(missing_ok=True)
             if ws.user in test.cleanup_failures:
+                mode = test.partial_removals.get(ws.user)
+                if mode == "backend_exited":
+                    test.containers[(ws.row["id"], "backend")]["state"] = "exited"
+                elif mode == "fixture_only":
+                    test.containers.pop((ws.row["id"], "backend"), None)
                 raise manager.Problem("Docker rm failed: synthetic")
             test.removed.append(ws.user)
             for role in ("backend", "fixture"):
@@ -611,6 +619,132 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.expire_backoff("test-user-b")
             self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
         self.assertEqual(self.removed, ["test-user-b"])
+
+    def single_slot(self):
+        self.admit.stop()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = 1
+        registry.save()
+
+        def residents(registry):
+            return {key[0] for key in self.containers}
+
+        return (patch.object(manager.Registry, "resident_ids", residents),
+                patch.object(manager, "host_available_mib", return_value=1 << 30),
+                patch.object(manager.Workspace, "volume_free_mib", lambda ws: 1 << 30))
+
+    def check_partly_removed_pair_shares_its_owners_backoff(self, mode):
+        residents, memory, volume = self.single_slot()
+        with residents, memory, volume:
+            self.partial_removals["test-user-b"] = mode
+            self.abandon("test-user-b")
+            remaining = {role for (_, role) in self.containers}
+            self.assertEqual(remaining, {"backend", "fixture"} if mode == "backend_exited" else {"fixture"})
+            # During B's backoff, A's logins get the ordinary refusal and leave B's pair alone.
+            for _ in range(2):
+                with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                    self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts.count("test-user-b"), 1)
+            # After it, one more failed attempt extends the same backoff.
+            self.expire_backoff("test-user-b")
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-a")
+            self.assertEqual(self.removal_attempts.count("test-user-b"), 2)
+            self.assertEqual(self.row("test-user-b")["failed_starts"], 2)
+            self.assertGreater(self.row("test-user-b")["retry_after"], time.time())
+            self.cleanup_failures.clear()
+            self.expire_backoff("test-user-b")
+            self.assertEqual(self.run_command("ensure", "test-user-a")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-b"])
+
+    def test_stopped_backend_left_by_a_removal_shares_its_owners_backoff(self):
+        self.check_partly_removed_pair_shares_its_owners_backoff("backend_exited")
+
+    def test_lone_companion_left_by_a_removal_shares_its_owners_backoff(self):
+        self.check_partly_removed_pair_shares_its_owners_backoff("fixture_only")
+
+    def test_owner_retry_of_a_lone_companion_backs_off_again(self):
+        self.partial_removals["test-user-a"] = "fixture_only"
+        self.abandon("test-user-a")
+        self.assertEqual({role for (_, role) in self.containers}, {"fixture"})
+        self.expire_backoff("test-user-a")
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.run_command("ensure", "test-user-a")
+        self.assertEqual(self.removal_attempts.count("test-user-a"), 2)
+        self.assertEqual(self.row("test-user-a")["failed_starts"], 2)
+        with self.assertRaisesRegex(manager.Problem, "backoff"):
+            self.run_command("ensure", "test-user-a")
+        self.assertEqual(self.removal_attempts.count("test-user-a"), 2)
+
+    def test_abandoned_pair_in_an_unknown_state_is_retained(self):
+        self.abandon("test-user-b")
+        b_id = self.row("test-user-b")["id"]
+        self.containers[(b_id, "backend")]["state"] = "paused"
+        self.expire_backoff("test-user-b")
+        with self.assertRaisesRegex(manager.Problem, "state is unknown"):
+            self.run_command("ensure", "test-user-b")
+        residents, memory, volume = self.single_slot()
+        with residents, memory, volume:
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-a")
+        self.assertEqual(self.removal_attempts.count("test-user-b"), 1)
+
+    def recycle_with_tool_overlay(self, mounts):
+        """Start A, drop the authorization field like a record written before it existed,
+        then interrupt a recycle after the authorization was retired."""
+        overlay = self.root / "overlay"
+        (overlay / "generations").mkdir(parents=True, exist_ok=True)
+        registry = manager.Registry(self.root)
+        del registry.data["workspaces"]["dev-m1/test-user-a"]["authorized_generation"]
+        registry.save()
+
+        def docker(*args, **kwargs):
+            if args[:2] == ("container", "inspect") and "{{json .Mounts}}" in args:
+                return json.dumps([{"Destination": target} for target in mounts])
+            return ""
+
+        ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        ws.control.mkdir(parents=True, exist_ok=True)
+        self.cleanup_failures.add("test-user-a")
+        with patch.object(manager.Workspace, "m3_root", lambda ws: overlay), \
+                patch.object(manager, "docker", docker), \
+                patch.object(manager.Workspace, "activity", lambda ws, *a: None):
+            with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+                self.run_command("recycle", "test-user-a")
+            self.assertFalse((overlay / "generations" / "test-user-a").exists())
+            self.cleanup_failures.clear()
+            return self.run_command("ensure", "test-user-a")
+
+    def test_recycled_pre_tracking_m3_pair_without_authorization_is_rebuilt(self):
+        with patch.object(manager.Workspace, "m3_root", lambda ws: self.root / "overlay"):
+            self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        result = self.recycle_with_tool_overlay(["/m3-code", "/data"])
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual(self.created, ["test-user-a", "test-user-a"])
+
+    def test_recycled_pre_tracking_pair_without_m3_mounts_is_reused(self):
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 1)
+        result = self.recycle_with_tool_overlay(["/data"])
+        self.assertEqual((result["state"], result["generation"]), ("running", 1))
+        self.assertEqual(self.created, ["test-user-a"])
+
+    def test_pre_tracking_failure_stays_with_its_own_generation(self):
+        registry = manager.Registry(self.root)
+        ws = registry.workspace("dev-m1", "test-user-a", create=True)
+        ws.row.update(generation=1, failed_starts=1, retry_after=0, initialized=True)
+        for key in ("failed_generation", "authorized_generation"):
+            ws.row.pop(key, None)
+        registry.save()
+        self.fail_saves_after_success = True
+        with self.assertRaises(OSError):
+            self.run_command("ensure", "test-user-a")
+        self.saves_fail = self.fail_saves_after_success = False
+        row = self.row("test-user-a")
+        self.assertEqual((row["generation"], row["failed_generation"]), (2, 1))
+        # Generation 2 became ready; generation 1's failure does not get it rebuilt.
+        result = self.run_command("ensure", "test-user-a")
+        self.assertEqual((result["state"], result["generation"]), ("running", 2))
+        self.assertEqual(self.created, ["test-user-a"])
 
     def test_single_slot_admission_reclaims_another_owners_abandoned_pair(self):
         self.admit.stop()

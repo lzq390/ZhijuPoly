@@ -46,6 +46,9 @@ DEPLOY_ENV = "deploy-m6"
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
                                   "offline-file"})
 WORKSPACE_LOCKS = "workspace-locks"
+KNOWN_STATES = frozenset({"running", "exited", "dead", "created"})
+# A pair created with the M3 overlay mounts these paths (see Workspace.m3_overlay).
+M3_MOUNTS = {"backend": "/m3-code", "fixture": "/m3-model.py"}
 DEFAULT_READY_SECONDS = 30
 DEFAULT_CAPACITY = {"workspace_memory_mib": 2 * PAIR_MEMORY_MIB, "host_memory_floor_mib": 16384,
                     "volume_free_floor_mib": 32768}
@@ -634,18 +637,19 @@ class Registry:
             with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
                 if not idle:
                     continue
-                backend = binding.resource("backend")
-                abandoned = bool(backend) and backend["state"] == "running" and binding.removal_pending(backend)
-                if backend and backend["state"] not in stopped and not abandoned:
-                    continue
-                if abandoned and binding.row["retry_after"] > time.time():
-                    continue  # Its owner's backoff spaces out removal attempts.
-                fixture = binding.resource("fixture")
-                if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
-                    if not abandoned:
-                        binding.remove_pair()
-                    elif not binding.remove_abandoned():
+                backend, fixture = binding.resource("backend"), binding.resource("fixture")
+                if binding.removal_pending(backend, fixture):
+                    # Its owner's backoff spaces out removal attempts; unknown states are retained.
+                    if (binding.row["retry_after"] > time.time()
+                            or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
                         continue
+                    if binding.remove_abandoned():
+                        changed = True
+                    continue
+                if backend and backend["state"] not in stopped:
+                    continue
+                if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
+                    binding.remove_pair()
                     changed = True
         return self.resident_ids() if changed else residents
 
@@ -1070,7 +1074,7 @@ class Workspace:
             raise Problem("An unlocked readiness probe requires the lifecycle lock")
         self.verify_template_files()
         backend, fixture = self.resource("backend"), self.resource("fixture")
-        abandoned = self.removal_pending(backend)
+        abandoned = self.removal_pending(backend, fixture)
         if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
             self.verify_pair(backend, fixture)
             if not self.resource("volume") or not self.row["initialized"]:
@@ -1088,13 +1092,12 @@ class Workspace:
             # cold cleanup immediately while retaining the normal start backoff.
             self.registry.check_disk_admission(start=True)
             raise Problem("Workspace start backoff is active; retry shortly")
+        if any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture)):
+            raise Problem("Workspace process state is unknown; retain its reservation")
         if abandoned:
-            # The pair of a failed start whose removal did not finish: remove it and rebuild.
+            # A pair whose removal did not finish, even partly removed: remove it and rebuild.
             self.remove_abandoned(raise_error=True)
             backend = fixture = None
-        stable = {"running", "exited", "dead", "created"}
-        if any(item and item["state"] not in stable for item in (backend, fixture)):
-            raise Problem("Workspace process state is unknown; retain its reservation")
         self.registry.admit(self)
         if backend and backend["state"] == "running":
             if not fixture or fixture["state"] not in ("dead", "exited"):
@@ -1107,6 +1110,9 @@ class Workspace:
         if backend or fixture:
             self.remove_pair()
         self.prepare_volume()
+        if "failed_generation" not in self.row:
+            # A failure recorded before per-generation tracking belongs to the current generation.
+            self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
         self.row["generation"] += 1
         # create_pair writes a tool authorization exactly when the M3 overlay is configured.
         self.row["authorized_generation"] = self.row["generation"] if self.m3_root() else None
@@ -1136,16 +1142,17 @@ class Workspace:
         self.start_succeeded()
         return self.state()
 
-    def removal_pending(self, backend):
-        """Whether this pair belongs to a failed start whose removal did not finish.
+    def removal_pending(self, backend, fixture=None):
+        """Whether a remaining container belongs to a pair whose removal did not finish.
 
-        A start records the generation that failed, and success or a restart clears it,
-        so the resident generation with a recorded failure was never ready. Removal also
-        retires the tool authorization first; a pair created with one but now without it
-        is never reused, even if recording the failure failed. Pairs created before the
-        M3 overlay was enabled never had an authorization and are not affected.
+        Any remaining container counts, including a stopped backend or a lone companion
+        left by an interrupted removal. A start records the generation that failed, and
+        success or a restart clears it, so the resident generation with a recorded
+        failure was never ready. Removal also retires the tool authorization first; a
+        pair created with one but now without it is never reused, even if recording the
+        failure failed. Pairs created without the M3 overlay are not affected.
         """
-        if not backend:
+        if not (backend or fixture):
             return False
         generation = self.row["generation"]
         # Rows from before per-generation tracking: any recorded failure.
@@ -1153,8 +1160,20 @@ class Workspace:
         if failed == generation:
             return True
         root = self.m3_root()
-        return (root is not None and self.row.get("authorized_generation") == generation
-                and not (root / "generations" / self.user).is_file())
+        if root is None or (root / "generations" / self.user).is_file():
+            return False
+        return self.created_with_authorization(backend, fixture)
+
+    def created_with_authorization(self, backend, fixture):
+        """Whether the resident generation was created with an M3 tool authorization."""
+        if "authorized_generation" in self.row:
+            return self.row["authorized_generation"] == self.row["generation"]
+        # Records from before authorization tracking: read the remaining container's M3 mount.
+        for role, item in (("backend", backend), ("fixture", fixture)):
+            if item:
+                mounts = json.loads(docker("container", "inspect", "--format", "{{json .Mounts}}", item["id"]))
+                return any(mount.get("Destination") == M3_MOUNTS[role] for mount in mounts or [])
+        return False
 
     def back_off(self):
         """Count a failed start or removal against this generation and space out retries."""
