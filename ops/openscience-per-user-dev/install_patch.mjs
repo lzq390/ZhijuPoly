@@ -27,19 +27,31 @@ function replaceOnce(text, anchor, replacement) {
 function installInstanceBoundary(server) {
   const imports = [
     'import { withInstanceAuth } from "./nexpoly-m1-auth.mjs"',
-    'import { createActivityMiddleware } from "./nexpoly-m1-activity.mjs"',
+    'import { createActivityMiddleware, rejectPendingInput } from "./nexpoly-m1-activity.mjs"',
     'import { SessionStatus } from "../session/status"',
     'import { Question } from "../question"',
     'import { GlobalBus } from "@/bus/global"',
   ]
   server = replaceOnce(server, 'import { Session } from "../session"', imports.join("\n") + '\nimport { Session } from "../session"')
   server = replaceOnce(server, "      fetch: App().fetch,", "      fetch: withInstanceAuth(App().fetch),")
-  return replaceOnce(server, "        .use(devBoundary)", [
+  server = replaceOnce(server, "        .use(devBoundary)", [
     "        .use(createActivityMiddleware(() => Instance.inspectActive(async () => ({",
     "          statuses: SessionStatus.list(), permissions: await PermissionNext.list(), questions: await Question.list(),",
-    '        })), listener => GlobalBus.on("event", listener)))',
+    '        })), listener => GlobalBus.on("event", listener), sessionID => Instance.inspectActive(() => rejectPendingInput(sessionID, {',
+    "          questions: () => Question.list(), permissions: () => PermissionNext.list(), statuses: () => SessionStatus.list(),",
+    "          parent: async id => (await Session.get(id)).parentID,",
+    "          rejectQuestion: id => Question.reject(id),",
+    '          rejectPermission: id => PermissionNext.reply({ requestID: id, reply: "reject" }),',
+    "        }))))",
     "        .use(devBoundary)",
   ].join("\n"))
+  // Fail the image build, not a draining workspace, if the cleanup primitives are missing.
+  return server + "\n" + [
+    'for (const [name, value] of Object.entries({ "Question.reject": Question.reject, "PermissionNext.reply": PermissionNext.reply,',
+    '  "Session.get": Session.get, "Instance.inspectActive": Instance.inspectActive })) {',
+    '  if (typeof value !== "function") throw new Error("M1 pending input cleanup requires " + name)',
+    "}",
+  ].join("\n") + "\n"
 }
 
 const transpiler = new Bun.Transpiler({ loader: "ts" })

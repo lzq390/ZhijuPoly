@@ -924,10 +924,141 @@ class ColdStartLockScopeTest(unittest.TestCase):
             with self.assertRaisesRegex(manager.Problem, "deferred: pending_input"):
                 self.run_command("ensure", "test-user-a")
             self.assertTrue((ws.control / "draining").exists())
-            # activity.mjs lets the original page abort the waiting session while draining.
+            # While draining, cancelling the session in the original page also rejects its
+            # unanswered prompts, so the probe reports idle (activity.test.mjs covers that).
             self.activity_reason = None
             self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         self.assertEqual(self.removed, ["test-user-a"])
+
+    def abandon_prompts(self, user, confirm=None):
+        return manager.execute(SimpleNamespace(state_dir=self.root, command="abandon-pending-input",
+                                               environment="dev-m1", user_id=user,
+                                               confirm_user_id=user if confirm is None else confirm))
+
+    def probe_sequence(self, *reasons, flag=None):
+        """Answer successive activity probes with these reasons (None is idle).
+
+        With a flag path, also records whether new work was refused at each probe.
+        """
+        answers, docker = list(reasons), manager.docker
+        probes = []
+        self.refusing = []
+
+        def answer(*args, **kwargs):
+            if args[:1] == ("exec",):
+                if flag is not None:
+                    self.refusing.append(flag.exists())
+                probes.append(answers[0] if len(answers) == 1 else answers.pop(0))
+                if probes[-1] is None:
+                    return json.dumps({"idle": True, "last_activity_ms": None})
+                return json.dumps({"idle": False, "reason": probes[-1], "last_activity_ms": 1})
+            return docker(*args, **kwargs)
+
+        patcher = patch.object(manager, "docker", answer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return probes
+
+    def test_operator_releases_a_slot_held_only_by_an_unanswered_prompt(self):
+        ws, marker = self.served_m3_pair()
+        self.activity_reason = "pending_input"
+        residents, memory, volume = self.capacity(1)
+        with residents, memory, volume:
+            with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                self.run_command("ensure", "test-user-b")
+            self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "running")
+            for confirm in ("", "test-user-b"):
+                with self.assertRaisesRegex(manager.Problem, "--confirm-user-id"):
+                    self.abandon_prompts("test-user-a", confirm)
+            self.assertEqual(self.removal_attempts, [])
+            self.assertTrue(marker.is_file())
+            probes = self.probe_sequence("pending_input", flag=ws.control / "draining")
+            self.assertEqual(self.abandon_prompts("test-user-a")["state"], "recycled")
+            # Probed again once new work was refused, then removed with its authorization.
+            self.assertEqual(probes, ["pending_input", "pending_input"])
+            self.assertEqual(self.refusing, [False, True])
+            self.assertFalse(marker.exists())
+            self.assertFalse((ws.control / "draining").exists())
+            self.assertTrue(self.row("test-user-a")["initialized"])
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_operator_abandon_leaves_a_working_or_unverifiable_pair_serving(self):
+        ws, marker = self.served_m3_pair()
+        for reason in ("active_session", "active_request", "unreachable", "lease"):
+            registry = manager.Registry(self.root)
+            registry.data["workspaces"]["dev-m1/test-user-a"]["leases"] = ["in-flight"] if reason == "lease" else []
+            registry.save()
+            self.activity_reason = None if reason == "lease" else reason
+            with self.assertRaisesRegex(manager.Problem, "not only waiting for input"):
+                self.abandon_prompts("test-user-a")
+            self.assertFalse((ws.control / "draining").exists(), reason)
+        self.assertEqual(self.removal_attempts, [])
+        self.assertTrue(marker.is_file())
+        self.assertIn("lease", self.run_command("begin", "test-user-a"))
+
+    def test_operator_abandon_stops_when_work_starts_before_new_work_is_refused(self):
+        ws, marker = self.served_m3_pair()
+        probes = self.probe_sequence("pending_input", "active_request")
+        with self.assertRaisesRegex(manager.Problem, "not only waiting for input: active_request"):
+            self.abandon_prompts("test-user-a")
+        self.assertEqual(probes, ["pending_input", "active_request"])
+        self.assertEqual(self.removal_attempts, [])
+        self.assertTrue(marker.is_file())
+        self.assertFalse((ws.control / "draining").exists())
+
+    def test_operator_abandon_keeps_refusing_work_for_a_pair_already_draining(self):
+        ws, marker = self.served_m3_pair()
+        marker.unlink()
+        self.activity_reason = "pending_input"
+        with self.assertRaisesRegex(manager.Problem, "deferred: pending_input"):
+            self.run_command("ensure", "test-user-a")
+        self.probe_sequence("pending_input", "active_request", "pending_input")
+        with self.assertRaisesRegex(manager.Problem, "active_request"):
+            self.abandon_prompts("test-user-a")
+        self.assertTrue((ws.control / "draining").exists())
+        # A removal that fails after retiring the authorization also keeps refusing work.
+        self.cleanup_failures.add("test-user-a")
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.abandon_prompts("test-user-a")
+        self.assertTrue((ws.control / "draining").exists())
+        self.cleanup_failures.clear()
+        self.assertEqual(self.abandon_prompts("test-user-a")["state"], "recycled")
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_operator_abandon_failing_after_retiring_the_authorization_keeps_refusing_work(self):
+        ws, marker = self.served_m3_pair()
+        self.activity_reason = "pending_input"
+        self.cleanup_failures.add("test-user-a")
+        self.partial_removals["test-user-a"] = "before_retire"
+        with self.assertRaisesRegex(manager.Problem, "Docker inspect failed"):
+            self.abandon_prompts("test-user-a")
+        self.assertTrue(marker.is_file())
+        self.assertFalse((ws.control / "draining").exists())
+        self.partial_removals.clear()
+        with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
+            self.abandon_prompts("test-user-a")
+        self.assertFalse(marker.exists())
+        self.assertTrue((ws.control / "draining").exists())
+        with self.assertRaisesRegex(manager.Problem, "removal is pending"):
+            self.run_command("begin", "test-user-a")
+
+    def test_operator_abandon_retires_nothing_for_another_overlays_pair(self):
+        ws, marker = self.served_m3_pair()
+        self.activity_reason = "pending_input"
+        self.mounts["test-user-a-backend"] = [{"Destination": "/m3-code", "Source": str(self.root / "elsewhere")}]
+        with self.assertRaisesRegex(manager.Problem, "overlay differs"):
+            self.abandon_prompts("test-user-a")
+        self.assertTrue(marker.is_file())
+        self.assertFalse((ws.control / "draining").exists())
+        self.assertEqual(self.removal_attempts, [])
+
+    def test_the_workspace_service_does_not_offer_abandoning_prompts(self):
+        with patch.object(service, "manager") as run:
+            with self.assertRaisesRegex(ValueError, "Unknown workspace operation"):
+                service.dispatch(self.root, {"operation": "abandon-pending-input", "environment": "dev-m1",
+                                             "user_id": "test-user-a"})
+        run.assert_not_called()
 
     def test_recycle_failing_before_the_authorization_is_retired_resumes_service(self):
         ws, marker = self.served_m3_pair()

@@ -44,7 +44,7 @@ PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
-                                  "offline-file"})
+                                  "offline-file", "abandon-pending-input"})
 WORKSPACE_LOCKS = "workspace-locks"
 KNOWN_STATES = frozenset({"running", "exited", "dead", "created"})
 # A pair created with the M3 overlay mounts these paths (see Workspace.m3_overlay).
@@ -1441,6 +1441,47 @@ class Workspace:
                 flag.unlink(missing_ok=True)
         return self.state()
 
+    def abandon_pending_input(self):
+        """Operator wind-down of a running pair that only unanswered prompts keep alive.
+
+        Pending questions and permission prompts keep a pair from being reaped, recycled
+        or reclaimed, and instances built before the in-page cleanup cannot clear them.
+        After an operator confirms, new work is refused first, and the pair is removed
+        only if the activity probe reports nothing but pending input (no lease, request
+        or running session) both before and after that refusal took effect. The prompts
+        are abandoned; the workspace volume is kept and the slot is released.
+        """
+        backend, fixture = self.resource("backend"), self.resource("fixture")
+        if any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture)):
+            raise Problem("Workspace process state is unknown; retain its reservation")
+        if not backend or backend["state"] != "running":
+            raise Problem("Workspace backend is not running; use recycle")
+        self.check_overlay_source(backend, fixture)
+
+        def only_waiting():
+            reason = self.activity(backend, False)
+            if reason not in (None, "pending_input"):
+                raise Problem("Workspace is not only waiting for input: " + reason)
+
+        only_waiting()
+        flag = self.control / "draining"
+        # A pair that was already draining stays draining whatever happens here.
+        keep_draining = flag.exists()
+        if self.control.is_dir():
+            write_atomic(flag, b"draining\n", 0o444)
+        try:
+            only_waiting()
+            self.authorization_retired = False
+            try:
+                self.remove_pair()
+            except Exception:
+                keep_draining = keep_draining or self.authorization_retired
+                raise
+        finally:
+            if not keep_draining:
+                flag.unlink(missing_ok=True)
+        return self.state("abandoned_pending_input")
+
     def business(self, command, lease=None):
         if self.state()["state"] != "running":
             raise Problem("Workspace is not running")
@@ -1588,6 +1629,10 @@ def execute(args):
                 output = project.state()
             elif args.command in ("reap", "recycle", "restart"):
                 output = project.drain(args.command, unlocked_readiness=args.command == "restart")
+            elif args.command == "abandon-pending-input":
+                if args.confirm_user_id != args.user_id:
+                    raise Problem("Repeat the workspace user ID with --confirm-user-id to abandon its pending prompts")
+                output = project.abandon_pending_input()
             else:
                 output = project.business(args.command, getattr(args, "lease", None))
     return output
@@ -1627,12 +1672,18 @@ def main():
     source.add_argument("--observed", action="store_true", help="Read the last observation without taking a new sample")
     source.add_argument("--alerts", action="store_true", help="Read the delivered transition notifications")
     commands.add_parser("list", help="List known development workspace bindings and their actual process state")
-    for operation in ("ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "check-write"):
-        sub = commands.add_parser(operation)
+    for operation in ("ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "check-write",
+                      "abandon-pending-input"):
+        sub = commands.add_parser(operation, help=None if operation != "abandon-pending-input" else
+                                  "Operator only: remove a running workspace that only unanswered questions or "
+                                  "permission prompts keep alive; the prompts are abandoned, the volume is kept")
         sub.add_argument("--environment", required=True)
         sub.add_argument("--user-id", required=True)
         if operation == "end":
             sub.add_argument("--lease", required=True)
+        if operation == "abandon-pending-input":
+            sub.add_argument("--confirm-user-id", required=True,
+                             help="Repeat --user-id to confirm that its unanswered prompts are abandoned")
     args = parser.parse_args()
     os.umask(0o077)
     try:
