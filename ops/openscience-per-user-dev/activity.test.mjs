@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createActivityTracker, rejectPendingInput } from "./activity.mjs"
+import { createActivityTracker, rejectPendingInput, withWaitingSessions } from "./activity.mjs"
 
 const blank = () => ({ statuses: {}, permissions: [], questions: [] })
 const req = (method, path) => ({
@@ -27,7 +27,7 @@ test("examines all current directories, including prompts awaiting an answer", a
 test("a failed or malformed activity check keeps the workspace", async () => {
   for (const read of [async () => { throw Error("context changed") }, async () => [{ statuses: [] }]]) {
     assert.deepEqual(await createActivityTracker(read).inspect(), {
-      idle: false, reason: "activity_unknown", last_activity_ms: null,
+      idle: false, reason: "activity_unknown", input_only: false, last_activity_ms: null,
     })
   }
 })
@@ -39,7 +39,7 @@ test("an open event stream and health polls do not extend the idle time", async 
   await tracker.middleware(req("GET", "/global/health"), async () => {})
   await tracker.middleware(req("GET", "/session/status"), async () => {})
   await tracker.middleware(req("POST", "/log"), async () => {})
-  assert.deepEqual(await tracker.inspect(), { idle: true, reason: "idle", last_activity_ms: null })
+  assert.deepEqual(await tracker.inspect(), { idle: true, reason: "idle", input_only: false, last_activity_ms: null })
   close()
   await stream
 })
@@ -208,4 +208,64 @@ test("a draining workspace waiting for an answer becomes idle after its page can
   const after = await tracker.inspect()
   assert.equal(after.reason, "idle")
   assert.equal(after.idle, true)
+})
+
+// One workspace context as the instance reports it, with the ancestry of waiting sessions.
+async function context({ statuses = {}, questions = [], permissions = [], parents = {} }) {
+  return withWaitingSessions({ statuses, questions, permissions }, async id => {
+    if (!(id in parents)) throw Error("unknown session " + id)
+    return parents[id]
+  })
+}
+
+test("only unanswered prompts, across every directory and session, count as only waiting", async () => {
+  const waitingQuestion = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }],
+    parents: { ses_a: undefined } }
+  const cases = [
+    ["a session waiting for an answer", [waitingQuestion], true],
+    ["an orphaned prompt of a cancelled session", [{ questions: [{ id: "que_a", sessionID: "ses_a" }],
+      parents: { ses_a: undefined } }], true],
+    ["a parent waiting for its subtask's permission prompt", [{
+      statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
+      permissions: [{ id: "per_child", sessionID: "ses_child" }],
+      parents: { ses_child: "ses_parent", ses_parent: undefined } }], true],
+    ["another session running in the same project", [{ ...waitingQuestion,
+      statuses: { ses_a: { type: "busy" }, ses_b: { type: "busy" } } }], false],
+    ["another session running in another project", [waitingQuestion, { statuses: { ses_b: { type: "busy" } } }], false],
+    ["a sibling subtask still running", [{
+      statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" }, ses_other: { type: "busy" } },
+      questions: [{ id: "que_child", sessionID: "ses_child" }],
+      parents: { ses_child: "ses_parent", ses_parent: undefined, ses_other: "ses_parent" } }], false],
+    ["a waiting session that is retrying a model call", [{ ...waitingQuestion,
+      statuses: { ses_a: { type: "retry" } } }], false],
+    ["an ancestry that cannot be read", [{ ...waitingQuestion, parents: {} }], false],
+  ]
+  for (const [name, directories, expected] of cases) {
+    const snapshots = await Promise.all(directories.map(context))
+    const result = await createActivityTracker(async () => snapshots, () => false).inspect()
+    assert.equal(result.reason, "pending_input", name)
+    assert.equal(result.input_only, expected, name)
+  }
+})
+
+test("a probe without waiting-session detail or with work in flight never counts as only waiting", async () => {
+  const legacy = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }], permissions: [] }
+  const old = await createActivityTracker(async () => [legacy], () => false).inspect()
+  assert.deepEqual([old.reason, old.input_only], ["pending_input", false])
+  const snapshot = await context({ statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }],
+    parents: { ses_a: undefined } })
+  const tracker = createActivityTracker(async () => [snapshot], () => false)
+  let finish
+  const request = tracker.middleware(req("POST", "/session/ses_b/message"), () => new Promise(resolve => { finish = resolve }))
+  assert.deepEqual([(await tracker.inspect()).reason, (await tracker.inspect()).input_only], ["active_request", false])
+  finish()
+  await request
+  assert.equal((await tracker.inspect()).input_only, true)
+  // Ancestry is only read while prompts are pending.
+  const quiet = await withWaitingSessions({ statuses: { ses_b: { type: "busy" } }, questions: [], permissions: [] },
+    () => assert.fail("ancestry read without a pending prompt"))
+  assert.deepEqual([quiet.waiting, quiet.complete], [[], true])
+  const idle = await context({})
+  assert.deepEqual(await createActivityTracker(async () => [idle], () => false).inspect(),
+    { idle: true, reason: "idle", input_only: false, last_activity_ms: null })
 })

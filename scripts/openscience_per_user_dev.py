@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 import fcntl
 from functools import lru_cache
 import hashlib
+import hmac
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
@@ -885,9 +886,32 @@ class Workspace:
         return backend_overlay, {"/m3-model.py": code / "model.py"}
 
     def retire_generation(self):
-        if root := self.m3_root():
-            (root / "generations" / self.user).unlink(missing_ok=True)
-            self.authorization_retired = True
+        """Retire this workspace's tool authorization, and only its own.
+
+        The marker records the hash of the token this registry issued to the pair. It
+        is removed only when it matches the token still in this workspace's runtime
+        directory: a marker written for another configuration, or left after this
+        workspace's runtime was already removed, stays in place. Either way the pair
+        holds no usable authorization afterwards.
+        """
+        root = self.m3_root()
+        if root is None:
+            return
+        marker = root / "generations" / self.user
+        if marker.is_symlink():
+            raise Problem("Unexpected tool authorization marker")
+        try:
+            recorded = marker.read_bytes()
+        except FileNotFoundError:
+            recorded = None
+        if recorded is not None:
+            try:
+                token = (self.secret_dir / "token").read_bytes()
+            except FileNotFoundError:
+                token = None
+            if token is not None and hmac.compare_digest(recorded, hashlib.sha256(token).hexdigest().encode("ascii")):
+                marker.unlink(missing_ok=True)
+        self.authorization_retired = True
 
     def rotate_credential(self):
         self.retire_generation()
@@ -1346,13 +1370,16 @@ class Workspace:
             raise Problem("Workspace registration changed during its readiness probe" + outcome) from failure
         return current, failure, note
 
+    def probe(self, backend):
+        """The instance's own activity report (see activity.mjs)."""
+        return json.loads(docker("exec", backend["id"], "bun", "/app/backend/cli/src/server/nexpoly-m1-activity.mjs",
+                                 "--probe", timeout=12))
+
     def activity(self, backend, idle_only):
         if self.row["leases"]:
             return "busy"
         try:
-            raw = docker("exec", backend["id"], "bun", "/app/backend/cli/src/server/nexpoly-m1-activity.mjs",
-                         "--probe", timeout=12)
-            data = json.loads(raw)
+            data = self.probe(backend)
             if type(data["idle"]) is not bool:
                 return "activity_unknown"
             if not data["idle"]:
@@ -1443,16 +1470,21 @@ class Workspace:
                 flag.unlink(missing_ok=True)
         return self.state()
 
-    def abandon_pending_input(self):
+    def abandon_pending_input(self, generation):
         """Operator wind-down of a running pair that only unanswered prompts keep alive.
 
         Pending questions and permission prompts keep a pair from being reaped, recycled
-        or reclaimed, and instances built before the in-page cleanup cannot clear them.
-        After an operator confirms, new work is refused first, and the pair is removed
-        only if the activity probe reports nothing but pending input (no lease, request
-        or running session) both before and after that refusal took effect. The prompts
-        are abandoned; the workspace volume is kept and the slot is released.
+        or reclaimed. The operator names the generation they observed, so a retry never
+        reaches a pair started later. The pair is removed only if the instance reports
+        that unanswered prompts are all that keeps it busy, across every directory and
+        session, with no lease or request: first before new work is refused, then once
+        more after (when the prompts may also have been settled meanwhile). Instances
+        whose probe cannot tell waiting from running work are kept. Parallel tool calls
+        of a waiting turn end with it. The volume is kept and the slot is released.
         """
+        if self.row["generation"] != generation:
+            raise Problem(f"Workspace generation is now {self.row['generation']}, not {generation}; "
+                          "check its status again")
         backend, fixture = self.resource("backend"), self.resource("fixture")
         if any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture)):
             raise Problem("Workspace process state is unknown; retain its reservation")
@@ -1460,19 +1492,32 @@ class Workspace:
             raise Problem("Workspace backend is not running; use recycle")
         self.check_overlay_source(backend, fixture)
 
-        def only_waiting():
-            reason = self.activity(backend, False)
-            if reason not in (None, "pending_input"):
+        def only_waiting(*, settled_ok):
+            if self.row["leases"]:
+                raise Problem("Workspace is not only waiting for input: busy")
+            try:
+                data = self.probe(backend)
+            except (Problem, ValueError, subprocess.TimeoutExpired):
+                data = None
+            if not isinstance(data, dict):
+                raise Problem("Workspace is not only waiting for input: activity_unknown")
+            if settled_ok and data.get("idle") is True and data.get("reason") == "idle":
+                return
+            if data.get("reason") == "pending_input" and data.get("input_only") is not True:
+                raise Problem("Workspace is not only waiting for input: other sessions are running, "
+                              "or this instance cannot tell them apart; it is kept")
+            if data.get("reason") != "pending_input" or data.get("idle") is not False:
+                reason = data.get("reason") if isinstance(data.get("reason"), str) else "activity_unknown"
                 raise Problem("Workspace is not only waiting for input: " + reason)
 
-        only_waiting()
+        only_waiting(settled_ok=False)
         flag = self.control / "draining"
         # A pair that was already draining stays draining whatever happens here.
         keep_draining = flag.exists()
         if self.control.is_dir():
             write_atomic(flag, b"draining\n", 0o444)
         try:
-            only_waiting()
+            only_waiting(settled_ok=True)
             self.authorization_retired = False
             try:
                 self.remove_pair()
@@ -1632,9 +1677,7 @@ def execute(args):
             elif args.command in ("reap", "recycle", "restart"):
                 output = project.drain(args.command, unlocked_readiness=args.command == "restart")
             elif args.command == "abandon-pending-input":
-                if args.confirm_user_id != args.user_id:
-                    raise Problem("Repeat the workspace user ID with --confirm-user-id to abandon its pending prompts")
-                output = project.abandon_pending_input()
+                output = project.abandon_pending_input(args.generation)
             else:
                 output = project.business(args.command, getattr(args, "lease", None))
     return output
@@ -1684,8 +1727,8 @@ def main():
         if operation == "end":
             sub.add_argument("--lease", required=True)
         if operation == "abandon-pending-input":
-            sub.add_argument("--confirm-user-id", required=True,
-                             help="Repeat --user-id to confirm that its unanswered prompts are abandoned")
+            sub.add_argument("--generation", required=True, type=int,
+                             help="The generation that status reported for this workspace; any other is refused")
     args = parser.parse_args()
     os.umask(0o077)
     try:

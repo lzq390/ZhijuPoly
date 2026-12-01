@@ -21,19 +21,36 @@ ADAPTER_DIGESTS = {
     "polytao-form-bridge.mjs": "c249d3ab9d2615d51713fa10ab9a37f4252eda9f1bcbe56088b2a0556c9a7ebe",
     "retrosynthesis-form-bridge.mjs": "1c1a9f626a4dc1b819c29263b7f8b2a26a0134f5c3f823e86e8fa29781965d93",
 }
+# c1594c6 exported two helpers of the shared confirmation bridge for the M3 draft history
+# tests. The image keeps the reviewed November bridge; the M3 overlay adds those exports to
+# its own copy. Restore that bridge exactly from this shared revision.
+BRIDGE = "capability-form-bridge.mjs"
+SHARED_BRIDGE_DIGEST = "84039fc152baf4ca49f88e86e3eab4ff0c5b26b7195b0c599cf07275d28ad88d"
+BRIDGE_HELPERS = (b"function draftEvidence(", b"function matchingReceipt(")
+# ops/openscience-m3-dev/workspace.py pins this file of the built image.
+SERVER = "/app/backend/cli/src/server/server.ts"
 
 
 def docker_output(*args):
     return subprocess.check_output(["docker", "--context", "default", *args], text=True).strip()
 
 
+def reviewed_adapter(name, source):
+    """The reviewed bytes of a shared adapter, or an error if they cannot be reproduced."""
+    if name == BRIDGE and hashlib.sha256(source).hexdigest() == SHARED_BRIDGE_DIGEST:
+        for helper in BRIDGE_HELPERS:
+            if source.count(b"export " + helper) != 1:
+                raise ValueError("Unexpected shared confirmation bridge exports")
+            source = source.replace(b"export " + helper, helper)
+    if hashlib.sha256(source).hexdigest() != ADAPTER_DIGESTS[name]:
+        raise ValueError(f"Shared OpenScience adapter has changed since review: {name}")
+    return source
+
+
 def prepare_context(context):
     context.mkdir()
-    for name, digest in ADAPTER_DIGESTS.items():
-        source = (SHARED_ADAPTERS / name).read_bytes()
-        if hashlib.sha256(source).hexdigest() != digest:
-            raise ValueError(f"Shared OpenScience adapter has changed since review: {name}")
-        (context / name).write_bytes(source)
+    for name in ADAPTER_DIGESTS:
+        (context / name).write_bytes(reviewed_adapter(name, (SHARED_ADAPTERS / name).read_bytes()))
     for name in ("Dockerfile", "install_patch.mjs", "instance-auth.mjs", "activity.mjs", "patch_activity_instance.mjs"):
         (context / name).write_bytes((HERE / name).read_bytes())
 
@@ -74,7 +91,21 @@ def main():
     ).split()
     if (purpose, version, image_base) != (PURPOSE, TEMPLATE_VERSION, BASE_ID):
         raise ValueError("Built image labels do not match the M1 development template")
-    print(json.dumps({"tag": tag, "image_id": image_id, "base_image_id": BASE_ID, "template_version": TEMPLATE_VERSION}))
+    # The M3 overlay accepts only a reviewed runtime: after review, pin both values in
+    # ops/openscience-m3-dev/workspace.py (IMAGE and SOURCES["server"]).
+    print(json.dumps({"tag": tag, "image_id": image_id, "base_image_id": BASE_ID, "template_version": TEMPLATE_VERSION,
+                      "m3_review": {"image": image_id, "server_sha256": image_file_digest(image_id, SERVER)}}))
+
+
+def image_file_digest(image, path):
+    container = docker_output("create", "--pull=never", "--network", "none", "--entrypoint", "/bin/true", image)
+    try:
+        with TemporaryDirectory(prefix="nexpoly-openscience-dev-file-") as tmp:
+            target = Path(tmp) / "file"
+            subprocess.run(["docker", "--context", "default", "cp", f"{container}:{path}", str(target)], check=True)
+            return hashlib.sha256(target.read_bytes()).hexdigest()
+    finally:
+        subprocess.run(["docker", "--context", "default", "rm", container], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

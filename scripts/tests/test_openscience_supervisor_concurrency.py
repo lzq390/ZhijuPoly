@@ -25,6 +25,7 @@ import openscience_per_user_dev as manager
 import openscience_per_user_service as service
 
 REAL_REMOVE_PAIR = manager.Workspace.remove_pair
+REAL_ROTATE = manager.Workspace.rotate_credential
 from openscience_m5_native_storage import ssh_config_text
 
 
@@ -178,7 +179,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.containers, self.created, self.removed, self.admissions = {}, [], [], []
         self.removal_attempts, self.fail_saves_after_success = [], False
         self.partial_removals, self.inspect_failures, self.inspections = {}, set(), []
-        self.mounts, self.activity_reason = {}, None
+        self.mounts, self.activity_reason, self.input_only = {}, None, None
         self.entered, self.gates, self.entries = {}, {}, []
         self.probe_failures, self.cleanup_failures = {}, set()
         self.fail_saves_after_probe, self.fail_reload_after_probe = False, False
@@ -199,8 +200,12 @@ class ColdStartLockScopeTest(unittest.TestCase):
         def create_pair(ws):
             test.created.append(ws.user)
             if root := ws.m3_root():
+                # As rotate_credential: the marker holds the hash of the pair's token.
+                token = uuid4().hex.encode("ascii")
+                ws.secret_dir.mkdir(parents=True, exist_ok=True)
+                (ws.secret_dir / "token").write_bytes(token)
                 (root / "generations").mkdir(parents=True, exist_ok=True)
-                (root / "generations" / ws.user).write_text("a" * 64)
+                (root / "generations" / ws.user).write_text(hashlib.sha256(token).hexdigest())
                 test.mounts[ws.user + "-backend"] = [{"Destination": "/m3-code", "Source": str(root / "code")}]
                 test.mounts[ws.user + "-fixture"] = [{"Destination": "/m3-model.py",
                                                       "Source": str(root / "code" / "model.py")}]
@@ -281,7 +286,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 if test.activity_reason == "unreachable":
                     raise manager.Problem("Docker exec failed: synthetic")
                 if test.activity_reason:
-                    return json.dumps({"idle": False, "reason": test.activity_reason, "last_activity_ms": 1})
+                    detail = {} if test.input_only is None else {"input_only": test.input_only}
+                    return json.dumps({"idle": False, "reason": test.activity_reason, "last_activity_ms": 1, **detail})
                 return json.dumps({"idle": True, "last_activity_ms": None})
             if args[:2] == ("container", "inspect") and "{{json .Mounts}}" in args:
                 return json.dumps(test.mounts.get(args[-1], []))
@@ -935,17 +941,18 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         self.assertEqual(self.removed, ["test-user-a"])
 
-    def abandon_prompts(self, user, confirm=None):
+    def abandon_prompts(self, user, generation=None):
+        if generation is None:
+            generation = self.row(user)["generation"]
         return manager.execute(SimpleNamespace(state_dir=self.root, command="abandon-pending-input",
-                                               environment="dev-m1", user_id=user,
-                                               confirm_user_id=user if confirm is None else confirm))
+                                               environment="dev-m1", user_id=user, generation=generation))
 
-    def probe_sequence(self, *reasons, flag=None):
-        """Answer successive activity probes with these reasons (None is idle).
+    def probe_sequence(self, *answers, flag=None):
+        """Answer successive activity probes (None is idle, "waiting" only unanswered prompts).
 
         With a flag path, also records whether new work was refused at each probe.
         """
-        answers, docker = list(reasons), manager.docker
+        answers, docker = list(answers), manager.docker
         probes = []
         self.refusing = []
 
@@ -955,8 +962,11 @@ class ColdStartLockScopeTest(unittest.TestCase):
                     self.refusing.append(flag.exists())
                 probes.append(answers[0] if len(answers) == 1 else answers.pop(0))
                 if probes[-1] is None:
-                    return json.dumps({"idle": True, "last_activity_ms": None})
-                return json.dumps({"idle": False, "reason": probes[-1], "last_activity_ms": 1})
+                    return json.dumps({"idle": True, "reason": "idle", "input_only": False, "last_activity_ms": None})
+                if probes[-1] == "waiting":
+                    return json.dumps({"idle": False, "reason": "pending_input", "input_only": True,
+                                       "last_activity_ms": 1})
+                return json.dumps({"idle": False, "reason": probes[-1], "input_only": False, "last_activity_ms": 1})
             return docker(*args, **kwargs)
 
         patcher = patch.object(manager, "docker", answer)
@@ -966,21 +976,20 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
     def test_operator_releases_a_slot_held_only_by_an_unanswered_prompt(self):
         ws, marker = self.served_m3_pair()
-        self.activity_reason = "pending_input"
+        self.activity_reason, self.input_only = "pending_input", True
         residents, memory, volume = self.capacity(1)
         with residents, memory, volume:
             with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
                 self.run_command("ensure", "test-user-b")
             self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "running")
-            for confirm in ("", "test-user-b"):
-                with self.assertRaisesRegex(manager.Problem, "--confirm-user-id"):
-                    self.abandon_prompts("test-user-a", confirm)
+            with self.assertRaisesRegex(manager.Problem, "generation is now 1, not 0"):
+                self.abandon_prompts("test-user-a", 0)
             self.assertEqual(self.removal_attempts, [])
             self.assertTrue(marker.is_file())
-            probes = self.probe_sequence("pending_input", flag=ws.control / "draining")
-            self.assertEqual(self.abandon_prompts("test-user-a")["state"], "recycled")
+            probes = self.probe_sequence("waiting", flag=ws.control / "draining")
+            self.assertEqual(self.abandon_prompts("test-user-a", 1)["state"], "recycled")
             # Probed again once new work was refused, then removed with its authorization.
-            self.assertEqual(probes, ["pending_input", "pending_input"])
+            self.assertEqual(probes, ["waiting", "waiting"])
             self.assertEqual(self.refusing, [False, True])
             self.assertFalse(marker.exists())
             self.assertFalse((ws.control / "draining").exists())
@@ -988,29 +997,58 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
         self.assertEqual(self.removed, ["test-user-a"])
 
-    def test_operator_abandon_leaves_a_working_or_unverifiable_pair_serving(self):
+    def test_operator_abandon_keeps_a_pair_with_other_running_work(self):
         ws, marker = self.served_m3_pair()
-        for reason in ("active_session", "active_request", "unreachable", "lease"):
+        for reason, input_only in (("pending_input", False), ("pending_input", None), ("active_session", None),
+                                   ("active_request", None), ("unreachable", None), (None, None), ("lease", None)):
             registry = manager.Registry(self.root)
             registry.data["workspaces"]["dev-m1/test-user-a"]["leases"] = ["in-flight"] if reason == "lease" else []
             registry.save()
             self.activity_reason = None if reason == "lease" else reason
-            with self.assertRaisesRegex(manager.Problem, "not only waiting for input"):
-                self.abandon_prompts("test-user-a")
-            self.assertFalse((ws.control / "draining").exists(), reason)
+            self.input_only = input_only
+            with self.subTest(reason=reason, input_only=input_only):
+                # Mixed prompts and running sessions, or an older probe without that detail, keep the pair.
+                expected = "other sessions are running" if reason == "pending_input" else "not only waiting for input"
+                with self.assertRaisesRegex(manager.Problem, expected):
+                    self.abandon_prompts("test-user-a")
+                self.assertFalse((ws.control / "draining").exists())
         self.assertEqual(self.removal_attempts, [])
         self.assertTrue(marker.is_file())
         self.assertIn("lease", self.run_command("begin", "test-user-a"))
 
     def test_operator_abandon_stops_when_work_starts_before_new_work_is_refused(self):
         ws, marker = self.served_m3_pair()
-        probes = self.probe_sequence("pending_input", "active_request")
+        probes = self.probe_sequence("waiting", "active_request")
         with self.assertRaisesRegex(manager.Problem, "not only waiting for input: active_request"):
             self.abandon_prompts("test-user-a")
-        self.assertEqual(probes, ["pending_input", "active_request"])
+        self.assertEqual(probes, ["waiting", "active_request"])
         self.assertEqual(self.removal_attempts, [])
         self.assertTrue(marker.is_file())
         self.assertFalse((ws.control / "draining").exists())
+
+    def test_operator_abandon_removes_a_pair_whose_prompts_were_settled_meanwhile(self):
+        ws, marker = self.served_m3_pair()
+        probes = self.probe_sequence("waiting", None)
+        self.assertEqual(self.abandon_prompts("test-user-a")["state"], "recycled")
+        self.assertEqual(probes, ["waiting", None])
+        self.assertEqual(self.removed, ["test-user-a"])
+
+    def test_operator_retry_after_a_lost_reply_keeps_the_owners_new_instance(self):
+        ws, marker = self.served_m3_pair()
+        self.probe_sequence("waiting")
+        self.assertEqual(self.abandon_prompts("test-user-a", 1)["state"], "recycled")
+        # The owner signs in again before the operator, who missed the reply, retries.
+        self.assertEqual(self.run_command("ensure", "test-user-a")["generation"], 2)
+        probes = self.probe_sequence(None)
+        with self.assertRaisesRegex(manager.Problem, "generation is now 2, not 1"):
+            self.abandon_prompts("test-user-a", 1)
+        # Even with the new generation, an idle instance is not abandoned.
+        with self.assertRaisesRegex(manager.Problem, "not only waiting for input: idle"):
+            self.abandon_prompts("test-user-a", 2)
+        self.assertEqual(probes, [None])
+        self.assertEqual(self.removed, ["test-user-a"])
+        self.assertIn((self.row("test-user-a")["id"], "backend"), self.containers)
+        self.assertIn("lease", self.run_command("begin", "test-user-a"))
 
     def test_operator_abandon_keeps_refusing_work_for_a_pair_already_draining(self):
         ws, marker = self.served_m3_pair()
@@ -1018,11 +1056,10 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.activity_reason = "pending_input"
         with self.assertRaisesRegex(manager.Problem, "deferred: pending_input"):
             self.run_command("ensure", "test-user-a")
-        self.probe_sequence("pending_input", "active_request", "pending_input")
+        self.probe_sequence("waiting", "active_request", "waiting")
         with self.assertRaisesRegex(manager.Problem, "active_request"):
             self.abandon_prompts("test-user-a")
         self.assertTrue((ws.control / "draining").exists())
-        # A removal that fails after retiring the authorization also keeps refusing work.
         self.cleanup_failures.add("test-user-a")
         with self.assertRaisesRegex(manager.Problem, "Docker rm failed"):
             self.abandon_prompts("test-user-a")
@@ -1033,7 +1070,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
     def test_operator_abandon_failing_after_retiring_the_authorization_keeps_refusing_work(self):
         ws, marker = self.served_m3_pair()
-        self.activity_reason = "pending_input"
+        self.activity_reason, self.input_only = "pending_input", True
         self.cleanup_failures.add("test-user-a")
         self.partial_removals["test-user-a"] = "before_retire"
         with self.assertRaisesRegex(manager.Problem, "Docker inspect failed"):
@@ -1050,13 +1087,56 @@ class ColdStartLockScopeTest(unittest.TestCase):
 
     def test_operator_abandon_retires_nothing_for_another_overlays_pair(self):
         ws, marker = self.served_m3_pair()
-        self.activity_reason = "pending_input"
+        self.activity_reason, self.input_only = "pending_input", True
         self.mounts["test-user-a-backend"] = [{"Destination": "/m3-code", "Source": str(self.root / "elsewhere")}]
         with self.assertRaisesRegex(manager.Problem, "overlay differs"):
             self.abandon_prompts("test-user-a")
         self.assertTrue(marker.is_file())
         self.assertFalse((ws.control / "draining").exists())
         self.assertEqual(self.removal_attempts, [])
+
+    def test_repeated_recycle_keeps_another_configurations_authorization(self):
+        ws, marker = self.served_m3_pair()
+        self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+        self.assertFalse(marker.exists())
+        # The real removal also deletes the runtime directory with the pair's token.
+        ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        REAL_REMOVE_PAIR(ws)
+        self.assertFalse(ws.runtime.exists())
+        other = self.root / "other-overlay"
+        (other / "generations").mkdir(parents=True)
+        other_marker = other / "generations" / "test-user-a"
+        other_marker.write_text(hashlib.sha256(b"another configuration").hexdigest())
+        with patch.object(manager.Workspace, "m3_root", lambda ws: other):
+            self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+            ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+            REAL_REMOVE_PAIR(ws)
+            # Even with this workspace's runtime restored, a marker for another token stays.
+            ws.secret_dir.mkdir(parents=True)
+            (ws.secret_dir / "token").write_bytes(b"this workspace")
+            REAL_REMOVE_PAIR(ws)
+        self.assertTrue(other_marker.is_file())
+
+    def test_failed_start_without_containers_still_retires_its_own_authorization(self):
+        overlay = self.root / "overlay"
+        m3 = patch.object(manager.Workspace, "m3_root", lambda ws: overlay)
+        m3.start()
+        self.addCleanup(m3.stop)
+        marker = overlay / "generations" / "test-user-a"
+        marker.parent.mkdir(parents=True)
+
+        def create_without_containers(ws):
+            # As create_pair: the token and marker are written before any container exists.
+            ws.secret_dir.mkdir(parents=True)
+            REAL_ROTATE(ws)
+            self.assertTrue(marker.is_file())
+            raise manager.Problem("Docker run failed: synthetic")
+
+        with patch.object(manager.Workspace, "create_pair", create_without_containers), \
+                patch.object(manager.Workspace, "remove_pair", REAL_REMOVE_PAIR):
+            with self.assertRaisesRegex(manager.Problem, "Docker run failed"):
+                self.run_command("ensure", "test-user-a")
+        self.assertFalse(marker.exists())
 
     def test_the_workspace_service_does_not_offer_abandoning_prompts(self):
         with patch.object(service, "manager") as run:

@@ -27,7 +27,7 @@ function replaceOnce(text, anchor, replacement) {
 function installInstanceBoundary(server) {
   const imports = [
     'import { withInstanceAuth } from "./nexpoly-m1-auth.mjs"',
-    'import { createActivityMiddleware, rejectPendingInput } from "./nexpoly-m1-activity.mjs"',
+    'import { createActivityMiddleware, rejectPendingInput, withWaitingSessions } from "./nexpoly-m1-activity.mjs"',
     'import { SessionStatus } from "../session/status"',
     'import { Question } from "../question"',
     'import { GlobalBus } from "@/bus/global"',
@@ -35,9 +35,9 @@ function installInstanceBoundary(server) {
   server = replaceOnce(server, 'import { Session } from "../session"', imports.join("\n") + '\nimport { Session } from "../session"')
   server = replaceOnce(server, "      fetch: App().fetch,", "      fetch: withInstanceAuth(App().fetch),")
   server = replaceOnce(server, "        .use(devBoundary)", [
-    "        .use(createActivityMiddleware(() => Instance.inspectActive(async () => ({",
+    "        .use(createActivityMiddleware(() => Instance.inspectActive(async () => withWaitingSessions({",
     "          statuses: SessionStatus.list(), permissions: await PermissionNext.list(), questions: await Question.list(),",
-    '        })), listener => GlobalBus.on("event", listener), sessionID => Instance.inspectActive(() => rejectPendingInput(sessionID, {',
+    '        }, async id => (await Session.get(id)).parentID)), listener => GlobalBus.on("event", listener), sessionID => Instance.inspectActive(() => rejectPendingInput(sessionID, {',
     "          questions: () => Question.list(), permissions: () => PermissionNext.list(), statuses: () => SessionStatus.list(),",
     "          parent: async id => (await Session.get(id)).parentID,",
     "          rejectQuestion: id => Question.reject(id),",

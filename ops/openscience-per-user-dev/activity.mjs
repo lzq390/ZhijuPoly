@@ -62,6 +62,41 @@ async function cleanupUnavailable() {
   throw new Error("Pending input cleanup is unavailable")
 }
 
+/**
+ * Add the sessions held up by unanswered prompts to one workspace context's snapshot:
+ * each prompt's own session and the sessions above it, since a parent waits for its
+ * subtask. Ancestry is only read while prompts are pending. If it cannot be read, the
+ * snapshot is marked incomplete and the workspace never counts as only waiting.
+ */
+export async function withWaitingSessions(snapshot, parentOf) {
+  const waiting = new Set()
+  let complete = true
+  const requests = [snapshot?.permissions, snapshot?.questions].flatMap(list => Array.isArray(list) ? list : [])
+  try {
+    for (const request of requests) {
+      let id = request?.sessionID
+      for (let depth = 0; id && !waiting.has(id); depth++) {
+        if (typeof id !== "string" || depth >= MAX_SESSION_DEPTH) throw new Error("Unreadable session ancestry")
+        waiting.add(id)
+        id = await parentOf(id)
+      }
+      if (typeof request?.sessionID !== "string") throw new Error("Unreadable pending input")
+    }
+  } catch {
+    complete = false
+  }
+  return { ...snapshot, waiting: [...waiting], complete }
+}
+
+// Whether every session that is not idle is held up by an unanswered prompt. Retries,
+// compaction and sessions running independently of any prompt are other work.
+function onlyWaiting(snapshot) {
+  if (snapshot.complete !== true || !Array.isArray(snapshot.waiting)) return false
+  const waiting = new Set(snapshot.waiting)
+  return Object.entries(snapshot.statuses).every(([id, value]) =>
+    value.type === "idle" || (value.type === "busy" && waiting.has(id)))
+}
+
 function draining() {
   try {
     lstatSync(CONTROL + "/draining")
@@ -94,20 +129,31 @@ export function createActivityTracker(inspectDirectories, isDraining = draining,
     lastActivity = Date.now()
   }
   return {
+    /**
+     * The probe answer. reason is the first activity found. input_only tells an operator
+     * wind-down whether unanswered prompts are all that keeps the workspace busy, across
+     * every directory and session; it is false whenever that cannot be established.
+     */
     async inspect() {
       const startRevision = revision
       let reason = "active_request"
+      let inputOnly = false
       if (inFlight === 0) {
         try {
           const snapshots = await inspectDirectories()
           const states = snapshots.map(directoryState)
           reason = states.find(state => state !== "idle") ?? "idle"
-          if (inFlight || revision !== startRevision) reason = "active_request"
+          inputOnly = reason === "pending_input" && snapshots.every(onlyWaiting)
+          if (inFlight || revision !== startRevision) {
+            reason = "active_request"
+            inputOnly = false
+          }
         } catch {
           reason = "activity_unknown"
+          inputOnly = false
         }
       }
-      return { idle: reason === "idle", reason, last_activity_ms: lastActivity }
+      return { idle: reason === "idle", reason, input_only: inputOnly, last_activity_ms: lastActivity }
     },
     onEvent(event) {
       if (businessEvents.has(event?.payload?.type)) mark()
