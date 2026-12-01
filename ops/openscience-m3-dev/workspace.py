@@ -15,10 +15,48 @@ SOURCES = {
 }
 
 
+# The reviewed image's server.ts wires the per-user activity middleware as
+# ops/openscience-per-user-dev/install_patch.mjs does. The overlay replaces that wiring
+# with the current middleware from /m3-code, which also clears a cancelled session's
+# prompts while draining and reports whether unanswered prompts are all that is pending.
+ACTIVITY = HERE.parent / "openscience-per-user-dev" / "activity.mjs"
+ACTIVITY_IMPORT = (
+    'import { createActivityMiddleware } from "./nexpoly-m1-activity.mjs"',
+    'import { createActivityMiddleware, rejectPendingInput, withWaitingSessions } from "/m3-code/activity.mjs"',
+)
+ACTIVITY_WIRING = (
+    """        .use(createActivityMiddleware(() => Instance.inspectActive(async () => ({
+          statuses: SessionStatus.list(), permissions: await PermissionNext.list(), questions: await Question.list(),
+        })), listener => GlobalBus.on("event", listener)))
+""",
+    """        .use(createActivityMiddleware(() => Instance.inspectActive(async () => withWaitingSessions({
+          statuses: SessionStatus.list(), permissions: await PermissionNext.list(), questions: await Question.list(),
+        }, async id => (await Session.get(id)).parentID)), listener => GlobalBus.on("event", listener),
+        sessionID => Instance.inspectActive(() => rejectPendingInput(sessionID, {
+          questions: () => Question.list(), permissions: () => PermissionNext.list(), statuses: () => SessionStatus.list(),
+          parent: async id => (await Session.get(id)).parentID,
+          rejectQuestion: id => Question.reject(id),
+          rejectPermission: id => PermissionNext.reply({ requestID: id, reply: "reject" }),
+        }))))
+""",
+)
+
+
 def anchor(source, old, new):
     if source.count(old) != 1:
         raise ValueError("Unexpected OpenScience source anchor")
     return source.replace(old, new)
+
+
+def wire_activity(source):
+    """Point the reviewed server's activity wiring at the overlay's middleware.
+
+    A missing question, permission or session primitive fails closed at run time: the
+    cleanup reports an error and the probe never reports input_only.
+    """
+    for old, new in (ACTIVITY_IMPORT, ACTIVITY_WIRING):
+        source = anchor(source, old, new)
+    return source
 
 
 def reviewed_image(image):
@@ -98,6 +136,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
                 raise ValueError("Unrecognized M1 " + name)
             source = file.read_text()
             if name == "server":
+                source = wire_activity(source)
                 source = 'import { withToolTurn } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
                     "        .use(devBoundary)",
@@ -201,6 +240,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
         subprocess.run(["docker", "rm", cid], check=True, stdout=subprocess.DEVNULL)
     for name in ["model.py", "instance.mjs", "draft-history.mjs"]:
         shutil.copyfile(HERE / name, root / name)
+    shutil.copyfile(ACTIVITY, root / "activity.mjs")
     config = json.loads((registry / "config.json").read_text())
     config["permission"].update(
         {
