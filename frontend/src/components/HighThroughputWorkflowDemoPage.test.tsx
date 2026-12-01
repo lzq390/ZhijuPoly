@@ -172,7 +172,10 @@ function uploadSample(key: HighThroughputTargetKey, fileName?: string) {
   });
 }
 
-describe("HighThroughputWorkflowDemoPage S1", () => {
+// S1 tests render the full workbench in jsdom and several also enter S2. That is CPU-bound and
+// runs about three times slower on CI runners than locally, close to the 5 s default, so this
+// suite uses the same headroom as the other high-throughput workspace suites.
+describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
   it("沿用 S0 外框和阶段导航，默认只显示 Agent 紧凑入口", () => {
     const view = enterPriorStage();
     const board = view.container.querySelector(".ht-workbench-board")!;
