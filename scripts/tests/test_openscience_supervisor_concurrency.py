@@ -409,7 +409,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
         probe_b = self.gate("test-user-b")
         with patch.object(manager, "docker", return_value=""), \
                 patch.object(manager.Workspace, "activity", lambda ws, *a: None), \
-                patch.object(manager.Workspace, "retire_generation", lambda ws: None), \
+                patch.object(manager.Workspace, "check_overlay_source", lambda ws, *a: False), \
+                patch.object(manager.Workspace, "retire_generation", lambda ws, **_: None), \
                 patch.object(manager.Workspace, "rotate_credential", lambda ws: None):
             restart = self.start("restart", "test-user-b")
             self.assertTrue(self.entered["test-user-b"].wait(5))
@@ -602,7 +603,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
         a_ws.control.mkdir(parents=True, exist_ok=True)
         with patch.object(manager, "docker", return_value=""), \
                 patch.object(manager.Workspace, "activity", lambda ws, *a: None), \
-                patch.object(manager.Workspace, "retire_generation", lambda ws: None), \
+                patch.object(manager.Workspace, "check_overlay_source", lambda ws, *a: False), \
+                patch.object(manager.Workspace, "retire_generation", lambda ws, **_: None), \
                 patch.object(manager.Workspace, "rotate_credential", lambda ws: None):
             self.assertEqual(self.run_command("restart", "test-user-a")["state"], "running")
         row = self.row("test-user-a")
@@ -1144,6 +1146,59 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertFalse([c for c in docker.call_args_list if c.args[:1] in (("stop",), ("rm",))])
         self.assertTrue(ws.runtime.is_dir())
         self.assertTrue(marker.is_file())
+
+    def test_restart_refuses_before_stopping_when_the_authorization_cannot_be_confirmed_retired(self):
+        ws, marker = self.served_m3_pair()
+        (ws.secret_dir / "token").unlink()
+        registry = manager.Registry(self.root)
+        del registry.data["workspaces"]["dev-m1/test-user-a"]["authorization_digest"]  # A deployed-format row.
+        registry.save()
+        issued = marker.read_bytes()
+        with patch.object(manager, "docker", wraps=manager.docker) as docker:
+            with self.assertRaisesRegex(manager.Problem, "Cannot confirm"):
+                self.run_command("restart", "test-user-a")
+        self.assertFalse([c for c in docker.call_args_list if c.args[:1] in (("stop",), ("start",))])
+        self.assertEqual(marker.read_bytes(), issued)
+        self.assertFalse((ws.control / "draining").exists())
+        row = self.row("test-user-a")
+        self.assertNotIn("authorization_digest", row)
+        self.assertEqual(row["generation"], 1)
+        self.assertEqual(self.run_command("begin", "test-user-a")["state"], "running")
+
+    def check_restart_failing_after_the_backend_stopped(self, *, lose_token, deployed_row):
+        ws, marker = self.served_m3_pair()
+        if lose_token:
+            (ws.secret_dir / "token").unlink()
+        if deployed_row:
+            registry = manager.Registry(self.root)
+            del registry.data["workspaces"]["dev-m1/test-user-a"]["authorization_digest"]
+            registry.save()
+        fake = manager.docker
+        stopped = []
+
+        def docker(*args, **kwargs):
+            if args[:1] == ("stop",):
+                # Saving the new generation's digest fails once the backend is down.
+                stopped.append(args[-1])
+                self.saves_fail = True
+            return fake(*args, **kwargs)
+
+        with patch.object(manager, "docker", docker), self.assertRaises(OSError):
+            self.run_command("restart", "test-user-a")
+        self.saves_fail = False
+        self.assertEqual(stopped, ["test-user-a-backend"])
+        # The authorization was retired before the stop, so new work stays refused.
+        self.assertFalse(marker.exists())
+        self.assertTrue((ws.control / "draining").exists())
+        with self.assertRaisesRegex(manager.Problem, "removal is pending"):
+            self.run_command("begin", "test-user-a")
+        self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+
+    def test_restart_failing_after_the_stop_retired_a_lost_tokens_authorization_first(self):
+        self.check_restart_failing_after_the_backend_stopped(lose_token=True, deployed_row=False)
+
+    def test_restart_failing_after_the_stop_retired_a_deployed_rows_authorization_first(self):
+        self.check_restart_failing_after_the_backend_stopped(lose_token=False, deployed_row=True)
 
     def test_retirement_without_a_token_or_digest_keeps_markers_when_nothing_remains(self):
         ws, marker = self.served_m3_pair()

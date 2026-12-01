@@ -67,10 +67,12 @@ async function cleanupUnavailable() {
  * A prompt holds up its session only while it belongs to the current turn: its tool
  * call is in the session's latest message and still running. A prompt left behind by
  * a cancelled turn holds up nothing, so a later turn of that session counts as other
- * work. The sessions above a held-up one wait for it too (a parent waits for its
- * subtask). Messages and ancestry are only read while prompts are pending. If they
- * cannot be read, the snapshot is marked incomplete and the workspace never counts as
- * only waiting.
+ * work. A parent waits for a held-up subtask only while its own current turn does:
+ * its latest message has a running, foreground task call for that subtask session.
+ * Otherwise the parent (running a turn of its own, say) and the sessions above it are
+ * not held up by the prompt. Messages and ancestry are only read while prompts are
+ * pending. If they cannot be read, the snapshot is marked incomplete and the
+ * workspace never counts as only waiting.
  */
 export async function withWaitingSessions(snapshot, { parent, latest }) {
   const waiting = new Set()
@@ -79,12 +81,15 @@ export async function withWaitingSessions(snapshot, { parent, latest }) {
   try {
     for (const request of requests) {
       if (typeof request?.sessionID !== "string") throw new Error("Unreadable pending input")
-      if (!(await currentTurn(request, latest))) continue
-      let id = request.sessionID
-      for (let depth = 0; id && !waiting.has(id); depth++) {
-        if (typeof id !== "string" || depth >= MAX_SESSION_DEPTH) throw new Error("Unreadable session ancestry")
-        waiting.add(id)
-        id = await parent(id)
+      if (waiting.has(request.sessionID) || !(await currentTurn(request, latest))) continue
+      waiting.add(request.sessionID)
+      for (let id = request.sessionID, depth = 0; ; depth++) {
+        const above = await parent(id)
+        if (!above) break
+        if (typeof above !== "string" || depth >= MAX_SESSION_DEPTH) throw new Error("Unreadable session ancestry")
+        if (waiting.has(above) || !(await waitsForSubtask(above, id, latest))) break
+        waiting.add(above)
+        id = above
       }
     }
   } catch {
@@ -99,6 +104,14 @@ async function currentTurn(request, latest) {
   const message = await latest(request.sessionID)
   return message?.info?.id === call.messageID && Array.isArray(message.parts) && message.parts.some(part =>
     part?.type === "tool" && part.callID === call.callID && part.state?.status === "running")
+}
+
+// A background task returns before its subtask finishes, so it never holds up the parent.
+async function waitsForSubtask(sessionID, subtask, latest) {
+  const message = await latest(sessionID)
+  return Array.isArray(message?.parts) && message.parts.some(part =>
+    part?.type === "tool" && part.tool === "task" && part.state?.status === "running" &&
+    part.state.metadata?.sessionId === subtask && part.state.metadata.background !== true)
 }
 
 // Whether every session that is not idle is held up by an unanswered prompt. Retries,

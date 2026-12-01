@@ -214,6 +214,9 @@ test("a draining workspace waiting for an answer becomes idle after its page can
 // waits for an answer inside its session's latest message unless `latest` says otherwise.
 const running = (message, ...calls) => ({ info: { id: message },
   parts: calls.map(callID => ({ type: "tool", callID, state: { status: "running" } })) })
+// A parent's latest message with its task calls; each waits for the named subtask session.
+const tasks = (...calls) => ({ info: { id: "msg_parent_turn" }, parts: calls.map(({ session, status = "running", tool = "task", ...meta }) =>
+  ({ type: "tool", tool, callID: "call_" + session, state: { status, metadata: { sessionId: session, ...meta } } })) })
 async function context({ statuses = {}, questions = [], permissions = [], parents = {}, latest = {} }) {
   const prompts = list => list.map(({ call, ...request }) =>
     call ? { ...request, tool: { messageID: "msg_" + request.sessionID, callID: call } } : request)
@@ -237,14 +240,39 @@ async function context({ statuses = {}, questions = [], permissions = [], parent
 test("only unanswered prompts of current turns, across every directory and session, count as only waiting", async () => {
   const waitingQuestion = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
     parents: { ses_a: undefined } }
+  // A subtask waiting for a permission prompt; its parent's latest message decides whether the parent waits too.
+  const subtask = { statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
+    permissions: [{ id: "per_child", sessionID: "ses_child", call: "call_p" }],
+    parents: { ses_child: "ses_parent", ses_parent: undefined } }
   const cases = [
     ["a session waiting for an answer", [waitingQuestion], true],
     ["an orphaned prompt of a cancelled session", [{ questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
       parents: { ses_a: undefined } }], true],
-    ["a parent waiting for its subtask's permission prompt", [{
-      statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
-      permissions: [{ id: "per_child", sessionID: "ses_child", call: "call_p" }],
-      parents: { ses_child: "ses_parent", ses_parent: undefined } }], true],
+    ["a parent waiting for its subtask's permission prompt", [{ ...subtask,
+      latest: { ses_parent: tasks({ session: "ses_child" }) } }], true],
+    ["a grandparent waiting for the subtask its subtask waits for", [{
+      statuses: { ses_top: { type: "busy" }, ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
+      questions: [{ id: "que_child", sessionID: "ses_child", call: "call_q" }],
+      parents: { ses_child: "ses_parent", ses_parent: "ses_top", ses_top: undefined },
+      latest: { ses_parent: tasks({ session: "ses_child" }), ses_top: tasks({ session: "ses_parent" }) } }], true],
+    ["a subtask prompted on its own while its parent is idle", [{ ...subtask,
+      statuses: { ses_child: { type: "busy" } } }], true],
+    ["a parent running a turn of its own next to its waiting subtask", [subtask], false],
+    ["a parent whose running task is another subtask", [{ ...subtask,
+      latest: { ses_parent: tasks({ session: "ses_other" }) } }], false],
+    ["a parent whose task for the subtask has ended", [{ ...subtask,
+      latest: { ses_parent: tasks({ session: "ses_child", status: "completed" }) } }], false],
+    ["a parent running another tool that names the subtask", [{ ...subtask,
+      latest: { ses_parent: tasks({ session: "ses_child", tool: "bash" }) } }], false],
+    ["a parent that started the subtask in the background", [{ ...subtask,
+      latest: { ses_parent: tasks({ session: "ses_child", background: true }) } }], false],
+    ["a grandparent running a turn of its own", [{
+      statuses: { ses_top: { type: "busy" }, ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
+      questions: [{ id: "que_child", sessionID: "ses_child", call: "call_q" }],
+      parents: { ses_child: "ses_parent", ses_parent: "ses_top", ses_top: undefined },
+      latest: { ses_parent: tasks({ session: "ses_child" }) } }], false],
+    ["a parent whose messages cannot be read", [{ ...subtask,
+      latest: { ses_parent: Error("storage unavailable") } }], false],
     ["a new turn after an ordinary cancel left the old turn's prompts", [{
       statuses: { ses_a: { type: "busy" } },
       questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
@@ -264,10 +292,10 @@ test("only unanswered prompts of current turns, across every directory and sessi
     ["another session running in the same project", [{ ...waitingQuestion,
       statuses: { ses_a: { type: "busy" }, ses_b: { type: "busy" } } }], false],
     ["another session running in another project", [waitingQuestion, { statuses: { ses_b: { type: "busy" } } }], false],
-    ["a sibling subtask still running", [{
+    ["a sibling subtask still running", [{ ...subtask,
       statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" }, ses_other: { type: "busy" } },
-      questions: [{ id: "que_child", sessionID: "ses_child", call: "call_q" }],
-      parents: { ses_child: "ses_parent", ses_parent: undefined, ses_other: "ses_parent" } }], false],
+      parents: { ses_child: "ses_parent", ses_parent: undefined, ses_other: "ses_parent" },
+      latest: { ses_parent: tasks({ session: "ses_child" }, { session: "ses_other" }) } }], false],
     ["a waiting session that is retrying a model call", [{ ...waitingQuestion,
       statuses: { ses_a: { type: "retry" } } }], false],
     ["an ancestry that cannot be read", [{ ...waitingQuestion, parents: {} }], false],

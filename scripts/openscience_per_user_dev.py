@@ -1451,7 +1451,9 @@ class Workspace:
                 return self.state(reason)
             if command == "restart":
                 self.authorization_retired = False
-                self.retire_generation()
+                # The same ownership check as removal, before the backend stops: a pair
+                # whose authorization cannot be confirmed retired is left serving.
+                self.retire_generation(residual=self.check_overlay_source(backend, fixture))
                 keep_draining = self.authorization_retired
                 docker("stop", "--time", "10", backend["id"])
                 self.rotate_credential()
