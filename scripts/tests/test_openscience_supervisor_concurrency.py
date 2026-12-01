@@ -200,8 +200,10 @@ class ColdStartLockScopeTest(unittest.TestCase):
         def create_pair(ws):
             test.created.append(ws.user)
             if root := ws.m3_root():
-                # As rotate_credential: the marker holds the hash of the pair's token.
+                # As rotate_credential: the row records, and the marker holds, the token's hash.
                 token = uuid4().hex.encode("ascii")
+                ws.row["authorization_digest"] = hashlib.sha256(token).hexdigest()
+                ws.registry.save()
                 ws.secret_dir.mkdir(parents=True, exist_ok=True)
                 (ws.secret_dir / "token").write_bytes(token)
                 (root / "generations").mkdir(parents=True, exist_ok=True)
@@ -233,9 +235,9 @@ class ColdStartLockScopeTest(unittest.TestCase):
             mode = test.partial_removals.get(ws.user)
             if ws.user in test.cleanup_failures and mode == "before_retire":
                 raise manager.Problem("Docker inspect failed: synthetic")
-            ws.check_overlay_source(test.containers.get((ws.row["id"], "backend")),
-                                    test.containers.get((ws.row["id"], "fixture")))
-            ws.retire_generation()
+            residual = ws.check_overlay_source(test.containers.get((ws.row["id"], "backend")),
+                                               test.containers.get((ws.row["id"], "fixture")))
+            ws.retire_generation(residual=residual)
             if ws.user in test.cleanup_failures:
                 if mode == "backend_exited":
                     test.containers[(ws.row["id"], "backend")]["state"] = "exited"
@@ -1116,6 +1118,65 @@ class ColdStartLockScopeTest(unittest.TestCase):
             (ws.secret_dir / "token").write_bytes(b"this workspace")
             REAL_REMOVE_PAIR(ws)
         self.assertTrue(other_marker.is_file())
+
+    def test_recycle_retires_this_generations_authorization_after_its_token_is_lost(self):
+        ws, marker = self.served_m3_pair()
+        (ws.secret_dir / "token").unlink()
+        self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+        self.assertFalse(marker.exists())
+
+    def test_unconfirmable_retirement_of_a_residual_pair_is_reported_and_changes_nothing(self):
+        ws, marker = self.served_m3_pair()
+        (ws.secret_dir / "token").unlink()
+        registry = manager.Registry(self.root)
+        del registry.data["workspaces"]["dev-m1/test-user-a"]["authorization_digest"]  # A deployed-format row.
+        registry.save()
+        with self.assertRaisesRegex(manager.Problem, "Cannot confirm"):
+            self.run_command("recycle", "test-user-a")
+        self.assertTrue(marker.is_file())
+        self.assertIn((self.row("test-user-a")["id"], "backend"), self.containers)
+        self.assertFalse((ws.control / "draining").exists())
+        # The real removal refuses before stopping anything or deleting the runtime.
+        ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        with patch.object(manager, "docker", wraps=manager.docker) as docker:
+            with self.assertRaisesRegex(manager.Problem, "Cannot confirm"):
+                REAL_REMOVE_PAIR(ws)
+        self.assertFalse([c for c in docker.call_args_list if c.args[:1] in (("stop",), ("rm",))])
+        self.assertTrue(ws.runtime.is_dir())
+        self.assertTrue(marker.is_file())
+
+    def test_retirement_without_a_token_or_digest_keeps_markers_when_nothing_remains(self):
+        ws, marker = self.served_m3_pair()
+        self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+        registry = manager.Registry(self.root)
+        del registry.data["workspaces"]["dev-m1/test-user-a"]["authorization_digest"]
+        registry.save()
+        ws = manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+        REAL_REMOVE_PAIR(ws)
+        other = self.root / "other-overlay"
+        (other / "generations").mkdir(parents=True)
+        (other / "generations" / "test-user-a").write_text(hashlib.sha256(b"another configuration").hexdigest())
+        with patch.object(manager.Workspace, "m3_root", lambda ws: other):
+            self.assertEqual(self.run_command("recycle", "test-user-a")["state"], "recycled")
+        self.assertTrue((other / "generations" / "test-user-a").is_file())
+
+    def test_the_issued_digest_is_saved_before_the_token_and_marker_are_written(self):
+        ws, marker = self.served_m3_pair()
+        write = manager.write_atomic
+
+        def interrupted(path, *args, **kwargs):
+            if path.name == "token":
+                raise OSError(errno.EIO, "Input/output error", str(path))
+            return write(path, *args, **kwargs)
+
+        ws = manager.Registry(self.root, manager.RegistryLocks(None)).workspace("dev-m1", "test-user-a")
+        issued = ws.row["authorization_digest"]
+        with patch.object(manager, "write_atomic", interrupted), self.assertRaises(OSError):
+            REAL_ROTATE(ws)
+        recorded = self.row("test-user-a")["authorization_digest"]
+        self.assertNotEqual(recorded, issued)
+        self.assertRegex(recorded, "^[0-9a-f]{64}$")
+        self.assertFalse(marker.exists())
 
     def test_failed_start_without_containers_still_retires_its_own_authorization(self):
         overlay = self.root / "overlay"

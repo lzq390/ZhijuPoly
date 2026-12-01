@@ -63,29 +63,42 @@ async function cleanupUnavailable() {
 }
 
 /**
- * Add the sessions held up by unanswered prompts to one workspace context's snapshot:
- * each prompt's own session and the sessions above it, since a parent waits for its
- * subtask. Ancestry is only read while prompts are pending. If it cannot be read, the
- * snapshot is marked incomplete and the workspace never counts as only waiting.
+ * Add the sessions held up by unanswered prompts to one workspace context's snapshot.
+ * A prompt holds up its session only while it belongs to the current turn: its tool
+ * call is in the session's latest message and still running. A prompt left behind by
+ * a cancelled turn holds up nothing, so a later turn of that session counts as other
+ * work. The sessions above a held-up one wait for it too (a parent waits for its
+ * subtask). Messages and ancestry are only read while prompts are pending. If they
+ * cannot be read, the snapshot is marked incomplete and the workspace never counts as
+ * only waiting.
  */
-export async function withWaitingSessions(snapshot, parentOf) {
+export async function withWaitingSessions(snapshot, { parent, latest }) {
   const waiting = new Set()
   let complete = true
   const requests = [snapshot?.permissions, snapshot?.questions].flatMap(list => Array.isArray(list) ? list : [])
   try {
     for (const request of requests) {
-      let id = request?.sessionID
+      if (typeof request?.sessionID !== "string") throw new Error("Unreadable pending input")
+      if (!(await currentTurn(request, latest))) continue
+      let id = request.sessionID
       for (let depth = 0; id && !waiting.has(id); depth++) {
         if (typeof id !== "string" || depth >= MAX_SESSION_DEPTH) throw new Error("Unreadable session ancestry")
         waiting.add(id)
-        id = await parentOf(id)
+        id = await parent(id)
       }
-      if (typeof request?.sessionID !== "string") throw new Error("Unreadable pending input")
     }
   } catch {
     complete = false
   }
   return { ...snapshot, waiting: [...waiting], complete }
+}
+
+async function currentTurn(request, latest) {
+  const call = request.tool
+  if (typeof call?.messageID !== "string" || typeof call?.callID !== "string") return false
+  const message = await latest(request.sessionID)
+  return message?.info?.id === call.messageID && Array.isArray(message.parts) && message.parts.some(part =>
+    part?.type === "tool" && part.callID === call.callID && part.state?.status === "running")
 }
 
 // Whether every session that is not idle is held up by an unanswered prompt. Retries,

@@ -885,14 +885,17 @@ class Workspace:
         backend_overlay.update(quota_files)
         return backend_overlay, {"/m3-model.py": code / "model.py"}
 
-    def retire_generation(self):
+    def retire_generation(self, *, residual=False):
         """Retire this workspace's tool authorization, and only its own.
 
-        The marker records the hash of the token this registry issued to the pair. It
-        is removed only when it matches the token still in this workspace's runtime
-        directory: a marker written for another configuration, or left after this
-        workspace's runtime was already removed, stays in place. Either way the pair
-        holds no usable authorization afterwards.
+        The marker holds the hash of the token this registry issued. It is ours when it
+        matches the token in this workspace's runtime directory or the digest recorded
+        in its row when the token was issued (so a lost token does not hide it); then it
+        is removed. Any other marker, such as another configuration's after this
+        workspace was already removed, stays in place. If neither the token nor a
+        recorded digest is left while residual containers with this manager's overlay
+        remain (``residual``), the retirement cannot be confirmed and is refused before
+        anything changes.
         """
         root = self.m3_root()
         if root is None:
@@ -905,20 +908,32 @@ class Workspace:
         except FileNotFoundError:
             recorded = None
         if recorded is not None:
+            owned = []
             try:
-                token = (self.secret_dir / "token").read_bytes()
+                owned.append(hashlib.sha256((self.secret_dir / "token").read_bytes()).hexdigest().encode("ascii"))
             except FileNotFoundError:
-                token = None
-            if token is not None and hmac.compare_digest(recorded, hashlib.sha256(token).hexdigest().encode("ascii")):
+                pass
+            if isinstance(self.row.get("authorization_digest"), str):
+                owned.append(self.row["authorization_digest"].encode("ascii"))
+            if any(hmac.compare_digest(recorded, digest) for digest in owned):
                 marker.unlink(missing_ok=True)
+            elif residual and not owned:
+                raise Problem("Cannot confirm that this workspace's tool authorization is retired: its token is "
+                              "missing and no digest was recorded; check the authorization marker first")
         self.authorization_retired = True
 
     def rotate_credential(self):
         self.retire_generation()
         token = secrets.token_hex(32).encode("ascii")
+        digest = hashlib.sha256(token).hexdigest()
+        root = self.m3_root()
+        if root:
+            # Record the digest before issuing it, so a lost runtime token cannot hide it.
+            self.row["authorization_digest"] = digest
+            self.registry.save()
         write_atomic(self.secret_dir / "token", token, 0o444)
-        if root := self.m3_root():
-            write_atomic(root / "generations" / self.user, hashlib.sha256(token).hexdigest().encode("ascii"), 0o444)
+        if root:
+            write_atomic(root / "generations" / self.user, digest.encode("ascii"), 0o444)
 
     def backend_command(self):
         # File logging can spin on EDQUOT. Keep operational errors in Docker's bounded logs.
@@ -1074,8 +1089,8 @@ class Workspace:
                 return False
             if not backend and not fixture:
                 return True
-        self.check_overlay_source(backend, fixture)
-        self.retire_generation()
+        residual = self.check_overlay_source(backend, fixture)
+        self.retire_generation(residual=residual)
         for item in (backend, fixture):
             if item:
                 if item["state"] == "running":

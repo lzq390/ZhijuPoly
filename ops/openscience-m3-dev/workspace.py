@@ -31,7 +31,10 @@ ACTIVITY_WIRING = (
 """,
     """        .use(createActivityMiddleware(() => Instance.inspectActive(async () => withWaitingSessions({
           statuses: SessionStatus.list(), permissions: await PermissionNext.list(), questions: await Question.list(),
-        }, async id => (await Session.get(id)).parentID)), listener => GlobalBus.on("event", listener),
+        }, {
+          parent: async id => (await Session.get(id)).parentID,
+          latest: async id => (await Session.messages({ sessionID: id, limit: 1 })).at(-1),
+        })), listener => GlobalBus.on("event", listener),
         sessionID => Instance.inspectActive(() => rejectPendingInput(sessionID, {
           questions: () => Question.list(), permissions: () => PermissionNext.list(), statuses: () => SessionStatus.list(),
           parent: async id => (await Session.get(id)).parentID,

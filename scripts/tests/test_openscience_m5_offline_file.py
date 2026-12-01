@@ -216,7 +216,8 @@ class OfflineFileTest(unittest.TestCase):
         with patch.object(recovery.manager, "docker", side_effect=["", "", "", "private-a", ""]) as docker:
             owner = recovery.cold_owner(ws, True, reclaim_stopped=True)
         self.assertEqual(owner["user_id"], "test-user-a")
-        ws.retire_generation.assert_called_once_with()
+        # Retirement learns whether the residual pair carries this manager's M3 overlay.
+        ws.retire_generation.assert_called_once_with(residual=ws.check_overlay_source.return_value)
         self.assertEqual([call.args for call in docker.call_args_list[:3]], [
             ("rm", "backend-a"), ("stop", "--time", "10", "fixture-a"), ("rm", "fixture-a")])
         ws.registry.disk_watermark.side_effect = [{"state":"low"}, {"state":"normal"}]

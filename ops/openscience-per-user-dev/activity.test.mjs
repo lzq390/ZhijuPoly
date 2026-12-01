@@ -210,35 +210,68 @@ test("a draining workspace waiting for an answer becomes idle after its page can
   assert.equal(after.idle, true)
 })
 
-// One workspace context as the instance reports it, with the ancestry of waiting sessions.
-async function context({ statuses = {}, questions = [], permissions = [], parents = {} }) {
-  return withWaitingSessions({ statuses, questions, permissions }, async id => {
-    if (!(id in parents)) throw Error("unknown session " + id)
-    return parents[id]
+// One workspace context as the instance reports it. A prompt is { id, sessionID, call } and
+// waits for an answer inside its session's latest message unless `latest` says otherwise.
+const running = (message, ...calls) => ({ info: { id: message },
+  parts: calls.map(callID => ({ type: "tool", callID, state: { status: "running" } })) })
+async function context({ statuses = {}, questions = [], permissions = [], parents = {}, latest = {} }) {
+  const prompts = list => list.map(({ call, ...request }) =>
+    call ? { ...request, tool: { messageID: "msg_" + request.sessionID, callID: call } } : request)
+  const defaults = {}
+  for (const { sessionID, call } of [...questions, ...permissions]) {
+    if (call) defaults[sessionID] = running("msg_" + sessionID, ...(defaults[sessionID]?.parts.map(p => p.callID) ?? []), call)
+  }
+  return withWaitingSessions({ statuses, questions: prompts(questions), permissions: prompts(permissions) }, {
+    parent: async id => {
+      if (!(id in parents)) throw Error("unknown session " + id)
+      return parents[id]
+    },
+    latest: async id => {
+      const message = id in latest ? latest[id] : defaults[id]
+      if (message instanceof Error) throw message
+      return message
+    },
   })
 }
 
-test("only unanswered prompts, across every directory and session, count as only waiting", async () => {
-  const waitingQuestion = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }],
+test("only unanswered prompts of current turns, across every directory and session, count as only waiting", async () => {
+  const waitingQuestion = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
     parents: { ses_a: undefined } }
   const cases = [
     ["a session waiting for an answer", [waitingQuestion], true],
-    ["an orphaned prompt of a cancelled session", [{ questions: [{ id: "que_a", sessionID: "ses_a" }],
+    ["an orphaned prompt of a cancelled session", [{ questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
       parents: { ses_a: undefined } }], true],
     ["a parent waiting for its subtask's permission prompt", [{
       statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" } },
-      permissions: [{ id: "per_child", sessionID: "ses_child" }],
+      permissions: [{ id: "per_child", sessionID: "ses_child", call: "call_p" }],
       parents: { ses_child: "ses_parent", ses_parent: undefined } }], true],
+    ["a new turn after an ordinary cancel left the old turn's prompts", [{
+      statuses: { ses_a: { type: "busy" } },
+      questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }],
+      permissions: [{ id: "per_a", sessionID: "ses_a", call: "call_p" }],
+      parents: { ses_a: undefined }, latest: { ses_a: { info: { id: "msg_next_turn" }, parts: [] } } }], false],
+    ["the old turn's tool call no longer running", [{ ...waitingQuestion,
+      latest: { ses_a: { info: { id: "msg_ses_a" }, parts: [{ type: "tool", callID: "call_q", state: { status: "error" } }] } } }],
+      false],
+    ["another tool call of the same message still running", [{ ...waitingQuestion,
+      latest: { ses_a: { info: { id: "msg_ses_a" }, parts: [{ type: "tool", callID: "call_q", state: { status: "error" } },
+        { type: "tool", callID: "call_bash", state: { status: "running" } }] } } }], false],
+    ["a new turn waiting on its own question next to a stale one", [{
+      statuses: { ses_a: { type: "busy" } },
+      questions: [{ id: "que_old", sessionID: "ses_a", call: "call_old" }, { id: "que_new", sessionID: "ses_a", call: "call_new" }],
+      parents: { ses_a: undefined }, latest: { ses_a: running("msg_ses_a", "call_new") } }], true],
+    ["a prompt without its tool call", [{ ...waitingQuestion, questions: [{ id: "que_a", sessionID: "ses_a" }] }], false],
     ["another session running in the same project", [{ ...waitingQuestion,
       statuses: { ses_a: { type: "busy" }, ses_b: { type: "busy" } } }], false],
     ["another session running in another project", [waitingQuestion, { statuses: { ses_b: { type: "busy" } } }], false],
     ["a sibling subtask still running", [{
       statuses: { ses_parent: { type: "busy" }, ses_child: { type: "busy" }, ses_other: { type: "busy" } },
-      questions: [{ id: "que_child", sessionID: "ses_child" }],
+      questions: [{ id: "que_child", sessionID: "ses_child", call: "call_q" }],
       parents: { ses_child: "ses_parent", ses_parent: undefined, ses_other: "ses_parent" } }], false],
     ["a waiting session that is retrying a model call", [{ ...waitingQuestion,
       statuses: { ses_a: { type: "retry" } } }], false],
     ["an ancestry that cannot be read", [{ ...waitingQuestion, parents: {} }], false],
+    ["messages that cannot be read", [{ ...waitingQuestion, latest: { ses_a: Error("storage unavailable") } }], false],
   ]
   for (const [name, directories, expected] of cases) {
     const snapshots = await Promise.all(directories.map(context))
@@ -252,8 +285,8 @@ test("a probe without waiting-session detail or with work in flight never counts
   const legacy = { statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }], permissions: [] }
   const old = await createActivityTracker(async () => [legacy], () => false).inspect()
   assert.deepEqual([old.reason, old.input_only], ["pending_input", false])
-  const snapshot = await context({ statuses: { ses_a: { type: "busy" } }, questions: [{ id: "que_a", sessionID: "ses_a" }],
-    parents: { ses_a: undefined } })
+  const snapshot = await context({ statuses: { ses_a: { type: "busy" } },
+    questions: [{ id: "que_a", sessionID: "ses_a", call: "call_q" }], parents: { ses_a: undefined } })
   const tracker = createActivityTracker(async () => [snapshot], () => false)
   let finish
   const request = tracker.middleware(req("POST", "/session/ses_b/message"), () => new Promise(resolve => { finish = resolve }))
@@ -261,9 +294,10 @@ test("a probe without waiting-session detail or with work in flight never counts
   finish()
   await request
   assert.equal((await tracker.inspect()).input_only, true)
-  // Ancestry is only read while prompts are pending.
+  // Messages and ancestry are only read while prompts are pending.
+  const unread = () => assert.fail("read without a pending prompt")
   const quiet = await withWaitingSessions({ statuses: { ses_b: { type: "busy" } }, questions: [], permissions: [] },
-    () => assert.fail("ancestry read without a pending prompt"))
+    { parent: unread, latest: unread })
   assert.deepEqual([quiet.waiting, quiet.complete], [[], true])
   const idle = await context({})
   assert.deepEqual(await createActivityTracker(async () => [idle], () => false).inspect(),
