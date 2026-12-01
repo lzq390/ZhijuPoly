@@ -1175,11 +1175,13 @@ class Workspace:
         if not (backend or fixture):
             return None
         generation = self.row["generation"]
-        # Rows from before per-generation tracking: any recorded failure.
+        # Rows written by the deployed manager before per-generation tracking only count
+        # failed starts; a recorded failure is attributed to the current generation.
         failed = self.row.get("failed_generation", generation if self.row["failed_starts"] else None)
         if failed == generation:
-            # Earlier records did not keep the reason, and a failed removal of a ready pair
-            # could also be recorded this way. Treat those as possibly having served.
+            # Such rows do not say whether this generation became ready: that version saved
+            # a successful start separately, after the pair could already serve. Treat them
+            # as possibly having served.
             return "failed_start" if self.row.get("failure_reason") == "failed_start" else "unverified_failure"
         root = self.m3_root()
         if root is None or (root / "generations" / self.user).is_file():

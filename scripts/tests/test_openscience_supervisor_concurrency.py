@@ -864,14 +864,19 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual(self.removed, ["test-user-a"])
 
     def unverified_failure(self, leases):
-        """A ready M3 pair whose record an earlier version marked as a failed start."""
+        """A ready M3 pair whose deployed-format row still counts an earlier failed start.
+
+        The deployed manager kept only failed_starts and saved a successful start after
+        the pair could already serve, so its row cannot tell whether the pair served.
+        Its tool authorization is still in place.
+        """
         ws, marker = self.served_m3_pair()
-        marker.unlink()
+        self.assertTrue(marker.is_file())
         registry = manager.Registry(self.root)
         row = registry.data["workspaces"]["dev-m1/test-user-a"]
-        row.update(failed_starts=2, failed_generation=row["generation"], retry_after=time.time() - 1,
-                   leases=list(leases))
-        row.pop("failure_reason", None)
+        row.update(failed_starts=2, retry_after=time.time() - 1, leases=list(leases))
+        for key in ("failed_generation", "failure_reason", "authorized_generation"):
+            row.pop(key, None)
         registry.save()
         return ws
 
@@ -1071,7 +1076,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertIn("lease", self.run_command("begin", "test-user-a"))
 
     def test_leftover_draining_flag_refuses_leases_until_the_owner_resumes_service(self):
-        # f4c9e3a kept the flag when a recycle failed before retiring the authorization.
+        # A flag can be left behind, for example by a manager stopped while draining.
         ws, marker = self.served_m3_pair()
         write = manager.write_atomic
         write(ws.control / "draining", b"draining\n", 0o444)
