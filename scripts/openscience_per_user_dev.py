@@ -644,7 +644,7 @@ class Registry:
                     continue  # An instance that cannot be verified stays charged; scan the others.
         return self.resident_ids() if changed else residents
 
-    def check_capacity(self, workspace, count, limits):
+    def check_capacity(self, free_mib, count, limits):
         if count > self.data["max_active"]:
             raise CapacityRefusal("instance_count", f"required={count}, limit={self.data['max_active']}")
         committed = count * PAIR_MEMORY_MIB
@@ -656,24 +656,26 @@ class Registry:
         required = limits["host_memory_floor_mib"] + committed
         if available < required:
             raise CapacityRefusal("host_memory", f"available_mib={available}, required_mib={required}")
-        available = workspace.volume_free_mib()
+        available = free_mib()
         required = limits["volume_free_floor_mib"] + count * VOLUME_RESERVE_MIB
         if available < required:
             raise CapacityRefusal("volume_free", f"available_mib={available}, required_mib={required}")
 
-    def admit(self, workspace):
+    def admit(self, workspace, *, free_mib=None):
         self.check_disk_admission(start=True)
         try:
             limits = self.capacity()
             candidate = workspace.row["id"]
             residents = self.resident_ids()
+            if free_mib is None:
+                free_mib = workspace.volume_free_mib
             try:
-                self.check_capacity(workspace, len(residents | {candidate}), limits)
+                self.check_capacity(free_mib, len(residents | {candidate}), limits)
             except CapacityRefusal:
                 remaining = self.reconcile_residents(residents, candidate)
                 if remaining == residents:
                     raise
-                self.check_capacity(workspace, len(remaining | {candidate}), limits)
+                self.check_capacity(free_mib, len(remaining | {candidate}), limits)
         except CapacityRefusal:
             raise
         except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -798,7 +800,10 @@ class Workspace:
             raise Problem("Persistent volume is missing; restore the registered volume before starting")
         # Dedicated ext4 filesystems already reserve private storage. Apply the deployment-wide
         # disk floor to the shared Docker driver, even when this user's quota is saturated.
-        value = self.helper(VOLUME_FREE_MIB, anonymous=bool(self.quota_binding) or not exists)
+        return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists)
+
+    def driver_free_mib(self, *, anonymous=True):
+        value = self.helper(VOLUME_FREE_MIB, anonymous=anonymous)
         if not value.isascii() or not value.isdecimal():
             raise ValueError("Docker local volume probe returned invalid available MiB")
         if self.registry.data.get("candidate_owners"):
@@ -812,12 +817,15 @@ class Workspace:
             if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise Problem("Stored synthetic model template differs from its registered version")
 
+    def verify_nfs_client(self):
+        nfs = pilot_module("quota_nfs")
+        self.helper(nfs.CLIENT_CHECK, *nfs.client_args(self.nfs, self.quota_binding, "/data"))
+
     def prepare_volume(self):
         if self.quota_binding:
             self.quota_status()
             if self.nfs:
-                nfs = pilot_module("quota_nfs")
-                self.helper(nfs.CLIENT_CHECK, *nfs.client_args(self.nfs, self.quota_binding, "/data"))
+                self.verify_nfs_client()
             return
         if not self.resource("volume"):
             if self.row["initialized"]:
@@ -1115,7 +1123,7 @@ class Workspace:
                 current, failure, note = self.probe_unlocked(fixture, backend)
                 if failure is not None:
                     current.record_probe_failure(failure, note)
-                return current.state()
+                return current.ensured_state()
             self.ready(fixture, backend)
             return self.state()
         if self.row["retry_after"] > time.time():
@@ -1129,6 +1137,8 @@ class Workspace:
             # A pair whose removal did not finish, even partly removed: remove it and rebuild.
             self.remove_abandoned(abandoned, backend, raise_error=True)
             backend = fixture = None
+        if unlocked_readiness and self.nfs and not backend and not fixture:
+            return self.start_cold_nfs()
         self.registry.admit(self)
         if backend and backend["state"] == "running":
             if not fixture or fixture["state"] not in ("dead", "exited"):
@@ -1141,6 +1151,26 @@ class Workspace:
         if backend or fixture:
             self.remove_pair()
         self.prepare_volume()
+        return self.start_pair(unlocked_readiness)
+
+    def start_cold_nfs(self):
+        # No resident to reserve or reclaim yet. The owner and configuration locks
+        # protect these read-only checks. No stale registry may be saved on relock.
+        with self.registry.locks.lifecycle_released():
+            try:
+                self.quota_status()
+            except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
+                # A low disk must still direct a cold login to file cleanup.
+                self.registry.check_disk_admission(start=True)
+                raise CapacityRefusal("probe_unavailable", str(error)) from error
+        current = self.reload_generation()
+        # Its registered volume was just attested. Measure both shared disks now;
+        # admit and create the resident before another account can use this slot.
+        current.registry.admit(current, free_mib=current.driver_free_mib)
+        current.verify_nfs_client()
+        return current.start_pair(True)
+
+    def start_pair(self, unlocked_readiness):
         if "failed_generation" not in self.row:
             # A failure recorded before per-generation tracking belongs to the current generation.
             self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
@@ -1169,9 +1199,24 @@ class Workspace:
             if failure is not None:
                 current.fail_start(failure, note=note, created=created)
             current.start_succeeded()
-            return current.state()
+            return current.ensured_state()
         self.start_succeeded()
         return self.state()
+
+    def ensured_state(self):
+        if not self.nfs:
+            return self.state()
+        # The live backend and hard quota are freshly verified even after a slow
+        # probe. Protect this owner from cross-owner reclaim during the readback.
+        with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
+            with self.registry.locks.lifecycle_released():
+                return self.state()
+
+    def reload_generation(self):
+        current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
+        if (current.row["id"], current.row["generation"]) != (self.row["id"], self.row["generation"]):
+            raise Problem("Workspace registration changed during its probe")
+        return current
 
     def reclaim(self, stopped):
         """Remove this owner's reclaimable pair for another owner's admission.
@@ -1363,7 +1408,6 @@ class Workspace:
         reacquired lifecycle lock, the probe's exception, and the diagnostics it
         recorded; the caller saves them together with its own outcome.
         """
-        identity = (self.row["id"], self.row["generation"])
         before = self.row.get("last_readiness_failure")
         failure = None
         with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
@@ -1377,12 +1421,10 @@ class Workspace:
         outcome = f"; readiness probe: {failure}" if failure is not None else ""
         # Other owners saved the registry meanwhile; apply this result to a fresh copy.
         try:
-            current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
+            current = self.reload_generation()
         except Exception as error:
             raise Problem(f"Workspace registration could not be re-read after its readiness probe: "
                           f"{error}{outcome}") from failure or error
-        if (current.row["id"], current.row["generation"]) != identity:
-            raise Problem("Workspace registration changed during its readiness probe" + outcome) from failure
         return current, failure, note
 
     def probe(self, backend):
@@ -1426,6 +1468,8 @@ class Workspace:
                 if self.quota_binding:
                     self.quota_status()
                 return self.ensure(unlocked_readiness=unlocked_readiness)
+            if command == "reap" and self.quota_binding and (backend or fixture):
+                self.quota_status()
             self.remove_pair()
             return self.state()
         if not fixture or fixture["state"] not in ("running", "exited", "dead"):
@@ -1470,8 +1514,11 @@ class Workspace:
                     self.row["authorized_generation"] = self.row["generation"] if self.m3_root() else None
                     self.start_succeeded()
             else:
-                # Activity inspection can take several seconds. Check again immediately
-                # before removing the read/delete path of an already admitted user.
+                if command == "reap" and self.quota_binding:
+                    # Sweep discovery checks only the backend. Refuse removal if
+                    # the retiring owner's storage can no longer be attested.
+                    self.quota_status()
+                # Check again immediately before removing the online read/delete path.
                 if self.retain_for_disk_recovery(command):
                     return self.state("disk_recovery")
                 self.authorization_retired = False
@@ -1637,9 +1684,8 @@ def locked_registry(root, create, *, operation=None, workspace=None):
     info = root.stat()
     if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700 or not root.is_dir():
         raise Problem("Registry must be a directory owned by this user with mode 0700")
-    # check-write only reads the atomically published registry and samples the guest
-    # under its monitor lock. It can overlap lifecycle work, but must see a stable
-    # storage policy. Configuration changes and offline backups still take LOCK_EX.
+    # Write checks and sweep discovery read an atomic registry snapshot and must
+    # see a stable configuration. Offline backups and configuration changes take LOCK_EX.
     lifecycle = operation in LIFECYCLE_OPERATIONS
     if workspace is not None and not lifecycle:
         raise Problem("Only lifecycle operations select a workspace")
@@ -1647,7 +1693,7 @@ def locked_registry(root, create, *, operation=None, workspace=None):
         if workspace is not None:
             stack.enter_context(workspace_lock(root, *workspace))
         lock = stack.enter_context((root / "supervisor.lock").open("a"))
-        fcntl.flock(lock, fcntl.LOCK_SH if lifecycle or operation == "check-write" else fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_SH if lifecycle or operation in ("check-write", "sweep") else fcntl.LOCK_EX)
         serial = None
         if lifecycle:
             # Keep mutations, capacity admission and container creation serialized.

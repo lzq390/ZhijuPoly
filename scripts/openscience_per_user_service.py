@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
-from openscience_per_user_dev import DEFAULT_READY_SECONDS, Registry, pilot_module
+from openscience_per_user_dev import DEFAULT_READY_SECONDS, Registry, locked_registry, pilot_module
 from openscience_m5_offline_file import web_cleanup
 
 
@@ -114,16 +114,30 @@ class Handler(socketserver.StreamRequestHandler):
             pass  # The client may disconnect while its idempotent ensure is in progress.
 
 
+def running_workspaces(root):
+    # Discover candidates from a stable configuration and local Docker labels. Reap
+    # reopens the current registry under the owner's lock before deciding to stop it.
+    running = []
+    with locked_registry(root, False, operation="sweep") as registry:
+        for workspace in registry.bindings():
+            try:
+                backend = workspace.resource("backend")
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                print(f"Workspace {workspace.row['id']} retained: {error}", file=sys.stderr, flush=True)
+                continue
+            if backend and backend["state"] == "running":
+                running.append((workspace.env, workspace.user, workspace.row["id"]))
+    return running
+
+
 def sweep(root):
-    for row in manager(root, "list")["workspaces"]:
-        if row["state"] != "running":
-            continue
+    for environment, user, workspace_id in running_workspaces(root):
         try:
-            result = manager(root, "reap", "--environment", row["environment"], "--user-id", row["user_id"])
+            result = manager(root, "reap", "--environment", environment, "--user-id", user)
             if result.get("reason") == "activity_unknown":
-                print(f"Workspace {row['workspace']} retained: activity unknown", file=sys.stderr, flush=True)
+                print(f"Workspace {workspace_id} retained: activity unknown", file=sys.stderr, flush=True)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Workspace {row['workspace']} retained: {error}", file=sys.stderr, flush=True)
+            print(f"Workspace {workspace_id} retained: {error}", file=sys.stderr, flush=True)
 
 
 def reaper(root, interval, stopping):

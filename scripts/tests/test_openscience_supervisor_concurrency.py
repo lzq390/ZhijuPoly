@@ -342,6 +342,73 @@ class ColdStartLockScopeTest(unittest.TestCase):
         with manager.workspace_lock(self.root, "dev-m1", user, kind=kind, blocking=False) as owned:
             self.assertEqual(owned, not held, (user, kind))
 
+    def register_cold_quota_pair(self):
+        registry = manager.Registry(self.root)
+        for user in ("test-user-a", "test-user-b"):
+            registry.workspace("dev-m1", user, create=True)
+        install_test_guard(registry)
+        self.admit.stop()
+
+    def test_nfs_preflight_and_final_readback_do_not_block_another_owner(self):
+        self.register_cold_quota_pair()
+        a, b = "test-user-a", "test-user-b"
+        preparing, release_prepare = threading.Event(), threading.Event()
+        reading, release_read = threading.Event(), threading.Event()
+        real_state = manager.Workspace.state  # Uses this suite's simulated containers.
+
+        def prepare(ws):
+            if ws.user == a:
+                preparing.set()
+                self.assertTrue(release_prepare.wait(8))
+
+        def state(ws, reason=None):
+            if ws.user == a and ws.registry.unlocked:
+                reading.set()
+                self.assertTrue(release_read.wait(8))
+            return real_state(ws, reason)
+
+        def free(ws):
+            self.assertTrue(ws.registry.locks.lifecycle_held)
+            return 100000
+
+        with patch.object(manager.Workspace, "quota_status", prepare), patch.object(manager.Workspace, "verify_nfs_client"), \
+                patch.object(manager.Workspace, "state", state), \
+                patch.object(manager.Workspace, "volume_free_mib", side_effect=AssertionError("repeated attestation")), \
+                patch.object(manager.Workspace, "driver_free_mib", free), \
+                patch.object(manager.Registry, "check_disk_admission"), \
+                patch.object(manager, "host_available_mib", return_value=100000):
+            first = self.start("ensure", a)
+            try:
+                self.assertTrue(preparing.wait(5))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_workspace_lock(a, "lock", True)
+                self.assertEqual(self.run_command("ensure", b)["state"], "running")
+                release_prepare.set()
+                self.assertTrue(reading.wait(5))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_workspace_lock(a, "probe", True)
+                self.assertEqual(self.run_command("status", b)["state"], "running")
+            finally:
+                release_prepare.set()
+                release_read.set()
+                first.join(8)
+        self.assertIsNone(first.error)
+        self.assertEqual([self.row(user)["generation"] for user in (a, b)], [1, 1])
+
+    def test_quota_preflight_cannot_bypass_low_disk_or_reserve_a_slot(self):
+        self.register_cold_quota_pair()
+        with patch.object(manager.Workspace, "quota_status") as prepare, \
+                patch.object(manager.Workspace, "verify_nfs_client") as mount, \
+                patch.object(manager.Registry, "check_disk_admission",
+                             side_effect=manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")):
+            for error in (None, ValueError("storage offline")):
+                prepare.side_effect = error
+                with self.assertRaisesRegex(manager.CapacityRefusal, "workspace_disk_low_watermark"):
+                    self.run_command("ensure", "test-user-a")
+        mount.assert_not_called()
+        self.assertEqual(self.created, [])
+        self.assertEqual(self.row("test-user-a")["generation"], 0)
+
     def test_other_owner_starts_and_saves_while_a_cold_start_waits_for_readiness(self):
         release = self.gate("test-user-a")
         a = self.start("ensure", "test-user-a")

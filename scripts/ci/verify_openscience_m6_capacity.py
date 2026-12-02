@@ -238,7 +238,21 @@ def browser_tools(site, output, only=None):
     return evidence
 
 
-def check_clone(site):
+def check_budget(source, candidate, width, isolated_dual_budget):
+    expected = source
+    if isolated_dual_budget:
+        check(
+            width == 2
+            and source["workspace_memory_mib"] == PAIR_MEMORY_MIB
+            and source["host_memory_floor_mib"] == 16 * 1024
+            and source["volume_free_floor_mib"] == 32 * 1024,
+            "The isolated dual-budget run requires two active owners and the single-slot deployment policy",
+        )
+        expected = {**source, "workspace_memory_mib": 2 * PAIR_MEMORY_MIB}
+    check(candidate == expected, "Capacity site admission policy differs from the expected budget")
+
+
+def check_clone(site, *, width=2, isolated_dual_budget=False):
     root = site.parent
     check(
         root.name.startswith("nexpoly-m6-capacity-") and root.resolve() == root and site.name == "site",
@@ -260,13 +274,13 @@ def check_clone(site):
     source_dir = Path.home() / ".local/state/nexpoly-m6-deploy-01"
     source = read(source_dir / "ws/registry.json")
     source_site = read(source_dir / "site/running.json")
+    check_budget(source["capacity"], data["capacity"], width, isolated_dual_budget)
     check(
         data["format"] == 5
         and data["deployment"] != source["deployment"]
         and stack["deployment"] != source_site["deployment"]
         and stack["gateway_image"] == source_site["gateway_image"]
         and data["image"] == source["image"]
-        and data["capacity"] == source["capacity"]
         and data["readiness_seconds"] == source["readiness_seconds"]
         and data["disk_watermark"] == source["disk_watermark"]
         and data["max_active"] == source["max_active"] == 2,
@@ -414,8 +428,8 @@ def overload(site, root, data, users, output):
         memory_budget(root, baseline)
 
 
-def exercise(site, output, rounds, width, report):
-    stack, root, data, vm = check_clone(site)
+def exercise(site, output, rounds, width, report, *, isolated_dual_budget=False):
+    stack, root, data, vm = check_clone(site, width=width, isolated_dual_budget=isolated_dual_budget)
     users = {r: data["candidate_owners"][r]["user_id"] for r in ROLES}
     shared = {stack[k] for k in ("pg", "api", "gateway")}
     vm_cfg = read(vm / "vm.json")
@@ -431,6 +445,7 @@ def exercise(site, output, rounds, width, report):
         site_deployment=stack["deployment"],
         owners=users,
         active_under_test=width,
+        isolated_dual_budget=isolated_dual_budget,
         idle_seconds=data["idle_seconds"],
         admission=data["capacity"],
         max_active=data["max_active"],
@@ -565,12 +580,17 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--active", type=int, default=2, choices=[1, 2])
+    parser.add_argument(
+        "--isolated-dual-budget",
+        action="store_true",
+        help="Verify two slots on the capacity site against a single-slot source, preserving the memory and disk floors",
+    )
     parser.add_argument("--rounds", type=int, default=2, choices=range(2, 6))
     args = parser.parse_args()
     report = {"started_at": utc(), "status": "failed"}
     with args.output.open("x") as file:
         try:
-            exercise(args.state, args.output, args.rounds, args.active, report)
+            exercise(args.state, args.output, args.rounds, args.active, report, isolated_dual_budget=args.isolated_dual_budget)
         finally:
             report["ended_at"] = utc()
             json.dump(report, file, indent=2)
