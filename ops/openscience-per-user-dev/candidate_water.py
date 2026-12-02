@@ -1,12 +1,14 @@
 """Sample the deploy-m6 host backing filesystem and lease both guest quota gates."""
 
 import fcntl
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+import time
 
 OPS = Path(__file__).resolve().parent
 sys.path.insert(0, str(OPS))
@@ -176,20 +178,29 @@ def observe(pool):
     )
 
 
-def command(registry, action, policy):
+def check_installation(pool):
+    if water_monitor.read(pool.control / "installed.json") != dict(
+        claim=pool.claim, filesystem_uuid=pool.policy["filesystem_uuid"]
+    ):
+        raise ValueError("Missing candidate kernel watchdog binding")
+
+
+def command(registry, action, policy, *, on_normal=None):
     pool = CandidatePool(registry, policy)
     with water_monitor.locked(pool.control):
-        if water_monitor.read(pool.control / "installed.json") != dict(
-            claim=pool.claim, filesystem_uuid=policy["filesystem_uuid"]
-        ):
-            raise ValueError("Missing candidate kernel watchdog binding")
+        check_installation(pool)
         if action == "alerts":
             return water_monitor.alerts_status(pool.control)
         if action == "observed":
             return water_monitor.read(pool.control / "state.json")
         if action != "sample":
             raise ValueError("Unsupported host monitor operation")
-        return observe(pool)
+        result = observe(pool)
+        if on_normal is not None and result["write_allowed"]:
+            # Nonblocking handoff while the just-verified kernel decision is
+            # still protected against another observer publishing low water.
+            on_normal()
+        return result
 
 
 def poll(registry_root, stop):
@@ -200,15 +211,79 @@ def poll(registry_root, stop):
         _poll(registry_root, stop, locked_registry)
 
 
+def state_version(path):
+    try:
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_mtime_ns
+    except OSError:
+        return None
+
+
+def next_poll_after_confirmation(pool, path, entered, clock):
+    """Remaining cadence for a newly published normal sample, or None for a full poll."""
+    try:
+        current = water_monitor.read(path)
+        stamp = datetime.fromisoformat(current["sampled_at"])
+        if stamp.tzinfo is None:
+            return None
+        published = stamp.timestamp()
+        now = time.time()
+        # Estimate publication on the monotonic clock using the offset before and after the wait.
+        # The earlier estimate avoids extending a tick across a wall-clock adjustment.
+        at_entry = clock + (published - entered)
+        at_readback = time.monotonic() - (now - published)
+        deadline = min(at_entry, at_readback) + water_monitor.CADENCE_SECONDS
+        if not (
+            entered <= published <= now and time.monotonic() < deadline
+            and current["configured"] is True and current["reason"] is None
+            and current["state"] == "normal" and current["write_allowed"] is True
+            and current["environment"] == "deploy-m6" and current["deployment"] == pool.claim["deployment"]
+            and all(current[key] == value for key, value in pool.policy.items())
+        ):
+            return None
+        space = pool.space()
+        rows = current["workspaces"]
+        water_monitor.checked_sample({**pool.policy, "claim": pool.claim}, {**space, "workspaces": rows})
+        if space["available_bytes"] <= pool.policy["low_bytes"] or not all(
+            row["group_gate"] == "open" and row["group_hard_kib"] == row["group_hard_inodes"] == 0
+            and row["user_hard_bytes"] == 2_000_000_000
+            and row["uid"] == pool.registry.data["candidate_owners"][role]["uid"]
+            for role, row in rows.items()
+        ):
+            return None
+        water_monitor.deliver(pool.control, current["last_transition"])
+        remaining = deadline - time.monotonic()
+        return remaining if remaining > 0 else None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None  # Recheck both disks and publish the usual state/alert on failure.
+
+
+def poll_sample(registry):
+    registry.check_format()
+    pool = CandidatePool(registry, registry.data["disk_watermark"])
+    path = pool.control / "state.json"
+    entered, clock = time.time(), time.monotonic()
+    before = state_version(path)
+    with water_monitor.locked(pool.control):
+        check_installation(pool)
+        if before is not None and before != state_version(path) and polling(registry.root):
+            delay = next_poll_after_confirmation(pool, path, entered, clock)
+            if delay is not None:
+                return delay
+        observe(pool)
+        return water_monitor.CADENCE_SECONDS
+
+
 def _poll(registry_root, stop, locked_registry):
     last_error = None
     while not stop.is_set():
+        delay = water_monitor.CADENCE_SECONDS
         try:
             with locked_registry(
                 registry_root, False, operation="check-write"
             ) as registry:
                 if registry.data.get("disk_watermark"):
-                    registry.disk_watermark()
+                    delay = poll_sample(registry)
             last_error = None
         except (
             OSError,
@@ -224,4 +299,4 @@ def _poll(registry_root, stop, locked_registry):
                     flush=True,
                 )
             last_error = str(exc)
-        stop.wait(water_monitor.CADENCE_SECONDS)
+        stop.wait(delay)

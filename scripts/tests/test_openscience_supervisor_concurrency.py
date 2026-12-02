@@ -395,6 +395,65 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertIsNone(first.error)
         self.assertEqual([self.row(user)["generation"] for user in (a, b)], [1, 1])
 
+    def test_disk_decision_is_repeated_after_queuing_for_admission(self):
+        self.register_cold_quota_pair()
+        # Deploy-m6 uses a host monitor and can transfer the lock while publishing.
+        registry = manager.Registry(self.root)
+        registry.data.update(candidate_owners={}, host_media={})
+        for role in "ab":
+            old = "dev-m1/test-user-" + role
+            user = str(uuid4())
+            key = "deploy-m6/" + user
+            for field in ("quota_storage", "workspaces", "nfs_endpoints"):
+                registry.data[field][key] = registry.data[field].pop(old)
+            row = registry.data["workspaces"][key]
+            owner = dict(environment="deploy-m6", user_id=user, workspace=row["id"], uid=row["uid"], gid=row["uid"])
+            registry.data["candidate_owners"][role] = owner
+            registry.data["quota_storage"][key].update(environment="deploy-m6", user_id=user)
+            registry.data["host_media"][key] = {}
+        registry.save()
+        owner_a = registry.data["candidate_owners"]["a"]["user_id"]
+        sampling, resume, queued = threading.Event(), threading.Event(), threading.Event()
+        checked_under_lock = []
+        attempt = manager.RegistryLocks.try_reacquire
+
+        def disk(registry, *, start, on_normal=None):
+            self.assertTrue(start)
+            checked_under_lock.append(registry.locks.lifecycle_held)
+            if registry.unlocked:
+                sampling.set()
+                self.assertTrue(resume.wait(8))
+                on_normal()
+            else:
+                raise manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")
+
+        def relock(locks):
+            ok = attempt(locks)
+            if not ok:
+                queued.set()
+            return ok
+
+        with patch.object(manager.Workspace, "quota_status"), \
+                patch.object(manager.Registry, "check_disk_admission", disk), \
+                patch.object(manager.RegistryLocks, "try_reacquire", relock), \
+                patch.object(manager.Workspace, "verify_nfs_client") as mount:
+            first = Started(manager.execute, SimpleNamespace(state_dir=self.root, command="ensure",
+                                                            environment="deploy-m6", user_id=owner_a))
+            try:
+                self.assertTrue(sampling.wait(5))
+                with manager.locked_registry(self.root, False, operation="status",
+                                             workspace=("dev-m1", "test-user-b")):
+                    resume.set()
+                    self.assertTrue(queued.wait(5))
+            finally:
+                resume.set()
+                first.join(8)
+            mount.assert_not_called()
+        self.assertIsInstance(first.error, manager.CapacityRefusal)
+        self.assertEqual(checked_under_lock, [False, True])
+        self.assertEqual(self.created, [])
+        self.assertEqual(manager.Registry(self.root).workspace("deploy-m6", owner_a).row["generation"], 0)
+
     def test_quota_preflight_cannot_bypass_low_disk_or_reserve_a_slot(self):
         self.register_cold_quota_pair()
         with patch.object(manager.Workspace, "quota_status") as prepare, \

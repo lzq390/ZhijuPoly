@@ -494,23 +494,23 @@ class Registry:
         options = ("--alert-socket", alert_socket) if alert_socket is not None else ()
         return self.pool_command("configure", policy, *options)
 
-    def disk_watermark(self, action="sample"):
+    def disk_watermark(self, action="sample", *, on_normal=None):
         self.check_format()
         policy = self.data.get("disk_watermark")
         if policy is None:
             return {"configured": False, "write_allowed": True}
         try:
             if self.data.get("candidate_owners"):
-                return pilot_module("candidate_water").command(self, action, policy)
+                return pilot_module("candidate_water").command(self, action, policy, on_normal=on_normal)
             return self.pool_command(action, policy)
         except (OSError, ValueError, TypeError, KeyError, Problem, subprocess.SubprocessError) as error:
             raise Problem("workspace_disk_monitor_unavailable") from error
 
-    def check_disk_admission(self, *, start=False):
+    def check_disk_admission(self, *, start=False, on_normal=None):
         if start and self.data.get("format") != 5 and "disk_watermark" not in self.data:
             return
         try:
-            sample = self.disk_watermark()
+            sample = self.disk_watermark(on_normal=on_normal) if on_normal is not None else self.disk_watermark()
             if not sample["write_allowed"]:
                 raise Problem("workspace_disk_low_watermark" if sample["state"] == "low" else "workspace_disk_monitor_unavailable")
             return sample
@@ -661,14 +661,15 @@ class Registry:
         if available < required:
             raise CapacityRefusal("volume_free", f"available_mib={available}, required_mib={required}")
 
-    def admit(self, workspace, *, free_mib=None):
+    def admit(self, workspace):
         self.check_disk_admission(start=True)
+        self.admit_capacity(workspace, workspace.volume_free_mib)
+
+    def admit_capacity(self, workspace, free_mib):
         try:
             limits = self.capacity()
             candidate = workspace.row["id"]
             residents = self.resident_ids()
-            if free_mib is None:
-                free_mib = workspace.volume_free_mib
             try:
                 self.check_capacity(free_mib, len(residents | {candidate}), limits)
             except CapacityRefusal:
@@ -1156,17 +1157,27 @@ class Workspace:
     def start_cold_nfs(self):
         # No resident to reserve or reclaim yet. The owner and configuration locks
         # protect these read-only checks. No stale registry may be saved on relock.
-        with self.registry.locks.lifecycle_released():
+        locks = self.registry.locks
+        with locks.lifecycle_released():
             try:
                 self.quota_status()
             except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
                 # A low disk must still direct a cold login to file cleanup.
                 self.registry.check_disk_admission(start=True)
                 raise CapacityRefusal("probe_unavailable", str(error)) from error
+            # The water monitor serializes the live disk and kernel gate checks.
+            # Let other owners create their admitted pair while this check runs.
+            if self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
+                self.registry.check_disk_admission(start=True, on_normal=locks.try_reacquire)
+            acquired = locks.lifecycle_held
         current = self.reload_generation()
-        # Its registered volume was just attested. Measure both shared disks now;
-        # admit and create the resident before another account can use this slot.
-        current.registry.admit(current, free_mib=current.driver_free_mib)
+        if not acquired:
+            # We had to queue after sampling. Take a new disk decision under
+            # the lifecycle lock before charging or touching the user's volume.
+            current.registry.check_disk_admission(start=True)
+        # Charge live residents and measure both shared disks under the same
+        # lock that creates the new resident. No slot was claimed during I/O.
+        current.registry.admit_capacity(current, current.driver_free_mib)
         current.verify_nfs_client()
         return current.start_pair(True)
 
@@ -1629,6 +1640,16 @@ class RegistryLocks:
     def lifecycle_held(self):
         return self.serial is not None and not self.released
 
+    def try_reacquire(self):
+        if not self.released:
+            raise Problem("The lifecycle lock has not been released")
+        try:
+            fcntl.flock(self.serial, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        self.released = False
+        return True
+
     @contextmanager
     def lifecycle_released(self):
         if not self.lifecycle_held:
@@ -1638,8 +1659,9 @@ class RegistryLocks:
         try:
             yield
         finally:
-            fcntl.flock(self.serial, fcntl.LOCK_EX)
-            self.released = False
+            if self.released:
+                fcntl.flock(self.serial, fcntl.LOCK_EX)
+                self.released = False
 
 
 @contextmanager
