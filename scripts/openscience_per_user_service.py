@@ -131,22 +131,31 @@ def recently_active(workspace, backend):
     return bool(fixture and fixture["state"] == "running" and not workspace.removal_pending(backend, fixture))
 
 
+def workspace_label(registry, key):
+    row = registry.data["workspaces"].get(key)
+    return row.get("id") if isinstance(row, dict) and isinstance(row.get("id"), str) else "binding"
+
+
 def running_workspaces(root):
     # Discover candidates from a stable configuration and local Docker labels. Reap
     # reopens the current registry under the owner's lock before deciding to stop it.
+    # This runs in the supervisor's reaper thread: a binding that cannot be read, for
+    # whatever reason, is retained and reported without ending the others' sweep.
     running = []
     with locked_registry(root, False, operation="sweep") as registry:
-        for workspace in registry.bindings():
+        registry.check_format()
+        for key in list(registry.data["workspaces"]):
             try:
+                workspace = registry.workspace(*key.split("/", 1))
                 backend = workspace.resource("backend")
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Workspace {workspace.row['id']} retained: {error}", file=sys.stderr, flush=True)
+            except Exception as error:
+                print(f"Workspace {workspace_label(registry, key)} retained: {error}", file=sys.stderr, flush=True)
                 continue
             if backend and backend["state"] == "running":
                 try:
                     if recently_active(workspace, backend):
                         continue
-                except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+                except Exception:
                     pass  # Let the owner's locked reap verify and report the current pair.
                 running.append((workspace.env, workspace.user, workspace.row["id"]))
     return running
@@ -158,16 +167,18 @@ def sweep(root):
             result = manager(root, "reap", "--environment", environment, "--user-id", user)
             if result.get("reason") == "activity_unknown":
                 print(f"Workspace {workspace_id} retained: activity unknown", file=sys.stderr, flush=True)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        except Exception as error:  # One owner's failed reap must not skip the others.
             print(f"Workspace {workspace_id} retained: {error}", file=sys.stderr, flush=True)
 
 
 def reaper(root, interval, stopping):
+    # Idle reclamation frees slots for other owners. An unexpected error must not end
+    # this thread for the supervisor's lifetime; report it and retry on the next tick.
     while not stopping.wait(interval):
         try:
             sweep(root)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Workspace sweep failed: {error}", file=sys.stderr, flush=True)
+        except Exception as error:
+            print(f"Workspace sweep failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
 
 def serve(root, interval):

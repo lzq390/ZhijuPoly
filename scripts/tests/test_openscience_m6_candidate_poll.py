@@ -1,8 +1,9 @@
 """A foreground disk confirmation can service only an overlapping background poll."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from datetime import datetime, timedelta, timezone
+import io
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -116,3 +117,25 @@ class CandidatePollTest(unittest.TestCase):
             self.assertEqual(host.next_poll_after_confirmation(self.pool, self.path, 100, 1000), 1.75)
             # A backward wall-clock step must not extend a sample already more than two seconds old.
             self.assertIsNone(host.next_poll_after_confirmation(self.pool, self.path, 100, 990))
+
+    def test_unexpected_poll_error_is_reported_and_the_next_tick_still_runs(self):
+        stop = threading.Event()
+        ticks = []
+
+        @contextmanager
+        def locked_registry(root, create, *, operation=None):
+            self.assertEqual(operation, "check-write")
+            yield self.registry
+
+        def poll_sample(registry):
+            ticks.append(registry)
+            if len(ticks) == 1:
+                raise TypeError("unexpected state value")  # Not one of the usual monitor errors.
+            stop.set()
+            return 0
+
+        with patch.object(host, "poll_sample", poll_sample), patch.object(host.water_monitor, "CADENCE_SECONDS", 0.01), \
+                redirect_stderr(io.StringIO()) as log:
+            host._poll(self.root, stop, locked_registry)
+        self.assertEqual(ticks, [self.registry, self.registry])
+        self.assertIn("Candidate host watermark poll failed: TypeError", log.getvalue())

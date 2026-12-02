@@ -1219,8 +1219,10 @@ class Workspace:
             return self.state()
         # The live backend and hard quota are freshly verified even after a slow
         # probe. Protect this owner from cross-owner reclaim during the readback.
+        # The readback ends the command and saves nothing, so do not queue for the
+        # lifecycle lock again behind other owners' admissions or reaps.
         with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
-            with self.registry.locks.lifecycle_released():
+            with self.registry.locks.lifecycle_released(reacquire=False):
                 return self.state()
 
     def reload_generation(self):
@@ -1651,7 +1653,13 @@ class RegistryLocks:
         return True
 
     @contextmanager
-    def lifecycle_released(self):
+    def lifecycle_released(self, *, reacquire=True):
+        """Release the lifecycle lock for the block.
+
+        Without ``reacquire`` the lock stays released afterwards: only for work that
+        ends the command. The registry then refuses saves, and the lock cannot be
+        released again.
+        """
         if not self.lifecycle_held:
             raise Problem("The lifecycle lock is not held")
         fcntl.flock(self.serial, fcntl.LOCK_UN)
@@ -1659,7 +1667,7 @@ class RegistryLocks:
         try:
             yield
         finally:
-            if self.released:
+            if self.released and reacquire:
                 fcntl.flock(self.serial, fcntl.LOCK_EX)
                 self.released = False
 

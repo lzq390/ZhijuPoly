@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -176,6 +177,60 @@ class SweepTest(unittest.TestCase):
             with self.assertRaisesRegex(manager.Problem, "storage unavailable"):
                 self.a.drain("reap")
         remove.assert_not_called()
+
+    def test_one_unreadable_binding_does_not_stop_discovering_the_others(self):
+        real_workspace = manager.Registry.workspace
+        running = {"state": "running"}
+        for failing in ("binding", "backend", "recent"):
+            with self.subTest(failing=failing):
+                def workspace(registry, env, user, create=False):
+                    if failing == "binding" and user == self.a.user:
+                        raise KeyError("nfs_endpoints")  # Not one of the reaper's usual errors.
+                    return real_workspace(registry, env, user, create)
+
+                def resource(ws, role):
+                    if failing == "backend" and ws.user == self.a.user:
+                        raise IndexError("truncated docker inspect")
+                    return running
+
+                def recent(ws, backend):
+                    if failing == "recent" and ws.user == self.a.user:
+                        raise TypeError("unexpected registry value")
+                    return False
+
+                with patch.object(manager.Registry, "workspace", workspace), \
+                        patch.object(manager.Workspace, "resource", resource), \
+                        patch.object(service, "recently_active", recent), redirect_stderr(io.StringIO()) as log:
+                    users = [user for _, user, _ in service.running_workspaces(self.root)]
+                # An unverifiable binding is retained; an unconfirmed recent stamp goes to the locked reap.
+                self.assertEqual(users, [self.a.user, self.b.user] if failing == "recent" else [self.b.user])
+                if failing != "recent":
+                    self.assertIn("Workspace " + self.a.row["id"] + " retained", log.getvalue())
+
+    def test_one_failed_reap_does_not_skip_the_other_owner(self):
+        found = [(self.a.env, self.a.user, self.a.row["id"]), (self.b.env, self.b.user, self.b.row["id"])]
+        replies = {self.a.user: ["not", "a", "reply"], self.b.user: {}}
+        with patch.object(service, "running_workspaces", return_value=found), \
+                patch.object(service, "manager", side_effect=lambda root, *args: replies[args[-1]]) as run, \
+                redirect_stderr(io.StringIO()) as log:
+            service.sweep(self.root)
+        self.assertEqual([call.args[-1] for call in run.call_args_list], [self.a.user, self.b.user])
+        self.assertIn("Workspace " + self.a.row["id"] + " retained", log.getvalue())
+
+    def test_reaper_keeps_running_after_an_unexpected_error(self):
+        stopping = threading.Event()
+        calls = []
+
+        def sweep(root):
+            calls.append(root)
+            if len(calls) == 1:
+                raise KeyError("nfs_endpoints")
+            stopping.set()
+
+        with patch.object(service, "sweep", sweep), redirect_stderr(io.StringIO()) as log:
+            service.reaper(self.root, 0.001, stopping)
+        self.assertEqual(calls, [self.root, self.root])
+        self.assertIn("Workspace sweep failed: KeyError", log.getvalue())
 
 
 if __name__ == "__main__":

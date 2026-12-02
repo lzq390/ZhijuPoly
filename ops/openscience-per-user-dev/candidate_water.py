@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import sys
 import time
 
@@ -285,18 +284,16 @@ def _poll(registry_root, stop, locked_registry):
                 if registry.data.get("disk_watermark"):
                     delay = poll_sample(registry)
             last_error = None
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            RuntimeError,
-            subprocess.SubprocessError,
-        ) as exc:
-            if str(exc) != last_error:
+        except Exception as exc:
+            # This thread holds the poller lock and renews the guest write leases.
+            # If it ended, every later sample would report the monitor inactive and
+            # writes would stay refused until a restart. Report and retry instead.
+            message = f"{type(exc).__name__}: {exc}"
+            if message != last_error:
                 print(
-                    f"Candidate host watermark poll failed: {exc}",
+                    f"Candidate host watermark poll failed: {message}",
                     file=sys.stderr,
                     flush=True,
                 )
-            last_error = str(exc)
+            last_error = message
         stop.wait(delay)

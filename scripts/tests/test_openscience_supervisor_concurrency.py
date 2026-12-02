@@ -395,6 +395,49 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertIsNone(first.error)
         self.assertEqual([self.row(user)["generation"] for user in (a, b)], [1, 1])
 
+    def test_final_readback_returns_while_another_owner_holds_the_lifecycle_lock(self):
+        self.register_cold_quota_pair()
+        a = "test-user-a"
+        real_state = manager.Workspace.state  # Uses this suite's simulated containers.
+        serial = (self.root / "lifecycle.lock").open("a")
+        self.addCleanup(serial.close)
+        taken = threading.Event()
+
+        def state(ws, reason=None):
+            if ws.user == a and ws.registry.unlocked and not taken.is_set():
+                # Another owner's admission or reap takes the lock during the readback.
+                fcntl.flock(serial, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                taken.set()
+            return real_state(ws, reason)
+
+        with patch.object(manager.Workspace, "quota_status"), patch.object(manager.Workspace, "verify_nfs_client"), \
+                patch.object(manager.Workspace, "state", state), \
+                patch.object(manager.Workspace, "driver_free_mib", lambda ws: 100000), \
+                patch.object(manager.Registry, "check_disk_admission"), \
+                patch.object(manager, "host_available_mib", return_value=100000):
+            first = self.start("ensure", a)
+            try:
+                first.join(5)
+                self.assertFalse(first.is_alive(), "ensure queued for the lifecycle lock after its readback")
+            finally:
+                fcntl.flock(serial, fcntl.LOCK_UN)
+                first.join(8)
+        self.assertTrue(taken.is_set())
+        self.assertIsNone(first.error)
+        self.assertEqual((first.result["state"], first.result["generation"]), ("running", 1))
+        self.assertEqual(self.row(a)["generation"], 1)
+
+    def test_lifecycle_lock_released_for_the_rest_of_a_command_refuses_saves(self):
+        with manager.locked_registry(self.root, False, operation="status", workspace=("dev-m1", "test-user-a")) as registry:
+            with registry.locks.lifecycle_released(reacquire=False):
+                pass
+            self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+            with self.assertRaisesRegex(manager.Problem, "lifecycle lock"):
+                registry.save()
+            with self.assertRaisesRegex(manager.Problem, "not held"):
+                with registry.locks.lifecycle_released():
+                    pass
+
     def test_disk_decision_is_repeated_after_queuing_for_admission(self):
         self.register_cold_quota_pair()
         # Deploy-m6 uses a host monitor and can transfer the lock while publishing.
