@@ -179,29 +179,31 @@ def send_next(root, history):
         return True
 
 
-def serve(root, history, cadence, *, stop=None):
+def serve(root, history, cadence, *, stop=None, check_health=None):
     if stop is None:
         stop = Event()
     last_error = None
     while not stop.is_set():
+        sent = False
+        error = None
         try:
-            sent = (root / "receiver.json").exists() and send_next(root, history)
-            if last_error:
+            if (root / "receiver.json").exists():
+                # Check monitor freshness independently of delivery. Even a failed
+                # health check must allow the relay to flush its existing backlog.
+                try:
+                    if check_health is not None:
+                        check_health(root)
+                finally:
+                    sent = send_next(root, history)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        try:
+            if error and error != last_error:
+                print(f"Watermark delivery pending: {error}", file=sys.stderr, flush=True)
+            elif not error and last_error:
                 print("Watermark receiver resumed", file=sys.stderr, flush=True)
-            last_error = None
-            if sent:
-                continue
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            TypeError,
-            http.client.HTTPException,
-        ) as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            if message != last_error:
-                print(
-                    "Watermark delivery pending:", message, file=sys.stderr, flush=True
-                )
-            last_error = message
-        stop.wait(cadence)
+        except OSError:
+            pass  # Delivery retries must outlive a full or disconnected guest log.
+        last_error = error
+        if not sent:
+            stop.wait(cadence)

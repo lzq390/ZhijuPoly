@@ -76,10 +76,16 @@ def checked_sample(policy, sample):
 
 
 @contextmanager
-def locked(root):
+def locked(root, *, blocking=True):
     with (root / "monitor.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield False
+            return
+        yield True
 
 
 def deliver(root, event):
@@ -98,11 +104,10 @@ def deliver(root, event):
     else:
         # Only the exclusive monitor lock can publish here. Atomic write also fsyncs the directory.
         publish(dest, event)
-        print(
-            json.dumps({"M5_DISK_ALERT": event}, sort_keys=True),
-            file=sys.stderr,
-            flush=True,
-        )
+        try:
+            print(json.dumps({"M5_DISK_ALERT": event}, sort_keys=True), file=sys.stderr, flush=True)
+        except OSError:
+            pass  # The event is already durable even if the guest log is full.
     if seq > HISTORY and not water_alerts.retain(root, seq - HISTORY):
         (spool / f"{seq - HISTORY:012d}.json").unlink(missing_ok=True)
 
@@ -114,24 +119,26 @@ def low_water(policy, previous, free):
     )
 
 
-def observe(root, policy, pool, *, stopped=False, refresh=False):
-    """Serialize monitor polls with synchronous write and start admission. The caller holds monitor.lock."""
+def previous_observation(root, policy, *, replay=True):
     state_file = root / "state.json"
     previous = read(state_file) if state_file.exists() else {}
-    identity = {}
-    if policy.get("environment") == "deploy-m6":
-        identity = {
-            "environment": policy["environment"],
-            "deployment": policy["claim"]["deployment"],
-        }
+    deployment = policy["claim"]["deployment"] if policy.get("environment") == "deploy-m6" else None
     if previous and (
         previous["filesystem_uuid"] != policy["filesystem_uuid"]
-        or previous.get("deployment") != identity.get("deployment")
+        or previous.get("deployment") != deployment
+        or previous.get("environment") != policy.get("environment")
     ):
         raise ValueError(
             "Watermark state belongs to a different filesystem or deployment"
         )
-    deliver(root, previous.get("last_transition"))
+    if replay:
+        deliver(root, previous.get("last_transition"))
+    return previous
+
+
+def observe(root, policy, pool, *, stopped=False, refresh=False):
+    """Serialize monitor polls with synchronous write and start admission. The caller holds monitor.lock."""
+    previous = previous_observation(root, policy)
     old = previous.get("state")
     sample = None
     gate_errors = {}
@@ -159,7 +166,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
                 "Both workspace block and inode caps must confirm the same gate"
             )
         reason = None
-    except water_pool.VOLUME_ERRORS as exc:
+    except Exception as exc:  # A failed sample, including an unexpected guest reply, cannot authorize writes.
         state, reason = (
             "unavailable",
             "monitor_inactive" if stopped else type(exc).__name__,
@@ -170,8 +177,17 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
             sample = checked_sample(policy, pool.gate("block", policy))
         except water_pool.IncompleteBlock as failure:
             sample, gate_errors = failure.sample, failure.errors
-        except water_pool.VOLUME_ERRORS:
+        except Exception:
             sample = None
+    return record_observation(root, policy, previous, state, reason, sample, gate_errors)
+
+
+def record_observation(root, policy, previous, state, reason, sample=None, gate_errors=None):
+    """Publish one state and its ordered transition while holding monitor.lock."""
+    identity = {}
+    if policy.get("environment") == "deploy-m6":
+        identity = {"environment": policy["environment"], "deployment": policy["claim"]["deployment"]}
+    old = previous.get("state")
     now = datetime.now(timezone.utc).isoformat()
     last = previous.get("last_transition")
     seq = previous.get("sequence", 0)
@@ -218,7 +234,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
         current["gate_errors"] = gate_errors
         if old != state:
             last["gate_errors"] = gate_errors
-    publish(state_file, current)
+    publish(root / "state.json", current)
     deliver(root, last)
     return current
 

@@ -4,6 +4,7 @@ from contextlib import redirect_stderr
 from io import StringIO
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -72,6 +73,29 @@ class WatermarkTest(unittest.TestCase):
             json.loads(p.read_bytes())
             for p in sorted((self.root / "alerts").glob("*.json"))
         ]
+
+    def test_incremental_guest_helpers_load_with_the_installed_write_atomic_api(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "openscience_per_user_dev.py").write_text(
+            "def write_atomic(path, contents, mode):\n    path.write_bytes(contents)\n"
+        )
+        guest_ops = self.root / "ops/openscience-per-user-dev"
+        guest_ops.mkdir(parents=True)
+        source = SCRIPTS.parent / "ops/openscience-per-user-dev"
+        for dependency in ("quota.py", "quota_nfs.py"):
+            shutil.copyfile(source / dependency, guest_ops / dependency)
+        # dev-m1 sync_helpers replaces these files one at a time and retains its
+        # installed workspace manager. Exercise each entry point immediately after upload.
+        for helper in ("water_pool.py", "water_alerts.py", "water_monitor.py"):
+            with self.subTest(helper=helper):
+                entry = guest_ops / helper
+                shutil.copyfile(source / helper, entry)
+                proc = subprocess.run([sys.executable, "-IB", str(entry), "--help"],
+                                      cwd=self.root, capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                if helper != "water_alerts.py":  # The alert relay is an imported module.
+                    self.assertIn("usage:", proc.stdout)
 
     def test_hysteretic_boundary_idle_repeats_and_resume_keep_delivered_ids(self):
         self.assertEqual(self.observed()["state"], "normal")

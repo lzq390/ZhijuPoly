@@ -4,9 +4,48 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+
+
+@pytest.mark.parametrize("damage", [None, "lost environment", "lost member", "changed mapping", "changed credentials"])
+def test_resume_requires_the_original_authority_without_reenabling_accounts(monkeypatch, tmp_path, damage):
+    from app.auth import openscience_seed
+
+    environment = "deploy-m6"
+    ids = [uuid4(), uuid4()]
+    members = [dict(user_id=str(owner), username="owner-" + role, workspace_user_id=str(owner))
+               for role, owner in zip("ab", ids)]
+    users, bindings = [], []
+    for role, owner, member in zip("ab", ids, members):
+        key = tmp_path / role
+        key.write_text("secret-" + role)
+        monkeypatch.setenv(f"OPENSCIENCE_M2_PASSWORD_{role.upper()}_FILE", str(key))
+        users.append((owner, member["username"], "hash-secret-" + role))
+        bindings.append((environment, owner, str(owner), role == "a"))  # B has been disabled.
+    environments = [(environment, False)]  # The environment can also have been closed.
+    if damage == "lost environment":
+        environments.clear()
+    elif damage == "lost member":
+        bindings.pop()
+    elif damage == "changed mapping":
+        bindings[1] = (environment, ids[1], str(ids[0]), False)
+    elif damage == "changed credentials":
+        users[0] = (ids[0], members[0]["username"], "other")
+    monkeypatch.setattr(openscience_seed, "verify_password", lambda digest, password: digest == "hash-" + password)
+    conn = Mock()
+    conn.execute.side_effect = [None, Mock(fetchone=lambda: ("nexpoly_deploy_m6",)),
+                                Mock(fetchall=lambda: environments), Mock(fetchall=lambda: users), Mock(fetchall=lambda: bindings)]
+    if damage is None:
+        openscience_seed.verify_existing(conn, environment, members)
+    else:
+        with pytest.raises(ValueError):
+            openscience_seed.verify_existing(conn, environment, members)
+    queries = [call.args[0] for call in conn.execute.call_args_list]
+    assert queries[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    assert all(query.startswith("SELECT ") for query in queries[1:])
 
 
 def test_local_deployment_requires_registered_members_and_a_scoped_database(monkeypatch, tmp_path):

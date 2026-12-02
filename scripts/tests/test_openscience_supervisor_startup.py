@@ -1,0 +1,133 @@
+"""Supervisor readiness with an unavailable workspace and a contended poller lock."""
+
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import json
+from pathlib import Path
+import signal
+import socket
+import sys
+from tempfile import TemporaryDirectory
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import openscience_per_user_dev as manager
+import openscience_per_user_service as service
+
+
+class SupervisorStartupTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.address = self.root / "supervisor.sock"
+        self.registry = manager.Registry(self.root)
+
+    def status(self, user):
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(2)
+            peer.connect(str(self.address))
+            request = {"operation": "status", "environment": "dev-m1", "user_id": user}
+            peer.sendall(json.dumps(request).encode() + b"\n")
+            with peer.makefile("rb") as reply:
+                return json.loads(reply.readline())
+
+    def test_one_unavailable_volume_still_allows_healthy_status_over_socket(self):
+        users = ["test-user-a", "test-user-b"]
+        self.registry.data = {"format": 2, "deployment": uuid4().hex, "workspaces": {}, "quota_storage": {}}
+        for uid, user in enumerate(users, 210001):
+            row = manager.new_row(uuid4().hex, uid)
+            key = "dev-m1/" + user
+            self.registry.data["workspaces"][key] = {**row, "initialized": True}
+            self.registry.data["quota_storage"][key] = dict(environment="dev-m1", user_id=user, uid=uid,
+                                                           workspace=row["id"], filesystem_uuid=str(uuid4()))
+        self.registry.save()
+        queried = []
+
+        def quota(ws):
+            queried.append(ws.user)
+            if ws.user == users[0]:
+                raise manager.Problem("unavailable owner volume")
+            return {"uid": ws.row["uid"]}
+
+        def run(root, operation, *args):
+            if operation == "list":
+                return manager.execute(SimpleNamespace(command=operation, state_dir=root))
+            return manager.execute(SimpleNamespace(command=operation, state_dir=root, environment=args[1], user_id=args[3]))
+
+        listening = threading.Event()
+        handlers = {}
+        with (patch.object(service, "local_engine"), patch.object(service.signal, "signal", handlers.__setitem__),
+              patch.object(service, "log_diagnostic", side_effect=lambda *args, **kw: listening.set()),
+              patch.object(service, "manager", side_effect=run), patch.object(manager.Workspace, "resource", return_value=None),
+              patch.object(manager.Workspace, "quota_status", quota), ThreadPoolExecutor(max_workers=1) as pool):
+            server = pool.submit(service.serve, self.root, 30)
+            try:
+                self.assertTrue(listening.wait(3))
+                self.assertEqual(queried, [])
+                self.assertEqual(self.status(users[0]), {"ok": False, "error": "unavailable owner volume"})
+                healthy = self.status(users[1])
+                self.assertTrue(healthy["ok"])
+                self.assertEqual(healthy["result"]["quota"], {"uid": 210002})
+                self.assertEqual(queried, users)
+            finally:
+                if signal.SIGTERM in handlers:
+                    handlers[signal.SIGTERM]()
+                server.result(timeout=5)
+        self.assertFalse(self.address.exists())
+
+    def test_mismatched_shared_bindings_still_refuse_startup(self):
+        self.registry.data = {"format": 2, "deployment": uuid4().hex, "workspaces": {}, "quota_storage": {}}
+        self.registry.save()
+        with patch.object(service, "local_engine"), self.assertRaisesRegex(manager.Problem, "bindings are incomplete"):
+            service.serve(self.root, 30)
+        self.assertFalse(self.address.exists())
+
+    def test_socket_is_published_only_after_acquiring_watermark_poller_lock(self):
+        owners = {
+            role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+            for uid, role in enumerate("ab", 210001)
+        }
+        self.registry.data = {"format": 6, "deployment": uuid4().hex, "workspaces": {}, "candidate_owners": owners}
+        self.registry.save()
+        # Run the real lock acquisition. Signal when the poller has actually tried
+        # the contested lock, so the socket assertion does not depend on a sleep.
+        real_host = manager.pilot_module("candidate_water")
+        flock = fcntl.flock
+        contested = threading.Event()
+        listening = threading.Event()
+        handlers = {}
+
+        def observe_lock(fd, mode):
+            try:
+                return flock(fd, mode)
+            except BlockingIOError:
+                if getattr(fd, "name", None) == str(self.root / "host-watermark-poller.lock"):
+                    contested.set()
+                raise
+
+        with ((self.root / "host-watermark-poller.lock").open("a") as probe,
+              patch.object(service, "local_engine"), patch.object(service.signal, "signal", handlers.__setitem__),
+              patch.object(service, "log_diagnostic", side_effect=lambda *args, **kw: listening.set()),
+              patch.object(service, "pilot_module", return_value=real_host),
+              patch.object(fcntl, "flock", side_effect=observe_lock), ThreadPoolExecutor(max_workers=1) as pool):
+            flock(probe, fcntl.LOCK_SH)
+            server = pool.submit(service.serve, self.root, 30)
+            try:
+                self.assertTrue(contested.wait(3))
+                self.assertFalse(self.address.exists())
+                self.assertFalse(listening.is_set())
+                flock(probe, fcntl.LOCK_UN)
+                self.assertTrue(listening.wait(3))
+                self.assertTrue(self.address.is_socket())
+                self.assertTrue(real_host.polling(self.root))
+            finally:
+                flock(probe, fcntl.LOCK_UN)
+                if signal.SIGTERM in handlers:
+                    handlers[signal.SIGTERM]()
+                server.result(timeout=5)

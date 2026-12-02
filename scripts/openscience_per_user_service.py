@@ -13,7 +13,9 @@ import subprocess
 import sys
 import threading
 import time
-from openscience_per_user_dev import DEFAULT_READY_SECONDS, Registry, locked_registry, pilot_module
+from openscience_per_user_dev import (
+    DEFAULT_READY_SECONDS, KNOWN_STATES, Registry, local_engine, locked_registry, log_diagnostic, pilot_module,
+)
 from openscience_m5_offline_file import web_cleanup
 
 
@@ -136,20 +138,26 @@ def workspace_label(registry, key):
     return row.get("id") if isinstance(row, dict) and isinstance(row.get("id"), str) else "binding"
 
 
-def running_workspaces(root):
+def sweep_candidates(root):
     # Discover candidates from a stable configuration and local Docker labels. Reap
     # reopens the current registry under the owner's lock before deciding to stop it.
     # This runs in the supervisor's reaper thread: a binding that cannot be read, for
     # whatever reason, is retained and reported without ending the others' sweep.
-    running = []
+    candidates = []
     with locked_registry(root, False, operation="sweep") as registry:
         registry.check_format()
         for key in list(registry.data["workspaces"]):
             try:
                 workspace = registry.workspace(*key.split("/", 1))
                 backend = workspace.resource("backend")
+                if backend is None:
+                    fixture = workspace.resource("fixture")
+                    if fixture is None or fixture["state"] not in KNOWN_STATES:
+                        continue
+                elif backend["state"] not in KNOWN_STATES:
+                    continue
             except Exception as error:
-                print(f"Workspace {workspace_label(registry, key)} retained: {error}", file=sys.stderr, flush=True)
+                log_diagnostic(f"Workspace {workspace_label(registry, key)} retained: {error}")
                 continue
             if backend and backend["state"] == "running":
                 try:
@@ -157,18 +165,18 @@ def running_workspaces(root):
                         continue
                 except Exception:
                     pass  # Let the owner's locked reap verify and report the current pair.
-                running.append((workspace.env, workspace.user, workspace.row["id"]))
-    return running
+            candidates.append((workspace.env, workspace.user, workspace.row["id"]))
+    return candidates
 
 
 def sweep(root):
-    for environment, user, workspace_id in running_workspaces(root):
+    for environment, user, workspace_id in sweep_candidates(root):
         try:
             result = manager(root, "reap", "--environment", environment, "--user-id", user)
             if result.get("reason") == "activity_unknown":
-                print(f"Workspace {workspace_id} retained: activity unknown", file=sys.stderr, flush=True)
+                log_diagnostic(f"Workspace {workspace_id} retained: activity unknown")
         except Exception as error:  # One owner's failed reap must not skip the others.
-            print(f"Workspace {workspace_id} retained: {error}", file=sys.stderr, flush=True)
+            log_diagnostic(f"Workspace {workspace_id} retained: {error}")
 
 
 def reaper(root, interval, stopping):
@@ -178,7 +186,7 @@ def reaper(root, interval, stopping):
         try:
             sweep(root)
         except Exception as error:
-            print(f"Workspace sweep failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+            log_diagnostic(f"Workspace sweep failed: {type(error).__name__}: {error}")
 
 
 def serve(root, interval):
@@ -186,7 +194,12 @@ def serve(root, interval):
     # may own (and replace a stale socket at) this path.
     if root.is_symlink() or root.stat().st_uid != os.getuid() or stat.S_IMODE(root.stat().st_mode) != 0o700:
         raise ValueError("The initialized registry must be private to this Unix user")
-    manager(root, "list")
+    local_engine()
+    # Validate the shared configuration and static owner bindings. Each request
+    # attests its own live storage; one unavailable volume must not prevent startup.
+    with locked_registry(root, False, operation="sweep") as registry:
+        registry.bindings()
+        candidate = bool(registry.data.get("candidate_owners"))
     address = root / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -194,34 +207,42 @@ def serve(root, interval):
             address.unlink()
         if address.exists() or address.is_symlink():
             raise ValueError("Unexpected file at supervisor socket path")
-        # A slow ensure must not hold the socket accept loop while another
-        # running workspace samples the disk guard before a write.
-        with socketserver.ThreadingUnixStreamServer(str(address), Handler) as server:
-            address.chmod(0o600)
-            server.registry = root
-            server.timeout = 0.5
-            stopping = threading.Event()
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(signum, lambda *_: stopping.set())
-            workers = [threading.Thread(target=reaper, args=(root, interval, stopping))]
-            if Registry(root).data.get("candidate_owners"):
-                host = pilot_module("candidate_water")
-                workers.extend([threading.Thread(target=host.poll, args=(root, stopping)),
-                                threading.Thread(target=host.water_monitor.water_alerts.serve,
-                                                 args=(root / "host-watermark", host.water_monitor.HISTORY,
-                                                       host.water_monitor.CADENCE_SECONDS), kwargs={"stop": stopping})])
-            try:
-                for worker in workers:
-                    worker.start()
-                print(f"M1 supervisor listening on {address}", flush=True)
-                while not stopping.is_set():
-                    server.handle_request()
-            finally:
-                stopping.set()
-                for worker in workers:
-                    if worker.ident is not None:
-                        worker.join()
-                address.unlink(missing_ok=True)
+        stopping = threading.Event()
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, lambda *_: stopping.set())
+        workers = [threading.Thread(target=reaper, args=(root, interval, stopping))]
+        if candidate:
+            host = pilot_module("candidate_water")
+            ready = threading.Event()
+            poller = threading.Thread(target=host.poll, args=(root, stopping, ready))
+            workers.extend([poller, threading.Thread(target=host.relay, args=(root, stopping))])
+        try:
+            for worker in workers:
+                worker.start()
+            # The site launcher treats the socket inode as its readiness signal.
+            if candidate:
+                while not ready.wait(0.1):
+                    if stopping.is_set():
+                        return
+                    if not poller.is_alive():
+                        raise RuntimeError("Watermark poller exited during startup")
+            if stopping.is_set():
+                return
+            with socketserver.ThreadingUnixStreamServer(str(address), Handler) as server:
+                try:
+                    address.chmod(0o600)
+                    server.registry = root
+                    server.timeout = 0.5
+                    log_diagnostic(f"M1 supervisor listening on {address}", stream=sys.stdout)
+                    while not stopping.is_set():
+                        server.handle_request()
+                finally:
+                    address.unlink(missing_ok=True)
+        finally:
+            stopping.set()
+            for worker in workers:
+                if worker.ident is not None:
+                    worker.join()
 
 
 def main():

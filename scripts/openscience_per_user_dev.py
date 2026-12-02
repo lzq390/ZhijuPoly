@@ -1,7 +1,7 @@
 """Local supervisor for the pinned per-user OpenScience development environment."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -139,6 +139,13 @@ else:
 
 class Problem(RuntimeError):
     pass
+
+
+def log_diagnostic(message, *, stream=None):
+    try:
+        print(message, file=sys.stderr if stream is None else stream, flush=True)
+    except OSError:
+        pass  # A full or disconnected log must not stop a supervisor worker.
 
 
 class CapacityRefusal(Problem):
@@ -609,11 +616,10 @@ class Registry:
             self.save()
         return Workspace(self, env, user, rows[key])
 
-    def resident_ids(self):
+    def resident_roles(self):
         # Include stopped, paused and partial pairs, including residents missing from the registry.
         output = docker("ps", "-a", "--filter", "label=" + PREFIX + "deployment=" + self.data["deployment"],
                         "--format", '{{.Label "org.nexpoly.m1.role"}}|{{.Label "org.nexpoly.m1.workspace"}}')
-        residents = set()
         seen_roles = set()
         for line in output.splitlines():
             role, workspace = line.split("|")
@@ -623,25 +629,27 @@ class Registry:
                     or (workspace, role) in seen_roles):
                 raise ValueError("Ambiguous resident Docker container ownership")
             seen_roles.add((workspace, role))
-            residents.add(workspace)
-        return residents
+        return seen_roles
+
+    def resident_ids(self):
+        return {workspace for workspace, _ in self.resident_roles()}
 
     def reconcile_residents(self, residents, candidate):
-        stopped = {"exited", "dead", "created"}
+        self.check_format()
         changed = False
-        for binding in self.bindings():
-            if binding.row["id"] == candidate or binding.row["id"] not in residents:
-                continue
-            # A readiness probe runs without the lifecycle lock but holds its owner's probe
-            # marker; that pair stays charged and is never reclaimed. Requests that merely
-            # queue for the lifecycle lock hold only the workspace lock and do not block this.
-            with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
-                if not idle:
+        for key, row in self.data["workspaces"].items():
+            try:
+                if row["id"] == candidate or row["id"] not in residents:
                     continue
-                try:
-                    changed = binding.reclaim(stopped) or changed
-                except (Problem, OSError, ValueError, KeyError, subprocess.SubprocessError):
-                    continue  # An instance that cannot be verified stays charged; scan the others.
+                binding = self.workspace(*key.split("/", 1))
+                # Readiness holds the owner's probe lock while other owners can admit.
+                with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
+                    if idle:
+                        changed = binding.reclaim() or changed
+            except Exception:
+                # A failed binding, inspect or removal leaves this resident charged.
+                # The shared registry format and live resident census are checked separately.
+                continue
         return self.resident_ids() if changed else residents
 
     def check_capacity(self, free_mib, count, limits):
@@ -998,6 +1006,11 @@ class Workspace:
                       self.registry.data["image"], *self.backend_command())
 
     def verify_pair(self, backend, fixture, *, require_current=True):
+        self.verify_pair_layout(backend, fixture, require_current=require_current)
+        if self.quota_binding:
+            self.verify_live_quota_mount(backend)
+
+    def verify_pair_layout(self, backend, fixture, *, require_current=True):
         def info(container):
             fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
             verify_runtime = self.quota_binding and container is backend and require_current
@@ -1028,8 +1041,6 @@ class Workspace:
                 raise Problem("Backend data mount differs from the registered ext4 volume")
         elif data.get("Type") != "volume" or data.get("Name") != self.volume:
             raise Problem("Workspace data volume differs from the M1 template")
-        if self.quota_binding:
-            self.verify_live_quota_mount(backend)
         bindings = [(mounts[TOKEN_DIR], self.secret_dir), (mounts[CONTROL], self.control),
                     (mounts["/m1-config.json"], self.registry.root / "config.json"),
                     (fm[TOKEN_DIR], self.secret_dir), (fm["/fixture.py"], self.registry.root / "fixture.py")]
@@ -1116,9 +1127,14 @@ class Workspace:
         backend, fixture = self.resource("backend"), self.resource("fixture")
         abandoned = self.pending_removal(backend, fixture)
         if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
-            self.verify_pair(backend, fixture)
-            if not self.resource("volume") or not self.row["initialized"]:
-                raise Problem("Active workspace storage is inconsistent with its registry")
+            self.verify_pair_layout(backend, fixture)
+            # Layout verification can restore the shared loopback program. Only the
+            # live mount and volume attestation run outside the lifecycle lock.
+            with self.owner_probe() if unlocked_readiness and self.nfs else nullcontext():
+                if self.quota_binding:
+                    self.verify_live_quota_mount(backend)
+                if not self.resource("volume") or not self.row["initialized"]:
+                    raise Problem("Active workspace storage is inconsistent with its registry")
             (self.control / "draining").unlink(missing_ok=True)
             if unlocked_readiness:
                 current, failure, note = self.probe_unlocked(fixture, backend)
@@ -1214,6 +1230,13 @@ class Workspace:
         self.start_succeeded()
         return self.state()
 
+    @contextmanager
+    def owner_probe(self, *, reacquire=True):
+        """Let other owners use lifecycle while keeping this pair protected from reclaim."""
+        with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
+            with self.registry.locks.lifecycle_released(reacquire=reacquire):
+                yield
+
     def ensured_state(self):
         if not self.nfs:
             return self.state()
@@ -1221,9 +1244,8 @@ class Workspace:
         # probe. Protect this owner from cross-owner reclaim during the readback.
         # The readback ends the command and saves nothing, so do not queue for the
         # lifecycle lock again behind other owners' admissions or reaps.
-        with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
-            with self.registry.locks.lifecycle_released(reacquire=False):
-                return self.state()
+        with self.owner_probe(reacquire=False):
+            return self.state()
 
     def reload_generation(self):
         current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
@@ -1231,30 +1253,34 @@ class Workspace:
             raise Problem("Workspace registration changed during its probe")
         return current
 
-    def reclaim(self, stopped):
+    def reclaim(self):
         """Remove this owner's reclaimable pair for another owner's admission.
 
         A live instance is retained without inspecting its companion. Returns whether
         a pair was removed.
         """
         backend = self.resource("backend")
-        reason = None
-        if backend and backend["state"] not in stopped:
-            reason = self.pending_removal(backend) if backend["state"] == "running" else None
-            if not reason:
+        if backend and backend["state"] not in KNOWN_STATES:
+            return False
+        pending = None
+        if backend and backend["state"] == "running":
+            pending = self.pending_removal(backend)
+            if not pending:
                 return False
-        fixture = self.resource("fixture")
-        reason = reason or self.pending_removal(backend, fixture)
-        if reason:
-            # Its owner's backoff spaces out removal attempts; unknown states are retained.
-            if (self.row["retry_after"] > time.time()
-                    or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
-                return False
-            return self.remove_abandoned(reason, backend)
-        if (backend or fixture) and (not fixture or fixture["state"] in stopped | {"running"}):
-            self.remove_pair()
-            return True
-        return False
+        return self.reclaim_resident(backend, self.resource("fixture"), pending)
+
+    def reclaim_resident(self, backend, fixture, pending=None):
+        """Reclaim a residual pair under the lifecycle lock for a sweep or admission."""
+        if (not (backend or fixture) or self.row["retry_after"] > time.time()
+                or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
+            return False
+        pending = pending or self.pending_removal(backend, fixture)
+        if self.quota_binding:
+            self.quota_status()
+        if pending:
+            stopped = not backend or backend["state"] != "running"
+            return self.remove_abandoned(pending, backend, only_stopped_backend=stopped)
+        return self.remove_pair(only_stopped_backend=True)
 
     def removal_pending(self, backend, fixture=None):
         return self.pending_removal(backend, fixture) is not None
@@ -1331,7 +1357,7 @@ class Workspace:
         self.row["failed_starts"] += 1
         self.row["retry_after"] = time.time() + min(60, 2 ** min(6, self.row["failed_starts"]))
 
-    def remove_abandoned(self, reason, backend, *, raise_error=False):
+    def remove_abandoned(self, reason, backend, *, raise_error=False, only_stopped_backend=False):
         """Remove a pair pending removal; on failure back off so retries are spaced out.
 
         A running pair whose removal was interrupted may have served its owner: new work
@@ -1352,8 +1378,7 @@ class Workspace:
                     raise Problem("Workspace removal deferred: " + busy)
                 return False
         try:
-            self.remove_pair()
-            return True
+            return self.remove_pair(only_stopped_backend=only_stopped_backend)
         except Exception as error:
             self.back_off(failed_start=reason == "failed_start")
             try:
@@ -1423,12 +1448,11 @@ class Workspace:
         """
         before = self.row.get("last_readiness_failure")
         failure = None
-        with workspace_lock(self.registry.root, self.env, self.user, kind="probe"):
-            with self.registry.locks.lifecycle_released():
-                try:
-                    self.ready(fixture, backend)
-                except Exception as error:  # Recorded below under the lifecycle lock.
-                    failure = error
+        with self.owner_probe():
+            try:
+                self.ready(fixture, backend)
+            except Exception as error:  # Recorded below under the lifecycle lock.
+                failure = error
         note = self.row.get("last_readiness_failure")
         note = note if failure is not None and note is not before else None
         outcome = f"; readiness probe: {failure}" if failure is not None else ""
@@ -1474,19 +1498,29 @@ class Workspace:
 
     def drain(self, command, *, unlocked_readiness=False):
         backend, fixture = self.resource("backend"), self.resource("fixture")
-        if backend and backend["state"] not in ("running", "exited", "dead", "created"):
+        if any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture)):
             return self.state("activity_unknown")
+        if command == "recycle" and self.quota_binding:
+            # A previous site startup or login cannot attest the volume for this removal.
+            self.quota_status()
         if not backend or backend["state"] != "running":
             if command == "restart":
                 if self.quota_binding:
                     self.quota_status()
                 return self.ensure(unlocked_readiness=unlocked_readiness)
-            if command == "reap" and self.quota_binding and (backend or fixture):
-                self.quota_status()
-            self.remove_pair()
+            if command == "reap" and (backend or fixture):
+                if not self.reclaim_resident(backend, fixture):
+                    return self.state("reap_deferred")
+            elif command == "recycle" and (backend or fixture):
+                if not self.remove_pair(only_stopped_backend=True):
+                    return self.state("activity_unknown")
+            else:
+                self.remove_pair()
             return self.state()
         if not fixture or fixture["state"] not in ("running", "exited", "dead"):
             return self.state("activity_unknown")
+        if command == "reap" and self.row["retry_after"] > time.time():
+            return self.state("reap_deferred")
         if fixture["state"] != "running" and command == "restart":
             return self.ensure(unlocked_readiness=unlocked_readiness)
         if command == "restart":
@@ -1545,6 +1579,8 @@ class Workspace:
         finally:
             if not keep_draining:
                 flag.unlink(missing_ok=True)
+        if command == "restart" and unlocked_readiness:
+            return current.ensured_state()
         return self.state()
 
     def abandon_pending_input(self, generation):

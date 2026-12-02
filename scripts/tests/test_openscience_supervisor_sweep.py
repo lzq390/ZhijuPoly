@@ -44,15 +44,15 @@ class SweepTest(unittest.TestCase):
                 fcntl.flock(serial, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if args[-1] == self.a.backend:
+            if args[-1] in (self.a.backend, self.a.fixture):
                 return None
             self.assertEqual(args[-1], self.b.backend)
             return "\n".join([json.dumps(self.b.labels("backend")), "backend-b", "running", "expected-image", "125"])
 
         with patch.object(manager, "docker", side_effect=local_inspect) as inspect, \
                 patch.object(manager.Workspace, "quota_status", side_effect=AssertionError("remote quota in discovery")):
-            self.assertEqual(service.running_workspaces(self.root), [(self.b.env, self.b.user, self.b.row["id"])])
-        self.assertEqual(inspect.call_count, 2)
+            self.assertEqual(service.sweep_candidates(self.root), [(self.b.env, self.b.user, self.b.row["id"])])
+        self.assertEqual(inspect.call_count, 3)
 
     def test_conflicting_generation_is_skipped_and_does_not_block_other_owner(self):
         def local_inspect(*args, **kwargs):
@@ -67,6 +67,21 @@ class SweepTest(unittest.TestCase):
             service.sweep(self.root)
         self.assertIn("Conflicting container ownership or generation", diagnostics.getvalue())
         run.assert_called_once_with(self.root, "reap", "--environment", self.b.env, "--user-id", self.b.user)
+
+    def test_discovery_reaps_stopped_backends_and_orphaned_companions(self):
+        for backend, fixture, selected in (
+            ("exited", "running", True), ("dead", None, True), ("created", None, True),
+            (None, "running", True), (None, "exited", True), (None, None, False),
+            ("paused", "running", False), (None, "restarting", False),
+        ):
+            with self.subTest(backend=backend, fixture=fixture):
+                def resource(ws, role):
+                    state = (backend if role == "backend" else fixture) if ws.user == self.a.user else None
+                    return {"state": state} if state else None
+
+                with patch.object(manager.Workspace, "resource", resource):
+                    owners = [user for _, user, _ in service.sweep_candidates(self.root)]
+                self.assertEqual(owners, [self.a.user] if selected else [])
 
     def test_recent_owner_skips_reap_while_other_owner_reaches_the_idle_boundary(self):
         self.a.row["last_activity"] = 940.01
@@ -92,7 +107,7 @@ class SweepTest(unittest.TestCase):
                     if last is None:
                         del self.a.row["last_activity"]
                     self.a.registry.save()
-                    self.assertEqual([user for _, user, _ in service.running_workspaces(self.root)], [self.a.user])
+                    self.assertEqual([user for _, user, _ in service.sweep_candidates(self.root)], [self.a.user])
 
             self.a.row["last_activity"] = 999
             for idle in (None, True, -1, 86401, "60"):
@@ -101,7 +116,7 @@ class SweepTest(unittest.TestCase):
                     if idle is None:
                         del self.a.registry.data["idle_seconds"]
                     self.a.registry.save()
-                    users = [user for _, user, _ in service.running_workspaces(self.root)]
+                    users = [user for _, user, _ in service.sweep_candidates(self.root)]
                     self.assertEqual(users, [self.a.user, self.b.user])
 
     def test_recent_timestamp_still_sends_an_abnormal_pair_to_locked_reap(self):
@@ -146,7 +161,7 @@ class SweepTest(unittest.TestCase):
             self.assertEqual(result["reason"], "busy")
             return result
 
-        with patch.object(service, "running_workspaces", return_value=[(self.a.env, self.a.user, self.a.row["id"])]), \
+        with patch.object(service, "sweep_candidates", return_value=[(self.a.env, self.a.user, self.a.row["id"])]), \
                 patch.object(service, "manager", side_effect=reap) as run, redirect_stderr(io.StringIO()) as diagnostics, \
                 patch.object(manager.Workspace, "resource", return_value={"id": "current", "state": "running"}), \
                 patch.object(manager.Workspace, "verify_pair"), patch.object(manager.Workspace, "verify_live_quota_mount"), \
@@ -201,7 +216,7 @@ class SweepTest(unittest.TestCase):
                 with patch.object(manager.Registry, "workspace", workspace), \
                         patch.object(manager.Workspace, "resource", resource), \
                         patch.object(service, "recently_active", recent), redirect_stderr(io.StringIO()) as log:
-                    users = [user for _, user, _ in service.running_workspaces(self.root)]
+                    users = [user for _, user, _ in service.sweep_candidates(self.root)]
                 # An unverifiable binding is retained; an unconfirmed recent stamp goes to the locked reap.
                 self.assertEqual(users, [self.a.user, self.b.user] if failing == "recent" else [self.b.user])
                 if failing != "recent":
@@ -210,7 +225,7 @@ class SweepTest(unittest.TestCase):
     def test_one_failed_reap_does_not_skip_the_other_owner(self):
         found = [(self.a.env, self.a.user, self.a.row["id"]), (self.b.env, self.b.user, self.b.row["id"])]
         replies = {self.a.user: ["not", "a", "reply"], self.b.user: {}}
-        with patch.object(service, "running_workspaces", return_value=found), \
+        with patch.object(service, "sweep_candidates", return_value=found), \
                 patch.object(service, "manager", side_effect=lambda root, *args: replies[args[-1]]) as run, \
                 redirect_stderr(io.StringIO()) as log:
             service.sweep(self.root)
@@ -231,6 +246,14 @@ class SweepTest(unittest.TestCase):
             service.reaper(self.root, 0.001, stopping)
         self.assertEqual(calls, [self.root, self.root])
         self.assertIn("Workspace sweep failed: KeyError", log.getvalue())
+
+    def test_reaper_retries_even_when_its_error_log_is_full(self):
+        stopping = threading.Event()
+        with io.TextIOWrapper(io.FileIO("/dev/full", "w"), write_through=True) as full, redirect_stderr(full), \
+                patch.object(service, "sweep", side_effect=[ValueError("bad sample"), None]) as sweep, \
+                patch.object(stopping, "wait", side_effect=[False, False, True]):
+            service.reaper(self.root, 1, stopping)
+            self.assertEqual(sweep.call_count, 2)
 
 
 if __name__ == "__main__":

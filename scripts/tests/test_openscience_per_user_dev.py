@@ -199,22 +199,49 @@ class ManagerTest(TestCase):
         for backend, fixture in (("paused", "running"), (None, "restarting"), ("exited", "running")):
             with self.subTest(backend=backend, fixture=fixture), \
                     patch.object(self.registry, "resident_ids", side_effect=[residents, set()]), \
-                    patch.object(self.registry, "bindings", return_value=[self.a, b]), \
+                    patch.object(self.registry, "workspace", return_value=b), \
                     patch.object(b, "resource", side_effect=[{"state": backend} if backend else None, {"state": fixture}]), \
                     patch.object(b, "remove_pair") as remove, patch.object(m1, "host_available_mib", return_value=20000), \
                     patch.object(self.a, "volume_free_mib", return_value=40000):
                 if backend == "exited":
                     self.registry.admit(self.a)
-                    remove.assert_called_once_with()
+                    remove.assert_called_once_with(only_stopped_backend=True)
                 else:
                     with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
                         self.registry.admit(self.a)
                     remove.assert_not_called()
 
+    def test_bad_binding_or_truncated_inspect_retains_only_its_own_resident(self):
+        b = self.registry.workspace(self.a.env, "other", create=True)
+        c = self.registry.workspace(self.a.env, "new", create=True)
+        active = {self.a.row["id"], b.row["id"]}
+        uid = self.a.row["uid"]
+
+        def resource(ws, role):
+            if ws.user == self.a.user:
+                raise IndexError("truncated container inspect")
+            return {"state": "exited" if role == "backend" else "running"}
+
+        for failure in ("binding", "inspect"):
+            if failure == "binding":
+                self.a.row.pop("uid")
+            else:
+                self.a.row["uid"] = uid
+            with self.subTest(failure=failure), \
+                    patch.object(self.registry, "resident_ids", side_effect=[active, {self.a.row["id"]}]), \
+                    patch.object(m1.Workspace, "resource", resource), \
+                    patch.object(m1.Workspace, "remove_pair", autospec=True, return_value=True) as remove, \
+                    patch.object(m1, "host_available_mib", return_value=30000), \
+                    patch.object(c, "volume_free_mib", return_value=40000):
+                self.registry.admit(c)
+                remove.assert_called_once()
+                self.assertEqual(remove.call_args.args[0].user, b.user)
+                self.assertEqual(remove.call_args.kwargs, {"only_stopped_backend": True})
+
     def test_healthy_workspace_remains_available_when_limits_cannot_admit_one(self):
         self.registry.set_capacity(1, 1, 1)
         self.a.row["initialized"] = True
-        with patch.object(self.a, "verify_template_files"), patch.object(self.a, "verify_pair"), \
+        with patch.object(self.a, "verify_template_files"), patch.object(self.a, "verify_pair_layout"), \
                 patch.object(self.a, "resource", return_value={"state": "running", "id": "container"}), \
                 patch.object(self.a, "ready"), patch.object(self.registry, "admit") as admit:
             self.assertEqual(self.a.ensure()["state"], "running")
@@ -256,6 +283,71 @@ class QuotaManagerTest(TestCase):
         with patch.object(m1, "inspect_quota_volume", return_value={}), patch.object(m1, "pilot_module", return_value=self.web):
             self.registry.register_quota_storage(self.bindings)
         return self.registry.workspace("dev-m1", "test-user-a")
+
+    def test_other_owners_admission_retains_an_unattested_quota_resident(self):
+        a = self.register()
+        b = self.registry.workspace(a.env, "test-user-b")
+        self.registry.data["max_active"] = 1
+        for backend in ("exited", None, "failed_start"):
+            a.row["failed_generation"] = a.row["generation"] if backend == "failed_start" else None
+            a.row["failure_reason"] = "failed_start"
+            def resource(ws, role):
+                if role == "fixture" or backend == "failed_start":
+                    return {"state": "running", "id": role}
+                return {"state": backend, "id": role} if backend else None
+
+            with self.subTest(backend=backend), \
+                    patch.object(self.registry, "resident_ids", return_value={a.row["id"]}), \
+                    patch.object(m1.Workspace, "resource", resource), \
+                    patch.object(m1, "inspect_quota_volume", side_effect=m1.Problem("wrong owner")) as quota, \
+                    patch.object(m1.Workspace, "remove_pair") as remove, \
+                    patch.object(m1.Workspace, "remove_abandoned") as abandoned, \
+                    self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                self.registry.admit(b)
+            quota.assert_called_once_with(a.quota_binding)
+            remove.assert_not_called()
+            abandoned.assert_not_called()
+
+    def test_reap_and_site_shutdown_recheck_a_stopped_backend_after_storage_attestation(self):
+        a = self.register()
+        for command, expected in (("reap", "reap_deferred"), ("recycle", "activity_unknown")):
+            states = [{"state": "exited"}, {"state": "running"}, {"state": "running"}, {"state": "running"}]
+            with self.subTest(command=command), patch.object(a, "resource", side_effect=states), \
+                    patch.object(a, "state", side_effect=lambda reason: reason), \
+                    patch.object(a, "quota_status") as attest, patch.object(a, "retire_generation") as retire:
+                self.assertEqual(a.drain(command), expected)
+                attest.assert_called_once()
+                retire.assert_not_called()
+
+    def test_reap_preserves_partial_pairs_during_backoff_or_unknown_fixture_state(self):
+        a = self.register()
+        for fixture, retry_after, reason in (("paused", 0, "activity_unknown"), ("running", m1.time.time() + 60, "reap_deferred")):
+            a.row["retry_after"] = retry_after
+            with self.subTest(fixture=fixture), patch.object(a, "resource", side_effect=[None, {"state": fixture}]), \
+                    patch.object(a, "state", side_effect=lambda reason: reason), \
+                    patch.object(a, "quota_status") as attest, patch.object(a, "remove_pair") as remove:
+                self.assertEqual(a.drain("reap"), reason)
+            attest.assert_not_called()
+            remove.assert_not_called()
+
+    def test_reap_and_capacity_reclaim_respect_running_failed_pairs_backoff(self):
+        a = self.register()
+        a.control.mkdir(parents=True)
+        a.row.update(failed_starts=1, failed_generation=a.row["generation"], failure_reason="failed_start",
+                     last_activity=1, retry_after=1000)
+        running = {"state": "running", "id": "current"}
+        with patch.object(a, "resource", return_value=running), patch.object(a, "verify_pair"), \
+                patch.object(a, "activity", return_value=None), patch.object(a, "quota_status"), \
+                patch.object(a, "check_overlay_source"), patch.object(a, "remove_pair", return_value=True) as remove, \
+                patch.object(a, "state", side_effect=lambda reason=None: reason):
+            with patch.object(m1.time, "time", return_value=999):
+                self.assertFalse(a.reclaim())
+                self.assertEqual(a.drain("reap"), "reap_deferred")
+                remove.assert_not_called()
+            with patch.object(m1.time, "time", return_value=1000):
+                self.assertTrue(a.reclaim())
+                self.assertIsNone(a.drain("reap"))
+                self.assertEqual(remove.call_count, 2)
 
     def test_registration_is_atomic_and_cannot_convert_an_existing_registry(self):
         with patch.object(m1, "inspect_quota_volume", side_effect=[{}, m1.Problem("wrong B quota")]), \

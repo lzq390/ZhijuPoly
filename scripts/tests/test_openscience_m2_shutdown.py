@@ -1,12 +1,15 @@
 """The development stack must leave a still-busy workspace eligible for takeover."""
 import json
 import hashlib
+from contextlib import ExitStack
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import openscience_m2_dev as stack
@@ -143,6 +146,177 @@ class QuotaFilesTest(TestCase):
         self.assertEqual(drill["small_model"], "m0fixture/m0")
         self.assertEqual(drill["model"], normal["model"])
         self.assertEqual(drill["provider"], {**normal["provider"], "m0fixture": fixture})
+
+
+class CandidateSiteRestartTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.registry = manager.Registry(self.root)
+        self.deployment = uuid4().hex
+        self.members, rows, pins, owners, endpoints, media = [], {}, {}, {}, {}, {}
+        uuids = []
+        for offset, role in enumerate("ab"):
+            user, workspace, uid, fs = str(uuid4()), uuid4().hex, 215000 + offset, str(uuid4())
+            key, slot = "deploy-m6/" + user, "src-" + role
+            owners[role] = dict(environment="deploy-m6", user_id=user, workspace=workspace, uid=uid, gid=uid)
+            self.members.append(dict(user_id=user, workspace_user_id=user, username="member-" + role))
+            rows[key] = dict(manager.new_row(workspace, uid, generation=2), initialized=True)
+            pins[key] = dict(environment="deploy-m6", user_id=user, workspace=workspace, uid=uid,
+                             mount="/mnt/openscience-m5-quota/" + slot, generation=1, filesystem_uuid=fs)
+            endpoints[key] = dict(run_id="a" * 12, slot=slot, volume="nexpoly-m5-" + "a" * 12 + "-" + slot)
+            media[key] = {}
+            uuids.append(fs)
+        self.registry.data = dict(format=4, deployment=self.deployment, workspaces=rows, quota_storage=pins,
+                                  host_media=media, candidate_owners=owners, nfs_endpoints=endpoints,
+                                  image="workspace-image", template_version=manager.VERSION)
+        nfs = manager.pilot_module("quota_nfs")
+        self.registry.data["native_claim"] = nfs.claim_record("src", *nfs.ownership(self.registry), *uuids)
+        self.registry.save()
+        self.a, self.b = self.registry.bindings()
+
+    def snapshot(self, attest=False):
+        return stack.deployment_workspaces(self.root, self.deployment, self.members, attest_storage=attest)
+
+    def test_resume_defers_offline_quota_but_keeps_user_access_and_recycle_checks(self):
+        def quota(ws):
+            if ws.user == self.a.user:
+                raise manager.Problem("A quota unavailable")
+            return dict(uid=ws.row["uid"], enforced=True, accounting=True, hard_bytes=2_000_000_000)
+
+        def resource(ws, role):
+            return {"state": "exited", "id": "backend-a"} if ws.user == self.a.user and role == "backend" else None
+
+        with (patch.object(manager.Workspace, "quota_status", autospec=True, side_effect=quota) as attest,
+              patch.object(manager.Workspace, "resource", resource),
+              patch.object(manager.Registry, "resident_roles", return_value={(self.a.row["id"], "backend")}),
+              patch.object(manager.Workspace, "remove_pair") as remove):
+            rows = {row["user_id"]: row for row in self.snapshot()}
+            self.assertEqual(rows[self.a.user]["state"], "exited")
+            self.assertEqual(rows[self.b.user]["state"], "recycled")
+            self.assertNotIn("quota", rows[self.a.user])
+            attest.assert_not_called()
+            with self.assertRaisesRegex(manager.Problem, "A quota unavailable"):
+                self.snapshot(attest=True)
+            with self.assertRaisesRegex(manager.Problem, "A quota unavailable"):
+                self.a.drain("recycle")
+            with self.assertRaisesRegex(manager.Problem, "A quota unavailable"):
+                self.a.state()
+            self.assertEqual(self.b.state()["quota"]["uid"], self.b.row["uid"])
+            remove.assert_not_called()
+
+    def test_first_setup_and_verify_remain_strict_after_identity_check(self):
+        site = self.root / "site"
+        site.mkdir(mode=0o700)
+        members_file = self.root / "members.json"
+        members_file.write_text(json.dumps(dict(environment="deploy-m6", members=self.members)))
+        args = SimpleNamespace(environment="deploy-m6", registry=self.root, candidate_members=members_file,
+                               state_dir=site, verify=None, verify_retries=False, m5_quota_files=True,
+                               m3_adapters=False, m3_gateway_image="image", m4=False)
+        identity = dict(environment="deploy-m6", registry_deployment=self.deployment,
+                        members_sha256=hashlib.sha256(json.dumps(self.members, sort_keys=True).encode()).hexdigest())
+        with (patch.object(stack, "local_engine"), patch.object(stack.shutil, "which", return_value="node"),
+              patch.object(stack, "run", return_value="22.12.0"),
+              patch.object(stack, "deployment_workspaces", side_effect=RuntimeError("end of preflight")) as preflight):
+            for mode in ("first", "incomplete enrollment", "resume", "verify", "lost deployment", "different owner list"):
+                if mode == "incomplete enrollment":
+                    (site / "deployment").write_text(uuid4().hex)
+                    (site / "candidate.json").write_text(json.dumps(dict(identity, authority_initializing=True)))
+                if mode == "resume":
+                    (site / "candidate.json").write_text(json.dumps(identity))
+                if mode == "verify":
+                    args.verify = self.root / "verification.json"
+                if mode == "lost deployment":
+                    (site / "deployment").unlink()
+                    with self.assertRaisesRegex(ValueError, "identifier is missing"), ExitStack() as cleanup:
+                        stack.run_stack(args, cleanup)
+                    self.assertFalse((site / "deployment").exists())
+                    preflight.assert_not_called()
+                elif mode == "different owner list":
+                    (site / "candidate.json").write_text(json.dumps(dict(identity, members_sha256="other")))
+                    with self.assertRaisesRegex(ValueError, "different candidate"), ExitStack() as cleanup:
+                        stack.run_stack(args, cleanup)
+                    preflight.assert_not_called()
+                else:
+                    with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, "end of preflight"), ExitStack() as cleanup:
+                        stack.run_stack(args, cleanup)
+                    preflight.assert_called_once_with(self.root, self.deployment, self.members, attest_storage=mode != "resume")
+                preflight.reset_mock()
+
+    def test_enrolled_site_cannot_create_a_missing_volume_cluster_or_database(self):
+        site = self.root / "site"
+        site.mkdir(mode=0o700)
+        deployment = uuid4().hex
+        (site / "deployment").write_text(deployment)
+        (site / "ui").mkdir()
+        identity = dict(environment="deploy-m6", registry_deployment=self.deployment,
+                        members_sha256=hashlib.sha256(json.dumps(self.members, sort_keys=True).encode()).hexdigest())
+        (site / "candidate.json").write_text(json.dumps(identity))
+        members = self.root / "members.json"
+        members.write_text(json.dumps(dict(environment="deploy-m6", members=self.members)))
+        args = SimpleNamespace(environment="deploy-m6", registry=self.root, candidate_members=members,
+                               state_dir=site, verify=None, verify_retries=False, m5_quota_files=True,
+                               m3_adapters=False, m3_gateway_image="image", m4=False)
+        real_run = subprocess.run
+        for missing in ("volume", "cluster", "database"):
+            def run(*command, **kwargs):
+                if command[:1] == ("node",):
+                    return "22.12.0"
+                if command[:3] == ("docker", "volume", "inspect"):
+                    self.assertEqual(command[-1], "nexpoly-m2-auth-" + deployment)
+                    if missing == "volume":
+                        raise RuntimeError("volume missing")
+                    return deployment + " local null"
+                if command[:1] == ("psql",):
+                    return ""  # Dedicated DB absent.
+                self.fail(command)
+
+            def postgres(_cleanup, *argv):
+                if missing == "cluster":
+                    # Exercise the actual entrypoint guard on an empty private PGDATA.
+                    shell = argv[argv.index("--entrypoint") + 1]
+                    child = real_run([shell, *argv[argv.index(stack.PG_IMAGE) + 1:]],
+                                     env={"PGDATA": str(site), "PATH": "/nonexistent"}, capture_output=True)
+                    self.assertEqual(child.returncode, 1)
+                    raise RuntimeError("cluster missing")
+                return "candidate-pg"
+
+            with (self.subTest(missing=missing), patch.object(stack, "local_engine"),
+                  patch.object(stack.shutil, "which", return_value="node"), patch.object(stack, "run", side_effect=run),
+                  patch.object(stack.socket, "socket"), patch.object(stack, "deployment_workspaces"),
+                  patch.object(stack, "container", side_effect=postgres), patch.object(stack, "wait"),
+                  patch.object(stack.subprocess, "run") as spawn, ExitStack() as cleanup):
+                with self.assertRaisesRegex(RuntimeError, missing):
+                    stack.run_stack(args, cleanup)
+                # A missing authority cannot reach createdb, schema bootstrap or owner seeding.
+                self.assertTrue(all(call.args[0][0] == "openssl" for call in spawn.call_args_list))
+
+    def test_residual_companion_must_belong_to_current_overlay_and_census(self):
+        overlay = self.root / "overlay"
+        def resource(ws, role):
+            return {"state": "running", "id": "only-fixture"} if ws.user == self.a.user and role == "fixture" else None
+
+        with (patch.object(manager.Workspace, "resource", resource),
+              patch.object(manager.Registry, "resident_roles", return_value={(self.a.row["id"], "fixture")}) as census):
+            row = next(row for row in self.snapshot() if row["user_id"] == self.a.user)
+            self.assertEqual(row["state"], "fixture_only")
+            for src, expected in ((str(overlay / "code/model.py"), True), ("/old/code/model.py", False)):
+                with self.subTest(src=src), patch.object(stack, "run", return_value=json.dumps([
+                    {"Destination": "/m3-model.py", "Source": src}])):
+                    self.assertEqual(stack.attachment_matches(row, overlay), expected)
+            census.return_value = {(self.a.row["id"], "fixture"), (self.b.row["id"], "backend")}
+            with self.assertRaisesRegex(RuntimeError, "outside the registered pairs"):
+                self.snapshot()
+
+    def test_resume_rejects_swapped_volumes_and_unverifiable_containers(self):
+        with patch.object(manager.Workspace, "resource", side_effect=manager.Problem("conflicting generation")), \
+                self.assertRaisesRegex(manager.Problem, "conflicting generation"):
+            self.snapshot()
+        self.registry.data["nfs_endpoints"]["deploy-m6/" + self.a.user]["volume"] = self.b.volume
+        self.registry.save()
+        with patch.object(manager.Workspace, "resource", return_value=None), self.assertRaisesRegex(ValueError, "NFS slot"):
+            self.snapshot()
 
 
 if __name__ == "__main__":

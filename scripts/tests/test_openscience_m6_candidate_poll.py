@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stderr
 from datetime import datetime, timedelta, timezone
+import fcntl
 import io
 from pathlib import Path
 import sys
@@ -139,3 +140,99 @@ class CandidatePollTest(unittest.TestCase):
             host._poll(self.root, stop, locked_registry)
         self.assertEqual(ticks, [self.registry, self.registry])
         self.assertIn("Candidate host watermark poll failed: TypeError", log.getvalue())
+
+    def test_startup_waits_for_probe_and_supports_stop_while_waiting(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                stop, ready, contended = threading.Event(), threading.Event(), threading.Event()
+                real_wait = stop.wait
+
+                def waited(timeout):
+                    contended.set()
+                    return real_wait(timeout)
+
+                with patch.object(stop, "wait", side_effect=waited), patch.object(host, "_poll") as sample:
+                    with ThreadPoolExecutor(1) as workers:
+                        try:
+                            with (self.root / "host-watermark-poller.lock").open("a") as probe:
+                                fcntl.flock(probe, fcntl.LOCK_SH)
+                                self.assertFalse(host.polling(self.root), "another probe implied a live sampler")
+                                poller = workers.submit(host.poll, self.root, stop, ready)
+                                self.assertTrue(contended.wait(2))
+                                self.assertFalse(ready.is_set())
+                                if cancel:
+                                    stop.set()
+                                    poller.result(timeout=2)
+                            poller.result(timeout=2)
+                        finally:
+                            stop.set()
+                    self.assertEqual(ready.is_set(), not cancel)
+                    self.assertEqual(sample.call_count, int(not cancel))
+
+    def test_poll_continues_after_diagnostics_disk_is_full(self):
+        stop = threading.Event()
+        ticks = []
+
+        @contextmanager
+        def locked_registry(*args, **kwargs):
+            yield self.registry
+
+        def sample(registry):
+            ticks.append(registry)
+            if len(ticks) == 1:
+                raise OSError("sample failed")
+            stop.set()
+            return 0
+
+        with io.TextIOWrapper(io.FileIO("/dev/full", "w"), write_through=True) as disk_full, \
+                redirect_stderr(disk_full), patch.object(host, "poll_sample", sample), \
+                patch.object(host.water_monitor, "CADENCE_SECONDS", 0.001):
+            host._poll(self.root, stop, locked_registry)
+        self.assertEqual(ticks, [self.registry, self.registry])
+
+    def test_relay_delivers_backlog_while_sampler_locked_then_reports_stale_sample_once(self):
+        monitor = host.water_monitor
+        self.publish(sequence=0)
+        policy = self.pool.monitor_policy
+        with monitor.locked(self.pool.control):
+            low = monitor.record_observation(
+                self.pool.control, policy, monitor.previous_observation(self.pool.control, policy), "low", None
+            )
+            old = datetime.now(timezone.utc) - timedelta(seconds=host.LEASE_SECONDS + 1)
+            monitor.publish(self.path, dict(low, sampled_at=old.isoformat()))
+            monitor.water_alerts.register(self.pool.control, str(self.root / "inbox.sock"), "host", deployment="deploy")
+        stop, delivered = threading.Event(), threading.Event()
+
+        def acknowledge(path, event):
+            delivered.set()
+            stop.set()
+
+        with patch.object(monitor.water_alerts, "post", side_effect=acknowledge), ThreadPoolExecutor(1) as workers:
+            with monitor.locked(self.pool.control):
+                relay = workers.submit(host.relay, self.root, stop)
+                try:
+                    self.assertTrue(delivered.wait(2), "a busy monitor prevented sending the queued event")
+                finally:
+                    stop.set()
+            relay.result(timeout=2)
+        self.assertEqual(monitor.read(self.path)["state"], "low")
+        with patch.object(host.CandidatePool, "guest") as guest:
+            host.report_stale(self.pool.control)
+            host.report_stale(self.pool.control)
+            guest.assert_not_called()
+        state = monitor.read(self.path)
+        self.assertEqual((state["state"], state["reason"], state["write_allowed"]), ("unavailable", "sample_expired", False))
+        alerts = monitor.alerts_status(self.pool.control)
+        self.assertEqual([e["notification"] for e in alerts["alerts"]], ["firing", "degraded"])
+        self.assertEqual(alerts["receiver"]["last_receipt"]["id"], low["last_transition"]["id"])
+        self.assertEqual(alerts["pending"], 1)
+
+    def test_unexpected_guest_reply_blocks_and_marks_unavailable(self):
+        self.publish(sequence=0)
+        with patch.object(host, "polling", return_value=True), \
+                patch.object(host.CandidatePool, "space", return_value=self.space), \
+                patch.object(host.CandidatePool, "guest", return_value={"workspaces": [], "errors": {}}) as guest:
+            result = host.command(self.registry, "sample", self.policy)
+        self.assertEqual([c.args[0] for c in guest.call_args_list], ["inspect", "block"])
+        self.assertFalse(result["write_allowed"])
+        self.assertEqual(result["last_transition"]["notification"], "degraded")

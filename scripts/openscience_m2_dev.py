@@ -21,7 +21,10 @@ import urllib.request
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from openscience_per_user_dev import local_engine, write_atomic
+from openscience_per_user_dev import (
+    KNOWN_STATES, MOUNT, candidate_roster, local_engine, locked_registry,
+    pilot_module, validate_quota_binding, write_atomic,
+)
 from openscience_per_user_service import ensure_timeout_seconds
 
 
@@ -135,8 +138,22 @@ def workspace_overlay(args, state, transport):
 def attachment_matches(row, overlay):
     if row["state"] == "recycled":
         return True
-    mounts = json.loads(run("docker", "container", "inspect", "--format", "{{json .Mounts}}", row["container_id"]))
-    sources = {m["Destination"]: m["Source"] for m in mounts}
+    def mounts(container_id):
+        inspected = json.loads(run("docker", "container", "inspect", "--format", "{{json .Mounts}}", container_id))
+        return {item["Destination"]: item for item in inspected}
+
+    if row.get("fixture_id"):
+        model = mounts(row["fixture_id"]).get("/m3-model.py")
+        if (model or {}).get("Source") != (str(overlay / "code/model.py") if overlay else None):
+            return False
+    if not row["container_id"]:
+        return row["state"] == "fixture_only" and bool(row["fixture_id"])
+    attached = mounts(row["container_id"])
+    if row.get("environment") == "deploy-m6":
+        volume = attached.get(MOUNT, {})
+        if volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
+            return False
+    sources = {dest: item["Source"] for dest, item in attached.items()}
     if overlay is None:
         return "/m3-code" not in sources and "/m3-peer" not in sources
     return (sources.get("/m3-code") == str(overlay / "code")
@@ -270,6 +287,49 @@ def require_quota_workspaces(rows, environment="dev-m1", users=("test-user-a", "
             raise RuntimeError("Both quota workspaces need a verified owner and enforced 2,000,000,000-byte limit")
 
 
+def deployment_workspaces(root, deployment, members, *, attest_storage):
+    """Inspect both registered Docker pairs without requiring both volumes to be online on resume."""
+    with locked_registry(root, False, operation="list") as registry:
+        registry.check_format()
+        if registry.data["deployment"] != deployment or registry.data["format"] not in (4, 5):
+            raise ValueError("Expected this candidate's claimed NFS quota registry")
+        candidate_roster(registry.data.get("candidate_owners"), {"environment": "deploy-m6", "members": members})
+        found = set()
+        rows = []
+        for ws in registry.bindings():
+            validate_quota_binding(ws.quota_binding, local=False)
+            slot = ws.nfs["slot"]
+            run_id = ws.nfs["run_id"]
+            if (not re.fullmatch(r"[0-9a-f]{12}", run_id)
+                    or ws.volume != f"nexpoly-m5-{run_id}-{slot}"
+                    or ws.quota_binding["mount"] != f"{pilot_module('quota_nfs').GUEST_ROOT}/{slot}"):
+                raise ValueError("Deployment workspace differs from its registered NFS slot")
+            if attest_storage:
+                row = ws.state()
+            else:
+                backend = ws.resource("backend")
+                row = dict(environment=ws.env, user_id=ws.user, workspace=ws.row["id"], volume=ws.volume,
+                           state=backend["state"] if backend else "recycled", container_id=backend["id"] if backend else None)
+            fixture = ws.resource("fixture")
+            if row["container_id"]:
+                if row["state"] not in KNOWN_STATES:
+                    raise RuntimeError("Deployment backend is in an unknown state")
+                found.add((ws.row["id"], "backend"))
+            if fixture:
+                if fixture["state"] not in KNOWN_STATES:
+                    raise RuntimeError("Deployment fixture is in an unknown state")
+                found.add((ws.row["id"], "fixture"))
+                if not row["container_id"]:
+                    row["state"] = "fixture_only"
+            row["fixture_id"] = fixture["id"] if fixture else None
+            rows.append(row)
+        if registry.resident_roles() != found:
+            raise RuntimeError("Deployment has a resident container outside the registered pairs")
+        if attest_storage:
+            require_quota_workspaces(rows, "deploy-m6", [m["workspace_user_id"] for m in members])
+        return rows
+
+
 def run_stack(args, stack):
     environment = args.environment
     profile = PROFILES[environment]
@@ -317,17 +377,26 @@ def run_stack(args, stack):
         expected_identity["registry_deployment"] = UUID(registry["deployment"]).hex
     if environment == "deploy-m6":
         expected_identity["members_sha256"] = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
-        before = json.loads(run(sys.executable, str(MANAGER), "--state-dir", str(args.registry), "list"))["workspaces"]
-        require_quota_workspaces(before, environment, users)
+    stored_identity = json.loads(identity_file.read_bytes()) if identity_file.exists() else None
+    initializing_identity = dict(expected_identity, authority_initializing=True)
+    initializing = environment == "deploy-m6" and (stored_identity is None or stored_identity == initializing_identity)
     if identity_file.exists():
-        if json.loads(identity_file.read_bytes()) != expected_identity:
+        if stored_identity != expected_identity and not (initializing and stored_identity == initializing_identity):
             raise ValueError("This state directory belongs to a different candidate")
-    else:
+    resume_authority = environment == "deploy-m6" and stored_identity == expected_identity
+    if resume_authority and not identifier.exists():
+        raise ValueError("Registered deployment authority identifier is missing")
+    if environment == "deploy-m6":
+        # An incomplete first enrollment retries both volumes. A completed site's
+        # guarded resume also requires its original authority before the router starts.
+        attest_storage = not resume_authority or bool(args.verify)
+        deployment_workspaces(args.registry, expected_identity["registry_deployment"], members, attest_storage=attest_storage)
+    if not identity_file.exists():
         if identifier.exists() and environment != "dev-m1":
             raise ValueError("Existing unmarked browser deployments belong to dev-m1")
         if not identifier.exists() and set(state.iterdir()) != {state / "stack.lock"}:
             raise ValueError("A new deployment requires an empty M2 state directory")
-        write_atomic(identity_file, json.dumps(expected_identity).encode(), 0o600)
+        write_atomic(identity_file, json.dumps(initializing_identity if initializing else expected_identity).encode(), 0o600)
     if not identifier.exists():
         if set(state.iterdir()) != {state / "stack.lock", identity_file}:
             raise ValueError("Incomplete candidate deployment identity")
@@ -396,7 +465,8 @@ def run_stack(args, stack):
             run("docker", "rm", cid)
     pg_volume = "nexpoly-m2-auth-" + deploy
     label = "org.nexpoly.m2.deployment"
-    run("docker", "volume", "create", "--label", label + "=" + deploy, pg_volume)
+    if not resume_authority:
+        run("docker", "volume", "create", "--label", label + "=" + deploy, pg_volume)
     observed = run(
         "docker",
         "volume",
@@ -432,7 +502,10 @@ def run_stack(args, stack):
         "PGHOST=/m2pg",
         "-e",
         "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256",
+        *(["--entrypoint", "/bin/sh"] if resume_authority else []),
         PG_IMAGE,
+        *(["-ec", 'test -s "$PGDATA/PG_VERSION" && test -s "$PGDATA/global/pg_control" || exit 1\n'
+                  'exec docker-entrypoint.sh "$@"', "existing-postgres"] if resume_authority else []),
         "postgres",
         "-c",
         "listen_addresses=",
@@ -467,6 +540,8 @@ def run_stack(args, stack):
         f"SELECT 1 FROM pg_database WHERE datname='{database}'",
         env=pg_env,
     ):
+        if resume_authority:
+            raise RuntimeError("Registered deployment authority database is missing")
         subprocess.run(["createdb", database], env=pg_env, check=True)
 
     def dsn(role):
@@ -714,11 +789,17 @@ def run_stack(args, stack):
     if args.recovery_authority_vm:
         from openscience_m6_recovery_authority import RecoveryAuthority
         authority = RecoveryAuthority(stack, args.recovery_authority_vm, transport, cred, ROOT, API_IMAGE)
-    for command in ([*bootstrap, "/bootstrap-m2.py"], [*bootstrap, "-m", "app.auth.openscience_seed"]):
+    schema = [*bootstrap, "/bootstrap-m2.py"]
+    seed = [*bootstrap, "-m", "app.auth.openscience_seed"]
+    # A restart validates the old login and roster rows before applying schema
+    # updates. Only first enrollment can create the default enabled bindings.
+    for command in ([seed + ["--verify-existing"], schema] if resume_authority else [schema, seed]):
         if authority:
             authority.bootstrap(command)
         else:
             subprocess.run(command, check=True)
+    if initializing:
+        write_atomic(identity_file, json.dumps(expected_identity).encode(), 0o600)
     if args.m3_gateway_image:
         subprocess.run(
             [
@@ -802,11 +883,13 @@ def run_stack(args, stack):
     ]
     api = authority.start_api(api_args) if authority else container(stack, *api_args)
     wait(lambda: (api_socket / "auth.sock").is_socket(), "M2 authority")
-    before = json.loads(run(sys.executable, str(MANAGER), "--state-dir", str(args.registry), "list"))[
-        "workspaces"
-    ]
-    if args.m5_quota_files:
-        require_quota_workspaces(before, environment, users)
+    if environment == "deploy-m6":
+        before = deployment_workspaces(args.registry, expected_identity["registry_deployment"], members,
+                                       attest_storage=attest_storage)
+    else:
+        before = json.loads(run(sys.executable, str(MANAGER), "--state-dir", str(args.registry), "list"))["workspaces"]
+        if args.m5_quota_files:
+            require_quota_workspaces(before, environment, users)
     retained = {
         b["user_id"]: b
         for b in before

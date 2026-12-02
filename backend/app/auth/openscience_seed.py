@@ -1,5 +1,6 @@
 """Provision only the registered workspace owners in the selected candidate's private database."""
 
+import argparse
 import os
 from pathlib import Path
 from uuid import UUID
@@ -10,12 +11,42 @@ from app.auth.openscience_candidate import authority_environment, candidate_data
 from app.auth.service import hash_password, verify_password
 
 
-def main():
+def verify_existing(conn, environment, members):
+    """Validate the enrolled authority before starting services or running migrations."""
+    if environment != "deploy-m6":
+        raise ValueError("Expected the registered deployment authority")
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    row = conn.execute("SELECT current_database()").fetchone()
+    if row != (candidate_database(environment),):
+        raise ValueError("Unexpected candidate authority database")
+    environments = conn.execute("SELECT environment,enabled FROM openscience_m2.environments").fetchall()
+    if len(environments) != 1 or environments[0][0] != environment or type(environments[0][1]) is not bool:
+        raise ValueError("Missing or mismatched deployment environment switch")
+    expected = {UUID(member["user_id"]): (label, member) for label, member in zip("ab", members, strict=True)}
+    users = conn.execute("SELECT user_id,username,password_hash FROM auth.users WHERE NOT is_system").fetchall()
+    if {user for user, _, _ in users} != expected.keys():
+        raise ValueError("Existing deployment accounts differ from the enrolled owners")
+    for user, name, digest in users:
+        label, member = expected[user]
+        password = Path(os.environ[f"OPENSCIENCE_M2_PASSWORD_{label.upper()}_FILE"]).read_text().strip()
+        if name != member["username"] or not verify_password(digest, password):
+            raise ValueError("Existing M2 account differs from supplied seed")
+    bindings = conn.execute("SELECT environment,user_id,workspace_user_id,enabled FROM openscience_m2.workspace_bindings").fetchall()
+    wanted = {(environment, user, member["workspace_user_id"]) for user, (_, member) in expected.items()}
+    if ({(env, user, workspace) for env, user, workspace, _ in bindings} != wanted
+            or any(type(enabled) is not bool for _, _, _, enabled in bindings)):
+        raise ValueError("Missing or mismatched deployment workspace bindings")
+
+
+def main(*, verify=False):
     environment = authority_environment()
     members = candidate_members(environment)
     dsn = os.environ["OPENSCIENCE_M2_ADMIN_DSN"]
     validate_candidate_dsn(environment, dsn, "admin")
     with psycopg.connect(dsn, connect_timeout=3) as conn:
+        if verify:
+            verify_existing(conn, environment, members)
+            return
         if conn.execute(
             "SELECT current_database(), to_regclass('openscience_m2.workspace_bindings')"
         ).fetchone() != (candidate_database(environment), "openscience_m2.workspace_bindings"):
@@ -75,4 +106,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-existing", action="store_true", help="Read and verify an enrolled deployment authority")
+    main(verify=parser.parse_args().verify_existing)

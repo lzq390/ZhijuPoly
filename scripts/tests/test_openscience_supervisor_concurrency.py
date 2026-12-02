@@ -26,6 +26,8 @@ import openscience_per_user_service as service
 
 REAL_REMOVE_PAIR = manager.Workspace.remove_pair
 REAL_ROTATE = manager.Workspace.rotate_credential
+REAL_RESOURCE = manager.Workspace.resource
+REAL_STATE = manager.Workspace.state
 from openscience_m5_native_storage import ssh_config_text
 
 
@@ -261,7 +263,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
             test.entries.append(ws.user)
 
         for name, value in (("verify_template_files", verify_template_files), ("prepare_volume", prepare_volume),
-                            ("verify_pair", lambda ws, *a, **k: None), ("resource", resource),
+                            ("verify_pair_layout", lambda ws, *a, **k: None),
+                            ("verify_live_quota_mount", lambda ws, backend: None), ("resource", resource),
                             ("create_pair", create_pair), ("ready", ready), ("remove_pair", remove_pair),
                             ("state", state)):
             patcher = patch.object(manager.Workspace, name, value)
@@ -348,6 +351,110 @@ class ColdStartLockScopeTest(unittest.TestCase):
             registry.workspace("dev-m1", user, create=True)
         install_test_guard(registry)
         self.admit.stop()
+
+    def register_running_quota_pair(self):
+        for user in ("test-user-a", "test-user-b"):
+            self.run_command("ensure", user)
+        install_test_guard(manager.Registry(self.root))
+        return manager.Registry(self.root).workspace("dev-m1", "test-user-a")
+
+    def test_warm_nfs_verification_allows_another_owner_to_use_the_supervisor(self):
+        a = self.register_running_quota_pair()
+        entered, release = threading.Event(), threading.Event()
+        simulated_resource = manager.Workspace.resource
+        flag = a.control / "draining"
+        a.control.mkdir(parents=True)
+        flag.write_text("draining")
+
+        def resource(ws, role):
+            if role == "volume" and ws.user == a.user:
+                return REAL_RESOURCE(ws, role)  # Reach the real quota attestation call site.
+            return simulated_resource(ws, role)
+
+        def live_mount(ws, backend):
+            self.assertTrue(ws.registry.unlocked)
+            self.assert_workspace_lock(ws.user, "probe", True)
+
+        def attest(ws):
+            self.assertTrue(flag.exists())
+            entered.set()
+            self.assertTrue(release.wait(8))
+
+        with patch.object(manager.Workspace, "resource", resource), \
+                patch.object(manager.Workspace, "verify_live_quota_mount", live_mount), \
+                patch.object(manager.Workspace, "quota_status", attest):
+            first = self.start("ensure", a.user)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_lock("supervisor.lock", fcntl.LOCK_EX, False)
+                self.assert_workspace_lock(a.user, "lock", True)
+                self.assert_workspace_lock(a.user, "probe", True)
+                self.assertEqual(self.run_command("touch", "test-user-b")["state"], "running")
+            finally:
+                release.set()
+                first.join(8)
+        self.assertIsNone(first.error)
+        self.assertEqual((first.result["generation"], first.result["state"]), (1, "running"))
+        self.assertFalse(flag.exists())
+
+    def test_failed_warm_nfs_attestation_keeps_the_pair_draining(self):
+        a = self.register_running_quota_pair()
+        a.control.mkdir(parents=True)
+        flag = a.control / "draining"
+        flag.write_text("draining")
+        simulated_resource = manager.Workspace.resource
+
+        def resource(ws, role):
+            if role == "volume":
+                return REAL_RESOURCE(ws, role)
+            return simulated_resource(ws, role)
+
+        with patch.object(manager.Workspace, "resource", resource), \
+                patch.object(manager.Workspace, "quota_status", side_effect=manager.Problem("quota unavailable")), \
+                patch.object(manager.Workspace, "ready") as ready:
+            with self.assertRaisesRegex(manager.Problem, "quota unavailable"):
+                self.run_command("ensure", a.user)
+        ready.assert_not_called()
+        self.assertTrue(flag.exists())
+        self.assertEqual(self.removed, [])
+        self.assert_workspace_lock(a.user, "probe", False)
+
+    def test_successful_nfs_restart_releases_lifecycle_before_final_quota_read(self):
+        a = self.register_running_quota_pair()
+        a.control.mkdir(parents=True)
+        entered, release = threading.Event(), threading.Event()
+
+        def attest(ws):
+            if ws.user == a.user:
+                self.assertTrue(ws.registry.unlocked)
+                self.assertFalse((a.control / "draining").exists())
+                entered.set()
+                self.assertTrue(release.wait(8))
+            return {"hard_bytes": 2000000000}
+
+        with patch.object(manager.Workspace, "quota_status", attest), \
+                patch.object(manager.Workspace, "state", REAL_STATE), \
+                patch.object(manager.Workspace, "activity", return_value=None), \
+                patch.object(manager.Workspace, "rotate_credential"), \
+                patch.object(manager.Registry, "check_disk_admission"):
+            first = self.start("restart", a.user)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_workspace_lock(a.user, "lock", True)
+                self.assert_workspace_lock(a.user, "probe", True)
+                self.assertEqual(self.run_command("status", "test-user-b")["state"], "running")
+                with (self.root / "lifecycle.lock").open("a") as serial:
+                    fcntl.flock(serial, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    release.set()
+                    first.join(5)
+                    self.assertFalse(first.is_alive(), "restart queued again after reading the quota")
+            finally:
+                release.set()
+                first.join(8)
+        self.assertIsNone(first.error)
+        self.assertEqual((first.result["generation"], first.result["quota"]["hard_bytes"]), (1, 2000000000))
 
     def test_nfs_preflight_and_final_readback_do_not_block_another_owner(self):
         self.register_cold_quota_pair()
