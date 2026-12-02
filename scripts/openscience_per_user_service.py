@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from openscience_per_user_dev import DEFAULT_READY_SECONDS, Registry, locked_registry, pilot_module
 from openscience_m5_offline_file import web_cleanup
 
@@ -114,6 +115,22 @@ class Handler(socketserver.StreamRequestHandler):
             pass  # The client may disconnect while its idempotent ensure is in progress.
 
 
+def recently_active(workspace, backend):
+    # activity() takes the later of the registry and backend timestamps. A
+    # recent registry stamp alone rules out idle removal for this sweep.
+    last = workspace.row.get("last_activity")
+    idle_seconds = workspace.registry.data.get("idle_seconds")
+    now = time.time()
+    if (type(last) not in (int, float) or not 0 < last <= now
+            or type(idle_seconds) is not int or not 1 <= idle_seconds <= 86400
+            or now - last >= idle_seconds):
+        return False
+    if workspace.row.get("initialized") is not True or (workspace.control / "draining").exists():
+        return False
+    fixture = workspace.resource("fixture")
+    return bool(fixture and fixture["state"] == "running" and not workspace.removal_pending(backend, fixture))
+
+
 def running_workspaces(root):
     # Discover candidates from a stable configuration and local Docker labels. Reap
     # reopens the current registry under the owner's lock before deciding to stop it.
@@ -126,6 +143,11 @@ def running_workspaces(root):
                 print(f"Workspace {workspace.row['id']} retained: {error}", file=sys.stderr, flush=True)
                 continue
             if backend and backend["state"] == "running":
+                try:
+                    if recently_active(workspace, backend):
+                        continue
+                except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+                    pass  # Let the owner's locked reap verify and report the current pair.
                 running.append((workspace.env, workspace.user, workspace.row["id"]))
     return running
 

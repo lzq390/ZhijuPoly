@@ -24,7 +24,7 @@ class SweepTest(unittest.TestCase):
         self.root = Path(directory.name)
         registry = manager.Registry(self.root)
         registry.data = {"format": 2, "deployment": uuid4().hex, "image": "expected-image",
-                         "template_version": "test", "workspaces": {}, "quota_storage": {}}
+                         "template_version": "test", "workspaces": {}, "quota_storage": {}, "idle_seconds": 60}
         for uid, user in enumerate(("test-user-a", "test-user-b"), 210001):
             key = "dev-m1/" + user
             row = manager.new_row(uuid4().hex, uid, generation=1)
@@ -66,6 +66,74 @@ class SweepTest(unittest.TestCase):
             service.sweep(self.root)
         self.assertIn("Conflicting container ownership or generation", diagnostics.getvalue())
         run.assert_called_once_with(self.root, "reap", "--environment", self.b.env, "--user-id", self.b.user)
+
+    def test_recent_owner_skips_reap_while_other_owner_reaches_the_idle_boundary(self):
+        self.a.row["last_activity"] = 940.01
+        self.b.row["last_activity"] = 940
+        self.a.registry.save()
+        with patch.object(service.time, "time", return_value=1000), \
+                patch.object(manager.Workspace, "resource", return_value={"state": "running"}), \
+                patch.object(service, "manager", return_value={}) as run:
+            service.sweep(self.root)
+            run.assert_called_once_with(self.root, "reap", "--environment", self.b.env, "--user-id", self.b.user)
+            run.reset_mock()
+            with patch.object(service.time, "time", return_value=1001):
+                service.sweep(self.root)
+            self.assertEqual([call.args[-1] for call in run.call_args_list], [self.a.user, self.b.user])
+
+    def test_recent_activity_requires_valid_registry_times(self):
+        self.b.row["last_activity"] = 1000
+        with patch.object(service.time, "time", return_value=1000), \
+                patch.object(manager.Workspace, "resource", return_value={"state": "running"}):
+            for last in (None, False, "999", float("nan"), float("inf"), -1, 0, 1000.01, 900):
+                with self.subTest(last=last):
+                    self.a.row["last_activity"] = last
+                    if last is None:
+                        del self.a.row["last_activity"]
+                    self.a.registry.save()
+                    self.assertEqual([user for _, user, _ in service.running_workspaces(self.root)], [self.a.user])
+
+            self.a.row["last_activity"] = 999
+            for idle in (None, True, -1, 86401, "60"):
+                with self.subTest(idle=idle):
+                    self.a.registry.data["idle_seconds"] = idle
+                    if idle is None:
+                        del self.a.registry.data["idle_seconds"]
+                    self.a.registry.save()
+                    users = [user for _, user, _ in service.running_workspaces(self.root)]
+                    self.assertEqual(users, [self.a.user, self.b.user])
+
+    def test_recent_timestamp_still_sends_an_abnormal_pair_to_locked_reap(self):
+        self.a.row["last_activity"] = self.b.row["last_activity"] = 1000
+        self.a.control.mkdir(parents=True)
+        flag = self.a.control / "draining"
+        for scenario in ("missing fixture", "exited fixture", "unverified fixture", "failed start", "draining", "uninitialized"):
+            with self.subTest(scenario=scenario):
+                def resource(ws, role):
+                    if ws.user == self.a.user and role == "fixture":
+                        if scenario == "missing fixture":
+                            return None
+                        if scenario == "exited fixture":
+                            return {"state": "exited"}
+                        if scenario == "unverified fixture":
+                            raise manager.Problem("generation changed during discovery")
+                    return {"state": "running"}
+
+                self.a.row["failed_starts"] = int(scenario == "failed start")
+                if scenario == "uninitialized":
+                    self.a.registry.data["format"] = 1
+                    del self.a.registry.data["quota_storage"]
+                    self.a.row["initialized"] = False
+                if scenario == "draining":
+                    flag.touch()
+                else:
+                    flag.unlink(missing_ok=True)
+                self.a.registry.save()
+                with patch.object(service.time, "time", return_value=1000), \
+                        patch.object(manager.Workspace, "resource", resource), \
+                        patch.object(service, "manager", return_value={}) as run:
+                    service.sweep(self.root)
+                run.assert_called_once_with(self.root, "reap", "--environment", self.a.env, "--user-id", self.a.user)
 
     def test_reap_rechecks_current_lease_after_discovery(self):
         def reap(root, operation, env_flag, env, owner_flag, user):
