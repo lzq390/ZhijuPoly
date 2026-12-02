@@ -1,0 +1,144 @@
+{
+  "runtime_commit": "3bf04fc36902e8200684f9d1114715eda7cbb205",
+  "automated_test_commit": "410856f5b2cf751b38b43605258d4ae6fe9aa1e6",
+  "backend_target_seconds": 30,
+  "percentile_method": "nearest rank",
+  "baseline_20261201": {
+    "commit": "1e040eaedd138a96cd3f35a1b7879a421a90b060",
+    "single_p95_seconds": 27.643,
+    "dual_p95_seconds": 44.23
+  },
+  "first_optimization": {
+    "commit": "4c48cf571bd3b6b256f611aa6139219ed268f10c",
+    "dual_p95_seconds": 34.443
+  },
+  "dual": {
+    "raw_report_sha256": "95032da5f688901ee23f1ec66975ecefe69de6558c9bde030455f1c49fb0709e",
+    "status": "passed",
+    "workspace_budget_mib": 4288,
+    "rounds": [
+      {
+        "ready_seconds": {
+          "a": 25.205,
+          "b": 20.433
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1,
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 172.985
+      },
+      {
+        "ready_seconds": {
+          "a": 24.614,
+          "b": 19.985
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1,
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 176.284
+      }
+    ],
+    "p50_seconds": 20.433,
+    "p95_seconds": 25.205,
+    "peak_workspace_mib": 505.2,
+    "peak_workspace_and_shared_mib": 844.4,
+    "min_available_disk_gib": {
+      "docker": 81.556,
+      "target": 189.686,
+      "backup_host": 81.556
+    },
+    "guest_backup_free_gib": 4.824,
+    "min_host_available_ram_gib": 175.497,
+    "oom": {
+      "oom_events": 0,
+      "oom_kills": 0,
+      "docker_oom_events": 0,
+      "shared_oom_observed": false
+    },
+    "memory_overload": {
+      "reason": "workspace_capacity: workspace_memory (required_mib=4288, limit_mib=4287)",
+      "online_read_write": true,
+      "same_online_backend": true,
+      "online_tool_settlements": 1
+    }
+  },
+  "single": {
+    "raw_report_sha256": "1f047a81be156c02465688cfc50fc699c9dc2a965053ba5ec0e764c05f2a8db7",
+    "status": "passed",
+    "workspace_budget_mib": 2144,
+    "rounds": [
+      {
+        "ready_seconds": {
+          "a": 24.326
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 136.557
+      },
+      {
+        "ready_seconds": {
+          "b": 20.635
+        },
+        "native_tasks_settled_by_owner": {
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 154.16
+      }
+    ],
+    "p50_seconds": 20.635,
+    "p95_seconds": 24.326,
+    "peak_workspace_mib": 263.5,
+    "peak_workspace_and_shared_mib": 523.3,
+    "min_available_disk_gib": {
+      "docker": 81.901,
+      "target": 189.683,
+      "backup_host": 81.901
+    },
+    "guest_backup_free_gib": 4.824,
+    "min_host_available_ram_gib": 178.753,
+    "oom": {
+      "oom_events": 0,
+      "oom_kills": 0,
+      "docker_oom_events": 0,
+      "shared_oom_observed": false
+    }
+  },
+  "completely_cold_browser": {
+    "raw_report_sha256": "0916e2e70ecd5cc9a0ea5c06a69b227996c23d6eb2c339f582dde65e97de1295",
+    "handoffs": [
+      {
+        "owner": "a",
+        "login_to_workspace_rendered_ms": 21919,
+        "ticket_to_rendered_ms": 19609,
+        "ticket_to_verified_health_ms": 19637
+      },
+      {
+        "owner": "b",
+        "login_to_workspace_rendered_ms": 40005,
+        "ticket_to_rendered_ms": 37755,
+        "ticket_to_verified_health_ms": 37843
+      }
+    ],
+    "tool_settlements_by_owner": {
+      "a": 1,
+      "b": 1
+    },
+    "unrelated_owner_usage_delta": 0
+  },
+  "automated_regression": {
+    "openscience_scripts_python": 308,
+    "openscience_node": 147,
+    "frontend_vitest": 92,
+    "m2_authority_integration": 4,
+    "m3_delegation_integration": 2,
+    "m4_model": 14,
+    "m4_knowledge": 2
+  }
+}
