@@ -22,6 +22,18 @@ def main():
         FROM openscience_m2.workspace_bindings WHERE environment=:'spec'::jsonb->>'env' AND enabled;
     """ + other_counts_sql(owners), {"env": env}, database)
     require(bindings == {m["user_id"]: m["workspace_user_id"] for m in members}, "Unexpected active bindings")
+    if "empty_sessions" in spec:
+        sessions = spec["empty_sessions"]
+        require(len(sessions) == len(set(sessions)) == 2, "Expected two tested chat composers")
+        (observed,) = query(pg, """
+            WITH sessions AS (SELECT jsonb_array_elements_text(:'spec'::jsonb->'sessions') AS id)
+            SELECT jsonb_build_object(
+                'model_requests', (SELECT count(*) FROM openscience_m4.model_requests WHERE workspace_session IN (SELECT id FROM sessions)),
+                'tool_operations', (SELECT count(*) FROM openscience_m3.operations WHERE workspace_session IN (SELECT id FROM sessions)));
+        """, {"sessions": sessions}, database)
+        require(not any(observed.values()), "The intercepted chat reached an upstream service")
+        print(json.dumps(observed))
+        return
     if "calls" not in spec:
         print(json.dumps(dict(deployment=spec["deployment"], **counts)))
         return

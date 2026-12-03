@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
 
-const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" } } });
+import { composerState, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
+
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const environment = stack.environment ?? "dev-m1";
@@ -53,6 +55,7 @@ async function read(actor, path, expected = 200) {
 async function prepare(actor) {
   actor.ctx = await suite.device();
   actor.page = await suite.app(actor.ctx);
+  actor.network = observeChat(actor.page, stack.agent);
   actor.page.on("request", req => {
     if (req.method() === "POST" && req.url() === stack.parent + "/api/v1/openscience/workspace-ticket")
       actor.ticket ??= performance.now();
@@ -80,27 +83,54 @@ async function login(actor) {
 async function predict(actor) {
   const { page, frame, smiles } = actor;
   const before = new Set((await read(actor, "/session")).map(s => s.id));
-  await page.locator(".np-sidebar-desktop").getByRole("button", { name: "新建对话", exact: true }).click();
-  const editor = frame.locator('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');
+  const { id: expectedSession, editor } = await newChatComposer(page, frame, stack.agent);
   const prompt = 'Use the polymer property prediction tool exactly once for polymer SMILES "' + smiles
     + '". Request only "Glass transition temperature". Return the exact predicted numerical value from the tool in degrees Celsius.';
   await editor.fill(prompt, { timeout: 25000 });
+  assert.equal((await editor.innerText()).trim(), prompt);
+  const submit = editor.locator("xpath=ancestor::form").locator('button[type="submit"]');
+  assert.ok(await submit.isEnabled(), "The chat composer cannot submit this message");
   const chat = request => request.method() === "POST" && new URL(request.url()).origin === stack.agent
     && /\/openscience-api\/session\/ses_[a-zA-Z0-9_-]+\/(prompt_async|message)$/.test(new URL(request.url()).pathname);
+  let forwarded = 0;
+  let confirmInterception;
+  const intercepted = new Promise(resolve => { confirmInterception = resolve; });
+  await actor.ctx.route("**/openscience-api/session/**", async route => {
+    const request = route.request();
+    if (!chat(request)) return route.fallback();
+    const target = new URL(request.url()).pathname.split("/").at(-2);
+    if (target !== expectedSession || forwarded) return route.abort("blockedbyclient");
+    if (values["check-composer"]) {
+      await route.abort("blockedbyclient");
+      confirmInterception();
+      return;
+    }
+    forwarded++;
+    return route.fallback();
+  });
   let submissions = 0;
   page.on("request", request => { if (chat(request)) submissions++; });
+  const evidence = report.accounts[actor.tag];
+  evidence.before_submit = await composerState(frame);
   const [request] = await Promise.all([
     page.waitForRequest(chat, { timeout: 30000 }),
-    editor.locator("xpath=ancestor::form").locator('button[type="submit"]').click(),
+    submit.click(),
   ]);
   const session = new URL(request.url()).pathname.split("/").at(-2), body = request.postDataJSON();
-  const evidence = report.accounts[actor.tag];
   Object.assign(evidence, { session, model: body.model, prompt_submitted_through_ui: true, smiles });
   await save();
+  assert.equal(session, expectedSession, "The form submitted to another session");
   assert.ok(!before.has(session), "Expected a fresh conversation");
   assert.ok(body.parts.some(p => p.type === "text" && p.text.trim() === prompt));
   assert.equal(body.model?.modelID, "qwen2.5-7b");
   assert.ok(["m4local", "m4local-responses"].includes(body.model.providerID));
+  if (values["check-composer"]) {
+    await intercepted;
+    assert.equal(submissions, 1);
+    assert.equal(forwarded, 0);
+    Object.assign(evidence, { intercepted_before_upstream: true, submissions, network: actor.network });
+    return { session };
+  }
   const deadline = Date.now() + 12 * 60_000;
   let messages, turn, part, finalText, idleSince;
   while (Date.now() < deadline) {
@@ -124,6 +154,7 @@ async function predict(actor) {
     }
     await sleep(1250);
   }
+  assert.equal(forwarded, 1);
   assert.equal(submissions, 1, "Expected a single UI prompt");
   assert.ok(turn && finalText && part?.state.status === "completed" && Date.now() < deadline, "Prediction turn timed out");
   assert.equal(messages.filter(m => m.info.role === "user").length, 1);
@@ -168,11 +199,21 @@ try {
   await save();
   const calls = [];
   for (const actor of actors) calls.push(await predict(actor));
-  assert.notEqual(calls[0].tg_c, calls[1].tg_c);
-  for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1-i].session, 404);
-  report.ledger = ledger({ baseline, calls });
-  report.status = "passed";
+  for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1 - i].session, 404);
+  if (values["check-composer"]) {
+    report.interception = ledger({ baseline, empty_sessions: calls.map(call => call.session) });
+    report.status = "composer_checked";
+  } else {
+    assert.notEqual(calls[0].tg_c, calls[1].tg_c);
+    report.ledger = ledger({ baseline, calls });
+    report.status = "passed";
+  }
 } catch (error) {
+  for (const actor of actors) if (actor.frame) {
+    const account = report.accounts[actor.tag] ??= {};
+    account.network = actor.network;
+    account.after_failure = await composerState(actor.frame).catch(() => null);
+  }
   report.error = String(error.message).split("\n").slice(0, 3).join("\n");
   throw error;
 } finally {
@@ -189,4 +230,4 @@ try {
     await output.close();
   }
 }
-console.log("Both real chat predictions have one owner-bound result and settlement.");
+console.log(report.status);
