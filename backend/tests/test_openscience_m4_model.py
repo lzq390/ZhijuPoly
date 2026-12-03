@@ -16,6 +16,7 @@ from psycopg.rows import dict_row
 import pytest
 
 from app.auth.openscience_m4_model import BASE, ModelLedger, install_model, provider_input
+from app.auth.openscience_m4_tools import PREDICT, prediction_call
 
 
 @pytest.fixture(scope="module")
@@ -192,6 +193,156 @@ def test_model_does_not_accept_user_selected_provider():
         )
     work = provider_input({"model": "qwen2.5-7b", "input": "hello", "max_output_tokens": 999}, "responses")
     assert work["max_output"] == 12 and "hello" in work["prompt"]
+
+
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+@pytest.mark.parametrize("stream", [False, True], ids=["sync", "stream"])
+def test_prediction_tool_protocol_and_accounting(ledger, responses, stream):
+    name = "capability_gateway_predict_polymer_properties"
+    args = {"smiles": "*CCC*", "properties": ["Glass transition temperature"]}
+    definition = {
+        "name": name,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "smiles": {"type": "string"},
+                "properties": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["smiles", "properties"],
+        },
+    }
+    current = actor()
+    path = "/v1/responses" if responses else "/v1/chat/completions"
+    messages = [{"role": "user", "content": "Predict the glass transition temperature for *CCC*."}]
+    body = {
+        "model": "qwen2.5-7b",
+        "stream": stream,
+        "max_output_tokens": 20,
+        "input" if responses else "messages": messages,
+        "tools": [{"type": "function", **(definition if responses else {"function": definition})}],
+    }
+    generated = "<tool_call>\n" + json.dumps({"name": name, "arguments": args}) + "\n</tool_call>"
+    dispatched = []
+
+    def worker(req):
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 5})
+        assert req.url.path == "/generate"
+        dispatched.append(json.loads(req.content))
+        events = [{"text": generated[:7]}, {"text": generated[7:]},
+                  {"usage": {"input_tokens": 5, "output_tokens": 8}}]
+        return httpx.Response(200, text="".join(json.dumps(e) + "\n" for e in events))
+
+    def principal(request: Request):
+        return current
+
+    app = FastAPI()
+    install_model(app, principal, request_key=b"isolated-test",
+                  transport=httpx.MockTransport(worker), ledger=ledger)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(BASE + path, json=body)
+            assert response.status_code == 200
+            if stream:
+                events = [json.loads(line[6:]) for line in response.text.splitlines()
+                          if line.startswith("data: ") and line != "data: [DONE]"]
+            if responses:
+                result = next(e["response"] for e in events if e["type"] == "response.completed") if stream else response.json()
+                call, = result["output"]
+                assert call["type"] == "function_call" and call["call_id"]
+            elif stream:
+                choices = [choice for event in events for choice in event["choices"]]
+                assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["tool_calls"]
+                deltas = [tc for c in choices for tc in c["delta"].get("tool_calls", [])]
+                assert {d["index"] for d in deltas} == {0} and any(d.get("id") for d in deltas)
+                call = {"name": "".join(d["function"].get("name", "") for d in deltas),
+                        "arguments": "".join(d["function"].get("arguments", "") for d in deltas)}
+            else:
+                choice, = response.json()["choices"]
+                assert choice["finish_reason"] == "tool_calls"
+                tool, = choice["message"]["tool_calls"]
+                assert tool["id"] and tool["type"] == "function"
+                call = tool["function"]
+            assert call["name"] == name and json.loads(call["arguments"]) == args
+            assert (await client.post(BASE + path, json=body)).status_code == 409
+    asyncio.run(exercise())
+    assert len(dispatched) == 1
+    usage = ledger.summary(current["user_id"])
+    assert usage["used_tokens"] == 13 and len(usage["records"]) == 1
+
+
+def test_prediction_offer_follows_current_turn_and_catalog():
+    name = "capability_gateway_predict_polymer_properties"
+    function = {"name": name, "parameters": {"type": "object"}}
+    choice = {"type": "function", "function": {"name": name}}
+    user = {"role": "user", "content": "Predict the property."}
+    request = {
+        "model": "qwen2.5-7b", "messages": [user], "tool_choice": choice,
+        "tools": [{"type": "function", "function": function}],
+    }
+    protocol = "chat.completions"
+    assert provider_input(request, protocol)["force_function"]
+    with pytest.raises(HTTPException) as error:
+        provider_input({**request, "tools": []}, protocol)
+    assert error.value.status_code == 422
+    history = [user, {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call_one", "type": "function", "function": {"name": name, "arguments": "{}"}},
+    ]}, {"role": "tool", "tool_call_id": "call_one", "content": "prediction result"}]
+    continuation = provider_input({**request, "messages": history}, protocol)
+    assert not continuation["tools"] and not continuation["force_function"]
+    assert continuation["messages"][-1]["content"] == "prediction result"
+    next_user = provider_input({**request, "messages": [*history, user]}, protocol)
+    assert next_user["tools"] and next_user["force_function"]
+
+
+def test_only_complete_typed_predictions_are_executable():
+    args = {"smiles": "*CO*", "properties": ["Density"]}
+    payload = json.dumps({"name": PREDICT, "arguments": args})
+    for text in [payload, "<tool_call>" + payload + "</tool_call>"]:
+        call = prediction_call(text)
+        assert call["name"] == PREDICT and json.loads(call["arguments"]) == args
+    for text in [
+        "Here is an example: " + payload,
+        "<tool_call>" + payload,
+        payload + payload,
+        json.dumps({"name": "another_tool", "arguments": args}),
+        json.dumps({"name": PREDICT, "arguments": {"smiles": "*CO*"}}),
+    ]:
+        assert prediction_call(text) is None
+
+
+def test_missing_model_receipt_cannot_dispatch_a_prediction(ledger):
+    current = actor()
+    definition = {"name": PREDICT, "parameters": {"type": "object"}}
+    arguments = {"smiles": "CO", "properties": ["Density"]}
+    generated = json.dumps({"name": PREDICT, "arguments": arguments})
+
+    def principal(request: Request):
+        return current
+
+    def worker(req):
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 5})
+        assert req.url.path == "/generate"
+        return httpx.Response(200, text=json.dumps({"text": generated}) + "\n")
+
+    app = FastAPI()
+    install_model(app, principal, request_key=b"isolated-test", transport=httpx.MockTransport(worker), ledger=ledger)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(BASE + "/v1/chat/completions", json={
+                "model": "qwen2.5-7b", "max_tokens": 20,
+                "messages": [{"role": "user", "content": "Predict Density for CO."}],
+                "tools": [{"type": "function", "function": definition}],
+            })
+            assert response.status_code == 200
+            assert "tool_calls" not in response.json()["choices"][0]["message"]
+
+    asyncio.run(exercise())
+    usage = ledger.summary(current["user_id"])
+    assert usage["used_tokens"] == 0 and usage["estimated_tokens"] == 25
 
 
 def test_downstream_disconnect_and_late_worker_receipt(ledger):

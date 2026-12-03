@@ -17,7 +17,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 from psycopg import OperationalError
 
-from app.auth.openscience_m4_provider import MAX_OUTPUT, MODEL
+from app.auth.openscience_m4_provider import MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
+from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, messages_for_model, prediction_call, prediction_offer
 
 BASE = "/internal/openscience/m4/model"
 TABLE = "openscience_m4.model_requests"
@@ -211,11 +212,7 @@ class ModelLedger:
 def provider_input(body, protocol):
     if not isinstance(body, dict) or body.get("model") != MODEL:
         raise HTTPException(422, "Unknown development model")
-    max_out = body.get(
-        "max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", MAX_OUTPUT))
-    )
-    if type(max_out) is not int or max_out < 1:
-        raise HTTPException(422, "Invalid output token limit")
+    offered, forced = prediction_offer(body, protocol)
     messages = body.get("messages") if protocol == "chat.completions" else body.get("input")
     if isinstance(messages, str) and protocol == "responses":
         messages = [{"role": "user", "content": messages}]
@@ -223,30 +220,35 @@ def provider_input(body, protocol):
         raise HTTPException(422, "Text model input required")
     if isinstance(body.get("instructions"), str):
         messages = [{"role": "system", "content": body["instructions"]}, *messages]
-    parts = []
-    for row in messages:
-        if not isinstance(row, dict) or row.get("role") not in {
-            "developer",
-            "system",
-            "user",
-            "assistant",
-            "tool",
-        }:
-            raise HTTPException(422, "Unknown model message role")
-        content = row.get("content")
-        if isinstance(content, list):
-            if any(
-                not isinstance(p, dict)
-                or p.get("type") not in {"text", "input_text", "output_text"}
-                or not isinstance(p.get("text"), str)
-                for p in content
-            ):
-                raise HTTPException(422, "Local model accepts text messages")
-            content = "\n".join(p["text"] for p in content)
-        if not isinstance(content, str):
-            raise HTTPException(422, "Local model accepts text messages")
-        parts.append(f"<|im_start|>{row['role']}\n{content}<|im_end|>\n")
-    prompt = "".join(parts) + "<|im_start|>assistant\n"
+    messages = messages_for_model(messages, protocol)
+    # The post-tool continuation can describe the result. A new user turn can
+    # request another prediction, even in a conversation with tool history.
+    has_history = any("tool_calls" in row or row["role"] == "tool" for row in messages)
+    last_user = next((i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), -1)
+    answered_prediction = any(
+        c["function"]["name"] == PREDICT
+        for row in messages[last_user + 1:] for c in row.get("tool_calls", [])
+    )
+    if answered_prediction:
+        offered, forced = [], False
+    # A result with a decimal, unit and property name needs more than 12 tokens.
+    cap = MAX_TOOL_OUTPUT if offered else (48 if answered_prediction else MAX_OUTPUT)
+    max_out = body.get("max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", cap)))
+    if type(max_out) is not int or max_out < 1:
+        raise HTTPException(422, "Invalid output token limit")
+    if offered or has_history:
+        # The pinned tokenizer knows Qwen's function signatures, assistant call and
+        # tool response delimiters. Render at the worker, where the assets live.
+        for row in messages:
+            if row["role"] == "developer":
+                row["role"] = "system"
+        guidance = PREDICTION_GUIDANCE if offered else "Report the observed tool result with its exact values and units."
+        if messages[0]["role"] == "system":
+            messages[0]["content"] += "\n\n" + guidance
+        else:
+            messages.insert(0, {"role": "system", "content": guidance})
+        return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}
+    prompt = "".join(f"<|im_start|>{r['role']}\n{r['content']}<|im_end|>\n" for r in messages) + "<|im_start|>assistant\n"
     if len(prompt) > 384000:
         raise HTTPException(413, "Model prompt size exceeded")
     return {"prompt": prompt, "max_output": min(max_out, MAX_OUTPUT)}
@@ -265,6 +267,8 @@ class Output:
         self.created = int(time.time())
         self.text = ""
         self.seq = 0
+        self.function = None
+        self.call_id = "call_" + UUID(str(request_id)).hex
 
     def chunk(self, delta, finish=None):
         return {
@@ -275,8 +279,8 @@ class Output:
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         }
 
-    def event(self, name, **fields):
-        event = sse({"type": name, "sequence_number": self.seq, **fields}, name)
+    def event(self, event_type, **fields):
+        event = sse({"type": event_type, "sequence_number": self.seq, **fields}, event_type)
         self.seq += 1
         return event
 
@@ -284,6 +288,10 @@ class Output:
         return {"type": "output_text", "text": self.text, "annotations": []}
 
     def message(self, status):
+        if self.function:
+            return {"type": "function_call", "id": "fc_" + self.call_id[5:], "call_id": self.call_id,
+                    "name": self.function["name"], "arguments": self.function["arguments"] if status != "in_progress" else "",
+                    "status": status}
         return {
             "id": self.item,
             "type": "message",
@@ -303,6 +311,11 @@ class Output:
             else None
         )
         if self.chat:
+            message = {"role": "assistant", "content": self.text}
+            if self.function:
+                message = {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": self.call_id, "type": "function", "function": self.function}
+                ]}
             return {
                 "id": self.id,
                 "created": self.created,
@@ -311,7 +324,7 @@ class Output:
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": self.text},
+                        "message": message,
                         "finish_reason": finish,
                     }
                 ],
@@ -335,21 +348,27 @@ class Output:
             "usage": counts,
         }
 
-    def start(self):
+    def start(self, defer_item=False):
         if self.chat:
             return [sse(self.chunk({"role": "assistant", "content": ""}))]
         response = {**self.result(None), "status": "in_progress", "output": []}
-        return [
-            self.event("response.created", response=response),
-            self.event("response.output_item.added", output_index=0, item=self.message("in_progress")),
-            self.event(
-                "response.content_part.added",
-                output_index=0,
-                content_index=0,
-                item_id=self.item,
-                part=self.part(),
-            ),
-        ]
+        packets = [self.event("response.created", response=response)]
+        return packets if defer_item else packets + self.open_item()
+
+    def open_item(self):
+        if self.chat:
+            if not self.function:
+                return []
+            return [sse(self.chunk({"tool_calls": [
+                {"index": 0, "id": self.call_id, "type": "function", "function": self.function}
+            ]}))]
+        item = self.message("in_progress")
+        added = self.event("response.output_item.added", output_index=0, item=item)
+        if self.function:
+            return [added, self.event("response.function_call_arguments.delta", output_index=0,
+                                      item_id=item["id"], delta=self.function["arguments"])]
+        return [added, self.event("response.content_part.added", output_index=0, content_index=0,
+                                  item_id=self.item, part=self.part())]
 
     def delta(self, text):
         self.text += text
@@ -366,6 +385,14 @@ class Output:
                 sse(self.chunk({}, reason)),
                 sse({**self.chunk({}), "choices": [], "usage": result["usage"]}),
                 b"data: [DONE]\n\n",
+            ]
+        if self.function:
+            item = result["output"][0]
+            return [
+                self.event("response.function_call_arguments.done", output_index=0, item_id=item["id"],
+                           name=item["name"], arguments=item["arguments"]),
+                self.event("response.output_item.done", output_index=0, item=item),
+                self.event("response.completed", response=result),
             ]
         return [
             self.event(
@@ -555,7 +582,9 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             uncertainty = "missing_usage"
             try:
                 deadline = anyio.current_time() + 285
-                for packet in output.start():
+                deferred = bool(work.get("tools"))
+                generated = TOOL_PREFIX if work.get("force_function") else ""
+                for packet in output.start(defer_item=deferred):
                     yield packet
                 lines = upstream.aiter_lines()
                 while True:
@@ -567,7 +596,17 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                     if actual is not None or not isinstance(item, dict):
                         raise ValueError("Unexpected worker event")
                     if set(item) == {"text"} and isinstance(item["text"], str):
-                        yield output.delta(item["text"])
+                        if deferred:
+                            generated += item["text"]
+                            prefix = generated.lstrip()
+                            if TOOL_OPEN.startswith(prefix) or prefix.startswith((TOOL_OPEN, "{")):
+                                continue
+                            deferred = False
+                            for packet in output.open_item():
+                                yield packet
+                            yield output.delta(generated)
+                        else:
+                            yield output.delta(item["text"])
                         continue
                     usage = item.get("usage")
                     if (
@@ -581,9 +620,20 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                         raise ValueError("Invalid worker receipt")
                     actual = usage
                     finish_reason = "length" if usage["output_tokens"] == work["max_output"] else "stop"
+                    if item.get("text_limit") is True:
+                        finish_reason = "length"
                 # Commit the provider receipt before reporting completion to the caller.
                 await anyio.to_thread.run_sync(ledger.settle, request_id, actual, uncertainty)
                 settled = True
+                if deferred:
+                    # Never dispatch a truncated, unreceipted or out-of-catalog function.
+                    output.function = prediction_call(generated, forced=work["force_function"]) if actual else None
+                    for packet in output.open_item():
+                        yield packet
+                    if output.function:
+                        finish_reason = "tool_calls"
+                    elif generated:
+                        yield output.delta(generated)
                 for packet in output.finish(actual, finish_reason):
                     yield packet
             except BaseException:

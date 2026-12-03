@@ -17,16 +17,22 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.auth.openscience_m4_tools import TOOL_CLOSE, TOOL_OPEN, TOOL_PREFIX, prediction_call
+
 MODEL = "qwen2.5-7b"
 MANIFEST = "2cdb0c3afafb408c85ae429636bfb4e19f2f0342fbd8d6fa0491b6db92f8d04a"
 CONTEXT = 16384
 MAX_OUTPUT = 12
+MAX_TOOL_OUTPUT = 128
 
 
 class Prompt(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    prompt: str = Field(min_length=1, max_length=384000)
-    max_output: int = Field(ge=1, le=MAX_OUTPUT, strict=True)
+    prompt: str | None = Field(default=None, min_length=1, max_length=384000)
+    messages: list[dict] | None = None
+    tools: list[dict] = Field(default_factory=list)
+    force_function: bool = False
+    max_output: int = Field(ge=1, le=MAX_TOOL_OUTPUT, strict=True)
 
 
 class Generate(Prompt):
@@ -87,7 +93,18 @@ def create_app():
             return {rid: {"input_tokens": i, "output_tokens": o} for rid, i, o in rows}
 
     def encode(body):
-        ids = tokenizer.encode(body.prompt, add_special_tokens=False, return_tensors="pt")
+        if body.messages:
+            if body.prompt is not None:
+                raise HTTPException(422, "Ambiguous model input")
+            prompt = tokenizer.apply_chat_template(body.messages, tools=body.tools, tokenize=False,
+                                                   add_generation_prompt=True)
+            if body.force_function:
+                prompt += TOOL_PREFIX
+        else:
+            prompt = body.prompt
+        if not prompt or len(prompt) > 384000:
+            raise HTTPException(413, "Development model prompt size exceeded")
+        ids = tokenizer.encode(prompt, add_special_tokens=False, return_tensors="pt")
         if ids.shape[1] + body.max_output > CONTEXT:
             raise HTTPException(413, "Development model context exceeded")
         return ids
@@ -105,10 +122,6 @@ def create_app():
 
         def emit(item):
             loop.call_soon_threadsafe(queue.put_nowait, item)
-
-        class Stop(StoppingCriteria):
-            def __call__(self, input_ids, scores, **kwargs):
-                return stopped.is_set()
 
         class Stream(BaseStreamer):
             def __init__(self):
@@ -131,6 +144,31 @@ def create_app():
             def end(self):
                 pass
 
+        stream = Stream()
+
+        class Stop(StoppingCriteria):
+            text_limit = False
+
+            def __call__(self, input_ids, scores, **kwargs):
+                if stopped.is_set() or not body.tools:
+                    return stopped.is_set()
+                prefix = (TOOL_PREFIX if body.force_function else "") + stream.text.lstrip()
+                if prefix.startswith("{"):
+                    return prefix.rstrip().endswith("}") and prediction_call(prefix) is not None
+                if prefix.startswith(TOOL_OPEN):
+                    # For an explicitly named function, the template already supplied
+                    # its envelope. Stop on the complete typed object, before prose.
+                    if body.force_function and prefix.rstrip().endswith("}"):
+                        if prediction_call(prefix, forced=True):
+                            return True
+                    return TOOL_CLOSE in prefix
+                # A regular answer retains the text-only output cap even though the
+                # SDK advertised tools for this user turn.
+                self.text_limit = len(stream.ids) >= MAX_OUTPUT and not TOOL_OPEN.startswith(prefix)
+                return self.text_limit
+
+        stop = Stop()
+
         def infer():
             try:
                 with torch.inference_mode():
@@ -140,8 +178,10 @@ def create_app():
                         max_new_tokens=body.max_output,
                         do_sample=False,
                         pad_token_id=tokenizer.eos_token_id,
-                        streamer=Stream(),
-                        stopping_criteria=StoppingCriteriaList([Stop()]),
+                        streamer=stream,
+                        eos_token_id=[tokenizer.eos_token_id, tokenizer.convert_tokens_to_ids("<|im_end|>")]
+                        if body.messages else tokenizer.eos_token_id,
+                        stopping_criteria=StoppingCriteriaList([stop]),
                     )
                 inputs = ids.shape[1]
                 outputs = generated.shape[1] - inputs
@@ -149,7 +189,7 @@ def create_app():
                 # Persist counts before returning them; never write the prompt or generation.
                 with closing(sqlite3.connect(receipt_file)) as db, db:
                     db.execute("INSERT INTO receipts VALUES (?,?,?)", (str(body.request_id), inputs, outputs))
-                emit({"usage": {"input_tokens": inputs, "output_tokens": outputs}})
+                emit({"usage": {"input_tokens": inputs, "output_tokens": outputs}, "text_limit": stop.text_limit})
             except Exception:
                 emit({"error": "inference_failed"})
             finally:

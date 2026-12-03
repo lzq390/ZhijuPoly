@@ -1,0 +1,72 @@
+"""Match the real chat turn, per-owner M3 receipt, and prediction settlement."""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+from openscience_m3_ledger import CALLS_SQL, other_counts_sql, pg_target, query, require
+from openscience_m4_ledger import MODEL, match_provider_receipts
+
+
+def main():
+    spec = json.load(sys.stdin)
+    pg = pg_target(spec)
+    env = spec["environment"]
+    require(env in {"dev-m1", "deploy-m6"}, "Unknown prediction candidate")
+    database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
+    members = spec["members"]
+    require(len(members) == 2, "Expected two enrolled test users")
+    owners = {m["username"]: m["user_id"] for m in members}
+    bindings, counts = query(pg, """
+        SELECT jsonb_object_agg(user_id::text, workspace_user_id)
+        FROM openscience_m2.workspace_bindings WHERE environment=:'spec'::jsonb->>'env' AND enabled;
+    """ + other_counts_sql(owners), {"env": env}, database)
+    require(bindings == {m["user_id"]: m["workspace_user_id"] for m in members}, "Unexpected active bindings")
+    if "calls" not in spec:
+        print(json.dumps(dict(deployment=spec["deployment"], **counts)))
+        return
+
+    baseline, calls = spec["baseline"], spec["calls"]
+    require(baseline["deployment"] == spec["deployment"] and counts["other_owners"] == baseline["other_owners"],
+            "Unrelated account activity since the initial sample")
+    require(len(calls) == 2 and {c["owner"] for c in calls} == set(bindings), "Missing an enrolled account")
+    (operations,) = query(pg, CALLS_SQL, {
+        "since": baseline["at"], "sessions": [c["session"] for c in calls],
+        "observed": {c["owner"]: {"tg_c": c["tg_c"]} for c in calls},
+    }, database)
+    require(len(operations) == 2, "Expected precisely two workspace tool operations across the two chats")
+    report = {}
+    for c in calls:
+        owner, login, session, turn = (c[k] for k in ("owner", "login", "session", "turn"))
+        matching = [op for op in operations if op["workspace_session"] == session]
+        require(len(matching) == 1, "The chat did not produce exactly one tool operation")
+        (op,) = matching
+        require(op["tool"] == "predict_polymer_properties" and op["call_id"] == c["call"]
+                and op["turn_id"] == turn and op["owner_id"] == owner and op["workspace_user_id"] == bindings[owner]
+                and op["login_id"] == login and op["login_owned"] and op["workspace_bound"], "M3 actor or turn mismatch")
+        require(op["linked_quota_rows"] == 1 and len(op["receipts"]) == 1, "Expected exactly one quota operation and receipt")
+        (r,) = op["receipts"]
+        require(r["status"] == r["native_status"] == 200 and r["native_received"] and r["qualified"]
+                and r["has_result"] and r["browser_result_matches"] and r["module"] == "predict"
+                and r["native_operation"] == r["usage_operation_id"] and r["native_outcome"] == "response_finished"
+                and r["completed_sync_spans"] == 1 and r["settlements"] == 1 and r["state"] == "succeeded"
+                and r["key_hash"] == hashlib.sha256(("openscience-" + op["operation_id"]).encode()).hexdigest(),
+                "Prediction result, native task, idempotency key or settlement mismatch")
+        (model,) = query(pg, MODEL, {"workspace_session": session}, database)
+        require(model and all(x["owner_id"] == owner and x["login_id"] == login and x["turn_id"] == turn
+                              and x["model"] == "qwen2.5-7b" and x["settlement"] == "actual"
+                              and x["input_tokens"] > 0 and x["output_tokens"] > 0 for x in model),
+                "Real model request owner, turn, or settlement mismatch")
+        report[owner] = {
+            "operation": op["operation_id"], "usage_operation": r["usage_operation_id"], "workspace_user": bindings[owner],
+            "owner_and_login_verified": True, "native_http": r["native_status"], "browser_result_matches": r["browser_result_matches"],
+            "quota_operations": op["linked_quota_rows"], "settlements": r["settlements"],
+            "model_receipts": match_provider_receipts(Path(spec["state"]), model),
+            "model_input_tokens": sum(x["input_tokens"] for x in model), "model_output_tokens": sum(x["output_tokens"] for x in model),
+        }
+    require(len({r["usage_operation"] for r in report.values()}) == 2, "Duplicate native operation across accounts")
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

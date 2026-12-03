@@ -87,7 +87,7 @@ def model_settings(fixture=None):
             "npm": sdk,
             "name": "Qwen2.5-7B · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
             "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 300000},
-            "models": {"qwen2.5-7b": {"name": "Qwen2.5-7B", "limit": {"context": 16384, "output": 12}}},
+            "models": {"qwen2.5-7b": {"name": "Qwen2.5-7B", "limit": {"context": 16384, "output": 128}}},
         } for name, sdk in protocols.items()
     }
     if fixture is not None:

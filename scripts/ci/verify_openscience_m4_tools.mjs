@@ -1,0 +1,192 @@
+// Verify a billable prediction submitted through each user's real workspace chat composer.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { open, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
+
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" } } });
+const state = resolve(values.state);
+const stack = JSON.parse(await readFile(resolve(state, "running.json")));
+const environment = stack.environment ?? "dev-m1";
+assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
+const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
+const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
+const report = { environment, site: stack.deployment, registry: registry.deployment, started: new Date().toISOString(),
+  model_image: stack.model_image, gateway_image: stack.gateway_image, accounts: {}, status: "failed" };
+const directory = "/openscience/files/general";
+const property = "Glass transition temperature";
+const tool = "capability_gateway_predict_polymer_properties";
+const output = await open(resolve(values.output), "wx", 0o600);
+const actors = ["a", "b"].map(tag => {
+  const username = (environment === "deploy-m6" ? "deploy-user-" : "test-user-") + tag;
+  const member = members.find(m => m.username === username);
+  assert.ok(member, "Missing enrolled test account " + username);
+  return { member, tag, smiles: tag === "a" ? "*CC*" : "*CCC*" };
+});
+let suite;
+async function save() {
+  const bytes = Buffer.from(JSON.stringify(report, null, 2) + "\n");
+  await output.truncate(0);
+  await output.write(bytes, 0, bytes.length, 0);
+  await output.sync();
+}
+function ledger(input = {}) {
+  return JSON.parse(execFileSync("python3", [fileURLToPath(new URL("openscience_m4_tools_ledger.py", import.meta.url))], {
+    input: JSON.stringify({ pg: stack.pg, deployment: stack.deployment, environment, members, state, ...input }), encoding: "utf8", timeout: 65000,
+  }));
+}
+async function read(actor, path, expected = 200) {
+  const result = await actor.frame.evaluate(async ({ path, directory }) => {
+    const url = new URL("/openscience-api" + path, location.origin);
+    url.searchParams.set("directory", directory);
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(12000) });
+    return { status: response.status, body: await response.json() };
+  }, { path, directory });
+  if (result.status !== expected) throw Object.assign(new Error(path + " HTTP " + result.status + " " + (result.body?.error ?? result.body?.reason ?? "")), { status: result.status });
+  return result.body;
+}
+async function prepare(actor) {
+  actor.ctx = await suite.device();
+  actor.page = await suite.app(actor.ctx);
+  actor.page.on("request", req => {
+    if (req.method() === "POST" && req.url() === stack.parent + "/api/v1/openscience/workspace-ticket")
+      actor.ticket ??= performance.now();
+  });
+}
+async function login(actor) {
+  actor.identity = await suite.login(actor.page, actor.member.username, actor.tag);
+  assert.equal(actor.identity.user_id, actor.member.user_id);
+  actor.frame = await suite.workbench(actor.page);
+  const deadline = Date.now() + (stack.startup_timeout_seconds ?? 50) * 1000;
+  for (;;) {
+    try {
+      assert.equal((await read(actor, "/global/health")).healthy, true);
+      break;
+    } catch (error) {
+      if (error.status !== 503 || Date.now() > deadline) throw error;
+      await sleep(350);
+    }
+  }
+  actor.ready = performance.now();
+  assert.ok(actor.ticket && actor.ticket <= actor.ready);
+  report.accounts[actor.tag] = { owner: actor.identity.user_id, login_sha256: createHash("sha256").update(actor.identity.session_id).digest("hex"), ticket_to_health_ms: Math.round(actor.ready - actor.ticket) };
+}
+
+async function predict(actor) {
+  const { page, frame, smiles } = actor;
+  const before = new Set((await read(actor, "/session")).map(s => s.id));
+  await page.locator(".np-sidebar-desktop").getByRole("button", { name: "新建对话", exact: true }).click();
+  const editor = frame.locator('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');
+  const prompt = 'Use the polymer property prediction tool exactly once for polymer SMILES "' + smiles
+    + '". Request only "Glass transition temperature". Return the exact predicted numerical value from the tool in degrees Celsius.';
+  await editor.fill(prompt, { timeout: 25000 });
+  const chat = request => request.method() === "POST" && new URL(request.url()).origin === stack.agent
+    && /\/openscience-api\/session\/ses_[a-zA-Z0-9_-]+\/(prompt_async|message)$/.test(new URL(request.url()).pathname);
+  let submissions = 0;
+  page.on("request", request => { if (chat(request)) submissions++; });
+  const [request] = await Promise.all([
+    page.waitForRequest(chat, { timeout: 30000 }),
+    editor.locator("xpath=ancestor::form").locator('button[type="submit"]').click(),
+  ]);
+  const session = new URL(request.url()).pathname.split("/").at(-2), body = request.postDataJSON();
+  const evidence = report.accounts[actor.tag];
+  Object.assign(evidence, { session, model: body.model, prompt_submitted_through_ui: true, smiles });
+  await save();
+  assert.ok(!before.has(session), "Expected a fresh conversation");
+  assert.ok(body.parts.some(p => p.type === "text" && p.text.trim() === prompt));
+  assert.equal(body.model?.modelID, "qwen2.5-7b");
+  assert.ok(["m4local", "m4local-responses"].includes(body.model.providerID));
+  const deadline = Date.now() + 12 * 60_000;
+  let messages, turn, part, finalText, idleSince;
+  while (Date.now() < deadline) {
+    messages = await read(actor, "/session/" + session + "/message");
+    turn = messages.find(m => m.info.role === "user" && m.parts.some(p => p.type === "text" && p.text.trim() === prompt));
+    if (turn) {
+      const assistants = messages.filter(m => m.info.role === "assistant" && m.info.parentID === turn.info.id);
+      assert.ok(assistants.every(m => !m.info.error), "Real model returned a workspace error");
+      const tools = assistants.flatMap(m => m.parts.filter(p => p.type === "tool"));
+      assert.ok(tools.length <= 1 && tools.every(p => p.tool === tool && p.state.status !== "error"),
+        "Expected at most one successful polymer property prediction");
+      part = tools[0];
+      const last = assistants.at(-1);
+      finalText = last?.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim();
+      const status = (await read(actor, "/session/status"))[session];
+      if (last?.info.time?.completed && (!status || status.type === "idle")) {
+        if (part?.state.status === "completed" && finalText) break;
+        idleSince ??= Date.now();
+        assert.ok(Date.now() - idleSince < 4000, "Chat finished without a completed prediction and final response");
+      } else idleSince = undefined;
+    }
+    await sleep(1250);
+  }
+  assert.equal(submissions, 1, "Expected a single UI prompt");
+  assert.ok(turn && finalText && part?.state.status === "completed" && Date.now() < deadline, "Prediction turn timed out");
+  assert.equal(messages.filter(m => m.info.role === "user").length, 1);
+  assert.equal(part.state.input.smiles, smiles);
+  assert.deepEqual(part.state.input.properties, [property]);
+  const value = JSON.parse(part.state.output).predictions[property];
+  assert.ok(Number.isFinite(value), "Missing numeric native prediction");
+  const resultIn = text => [...text.matchAll(/-?\d+(?:\.\d+)?/g)].map(([number]) => number).find(number => Number(number) === value);
+  const assistantValue = resultIn(finalText);
+  assert.ok(assistantValue, "Assistant answer differs from the completed prediction");
+  const rendered = frame.locator('[data-message-id="' + turn.info.id + '"] [data-slot="session-turn-markdown"]').last();
+  await rendered.waitFor({ state: "visible", timeout: 20000 });
+  const visibleValue = resultIn(await rendered.innerText());
+  assert.ok(visibleValue, "Exact prediction value is missing from the visible response");
+  Object.assign(evidence, { turn: turn.info.id, call: part.callID, tg_c: value, rendered_value: visibleValue,
+    assistant_value: assistantValue, rendered_result: true, submissions });
+  await save();
+  return { owner: actor.identity.user_id, login: actor.identity.session_id, session, turn: turn.info.id, call: part.callID, tg_c: value };
+}
+
+try {
+  const baseline = ledger();
+  report.baseline = baseline;
+  if (values.cold) {
+    assert.equal(registry.capacity.workspace_memory_mib, 4288);
+    for (const binding of Object.values(bindings)) {
+      const holders = execFileSync("docker", ["ps", "-aq", "--filter", "volume=" + binding.volume], { encoding: "utf8" }).trim();
+      assert.equal(holders, "", "Expected zero existing workspace containers");
+    }
+  }
+  suite = await developmentBrowser(state, stack);
+  report.browser = suite.browser.version();
+  await Promise.all(actors.map(prepare));
+  const logins = await Promise.allSettled(actors.map(login));
+  for (const result of logins) if (result.status === "rejected") throw result.reason;
+  if (values.cold) {
+    const pair = Math.max(...actors.map(a => a.ready)) - Math.min(...actors.map(a => a.ticket));
+    report.first_ticket_to_both_healthy_ms = Math.round(pair);
+    report.cold_handoffs_overlapped = Math.max(...actors.map(a => a.ticket)) < Math.min(...actors.map(a => a.ready));
+    assert.ok(report.cold_handoffs_overlapped && pair <= 30000, "Dual cold handoff missed its 30-second budget");
+  }
+  await save();
+  const calls = [];
+  for (const actor of actors) calls.push(await predict(actor));
+  assert.notEqual(calls[0].tg_c, calls[1].tg_c);
+  for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1-i].session, 404);
+  report.ledger = ledger({ baseline, calls });
+  report.status = "passed";
+} catch (error) {
+  report.error = String(error.message).split("\n").slice(0, 3).join("\n");
+  throw error;
+} finally {
+  try {
+    for (const actor of actors) if (actor.identity) await suite.logout(actor.page, actor.member.username);
+  } catch (error) {
+    report.status = "failed";
+    report.logout_error = error.message;
+    throw error;
+  } finally {
+    if (suite) await suite.browser.close();
+    report.ended = new Date().toISOString();
+    await save();
+    await output.close();
+  }
+}
+console.log("Both real chat predictions have one owner-bound result and settlement.");
