@@ -18,7 +18,7 @@ import httpx
 from psycopg import OperationalError
 
 from app.auth.openscience_m4_provider import MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
-from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, messages_for_model, prediction_call, prediction_offer
+from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, auto_prediction_scope, messages_for_model, prediction_call, prediction_offer
 
 BASE = "/internal/openscience/m4/model"
 TABLE = "openscience_m4.model_requests"
@@ -210,9 +210,14 @@ class ModelLedger:
 
 
 def provider_input(body, protocol):
+    return prepare_model_request(body, protocol)[0]
+
+
+def prepare_model_request(body, protocol):
     if not isinstance(body, dict) or body.get("model") != MODEL:
         raise HTTPException(422, "Unknown development model")
     offered, forced = prediction_offer(body, protocol)
+    workspace_catalog = bool(offered)
     messages = body.get("messages") if protocol == "chat.completions" else body.get("input")
     if isinstance(messages, str) and protocol == "responses":
         messages = [{"role": "user", "content": messages}]
@@ -231,27 +236,36 @@ def provider_input(body, protocol):
     )
     if answered_prediction:
         offered, forced = [], False
+    scope = None
+    if offered and not forced:
+        scope = auto_prediction_scope(messages)
+        if scope is None:
+            offered = []
     # A result with a decimal, unit and property name needs more than 12 tokens.
-    cap = MAX_TOOL_OUTPUT if offered else (48 if answered_prediction else MAX_OUTPUT)
+    cap = MAX_TOOL_OUTPUT if offered else (48 if answered_prediction or workspace_catalog else MAX_OUTPUT)
     max_out = body.get("max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", cap)))
     if type(max_out) is not int or max_out < 1:
         raise HTTPException(422, "Invalid output token limit")
-    if offered or has_history:
+    if workspace_catalog or has_history:
         # The pinned tokenizer knows Qwen's function signatures, assistant call and
         # tool response delimiters. Render at the worker, where the assets live.
         for row in messages:
             if row["role"] == "developer":
                 row["role"] = "system"
-        guidance = PREDICTION_GUIDANCE if offered else "Report the observed tool result with its exact values and units."
-        if messages[0]["role"] == "system":
-            messages[0]["content"] += "\n\n" + guidance
-        else:
-            messages.insert(0, {"role": "system", "content": guidance})
-        return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}
+        guidance = PREDICTION_GUIDANCE if offered else None
+        if answered_prediction:
+            guidance = ("Answer in plain language with the observed property, value and unit. "
+                        "Use the native value or round to two decimal places. Omit tool calls and JSON.")
+        if guidance:
+            if messages[0]["role"] == "system":
+                messages[0]["content"] += "\n\n" + guidance
+            else:
+                messages.insert(0, {"role": "system", "content": guidance})
+        return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}, scope
     prompt = "".join(f"<|im_start|>{r['role']}\n{r['content']}<|im_end|>\n" for r in messages) + "<|im_start|>assistant\n"
     if len(prompt) > 384000:
         raise HTTPException(413, "Model prompt size exceeded")
-    return {"prompt": prompt, "max_output": min(max_out, MAX_OUTPUT)}
+    return {"prompt": prompt, "max_output": min(max_out, MAX_OUTPUT)}, None
 
 
 def sse(data, event=None):
@@ -494,7 +508,7 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             body = json.loads(raw)
         except ValueError:
             raise HTTPException(422, "Invalid model JSON") from None
-        work = provider_input(body, protocol)
+        work, prediction_scope = prepare_model_request(body, protocol)
         request_id = actor["request_id"]
         output = Output(protocol, request_id)
         client = httpx.AsyncClient(
@@ -627,7 +641,11 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                 settled = True
                 if deferred:
                     # Never dispatch a truncated, unreceipted or out-of-catalog function.
-                    output.function = prediction_call(generated, forced=work["force_function"]) if actual else None
+                    if actual:
+                        output.function = prediction_call(generated, forced=work["force_function"], scope=prediction_scope)
+                        if prediction_scope and output.function is None and prediction_call(generated) is not None:
+                            generated = ("No prediction was run. The proposed structure or properties "
+                                         "did not match your request.")
                     for packet in output.open_item():
                         yield packet
                     if output.function:

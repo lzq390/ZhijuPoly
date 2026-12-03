@@ -6,6 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkColourAnswer, plainReply } from "./openscience_plain_answer.mjs";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
 
 const { values } = parseArgs({ options: {
@@ -407,6 +408,7 @@ async function infer(user) {
     user.tag === "a"
       ? "What colour is snow? Give a short answer."
       : "What colour is typical of healthy grass growing in sunlight? Give a short answer in English.";
+  await user.frame.getByRole("tab", { name: "M4 private notebook " + run, exact: true }).click();
   const path = "/session/" + user.conversation + "/message";
   const response = await workspace(user, path, {
     model: { providerID: provider, modelID: "qwen2.5-7b" },
@@ -422,25 +424,22 @@ async function infer(user) {
   const assistants = history.value.filter(
     (m) => m.info.role === "assistant" && m.info.parentID === sent[0].info.id,
   );
-  assert.ok(assistants.length > 0, "Expected the local provider's persisted reply");
-  assert.ok(
-    assistants.every((m) => !m.info.error),
-    "Local model returned an assistant error: " +
-      JSON.stringify(assistants.map((m) => m.info.error)).slice(0, 500),
-  );
-  assert.ok(assistants.every((m) => m.info.providerID === provider && m.info.modelID === "qwen2.5-7b"));
-  const answer = assistants
-    .flatMap((m) => m.parts.filter((p) => p.type === "text" && !p.synthetic).map((p) => p.text))
-    .join("")
-    .trim();
-  assert.ok(answer.length > 0, "Local CPU inference returned no answer");
+  const answer = plainReply(assistants, user.tag, provider);
   user.turn = sent[0].info.id;
+  const rendered = user.frame.locator('[data-message-id="' + user.turn + '"] [data-slot="session-turn-markdown"]').last();
+  await rendered.waitFor({ state: "visible", timeout: 20000 });
+  const visible = await rendered.innerText();
+  checkColourAnswer(visible, user.tag);
   return {
     model: "qwen2.5-7b",
     provider,
     protocol: user.tag === "a" ? "chat.completions" : "responses",
     workspace_session: user.conversation,
     turn_id: user.turn,
+    finish_reason: assistants.at(-1).info.finish,
+    rendered_colour: user.tag === "a" ? "white" : "green",
+    rendered_sha256: digest(visible),
+    tool_parts: 0,
     answer_sha256: digest(answer),
     answer_characters: [...answer].length,
   };

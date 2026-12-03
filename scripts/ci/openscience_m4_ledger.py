@@ -52,6 +52,29 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
 """
 
 
+# The isolated M4 exercise submits only model and knowledge requests. Native reservations
+# survive as released rows on a 422, even if the workspace later hides the tool part.
+def plain_tool_activity(pg, database, sessions=()):
+    (activity,) = query(pg, """
+        SELECT jsonb_build_object(
+            'session_tool_operations', (SELECT count(*) FROM openscience_m3.operations
+                WHERE workspace_session IN (SELECT jsonb_array_elements_text(:'spec'::jsonb->'sessions'))),
+            'tool_operations', (SELECT count(*) FROM openscience_m3.operations),
+            'prediction_quota_operations', (SELECT count(*) FROM usage_entitlements.operations WHERE module='predict'),
+            'quota_reservations', (SELECT count(*) FROM usage_entitlements.operation_events WHERE action='reserve')
+        );
+    """, {"sessions": list(sessions)}, database)
+    return activity
+
+
+def check_plain_tool_activity(before, after):
+    require(after["session_tool_operations"] == 0, "An ordinary chat created an M3 tool operation")
+    keys = ("tool_operations", "prediction_quota_operations", "quota_reservations")
+    deltas = {key: after[key] - before[key] for key in keys}
+    require(not any(deltas.values()), "Unexpected native tool or quota activity during ordinary chat: " + str(deltas))
+    return {"session_tool_operations": 0, **deltas}
+
+
 def match_provider_receipts(state_dir, rows):
     db = (Path(state_dir) / "m4-model-receipts" / "receipts.sqlite").resolve(strict=True)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
@@ -73,12 +96,16 @@ def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev"):
     require(
         baseline["deployment"] == spec["deployment"] and set(users) == set(owners), "Wrong candidate deployment"
     )
+    no_tools = check_plain_tool_activity(
+        baseline["plain_tool_activity"],
+        plain_tool_activity(pg, database, [u["workspace_session"] for u in users.values()]),
+    )
     docs, rls = query(pg, KNOWLEDGE, {"filename": spec["filename"]}, database)
     require(
         rls == ["chunks", "collections", "documents"], "Knowledge RLS missing on one or more private tables"
     )
     require(len(docs) == 2, "Expected exactly two single-chunk uploads under the shared filename")
-    report = {"forced_rls": rls, "users": {}, "other_account_deltas": {}}
+    report = {"ordinary_chat_tool_deltas": no_tools, "forced_rls": rls, "users": {}, "other_account_deltas": {}}
     for name in TABLES:
         before = baseline["counts"][name]
         others = (set(before) | set(after[name])) - set(owners.values())
@@ -159,7 +186,7 @@ def main():
     result = (
         reconcile(spec, pg, counts, owners, database)
         if "users" in spec
-        else {"deployment": spec["deployment"], "counts": counts}
+        else {"deployment": spec["deployment"], "counts": counts, "plain_tool_activity": plain_tool_activity(pg, database)}
     )
     print(json.dumps(result))
 

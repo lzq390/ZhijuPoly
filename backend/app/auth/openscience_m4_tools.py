@@ -1,10 +1,13 @@
 """Translate the workspace's advertised M3 prediction tool to the pinned Qwen chat template."""
 
+from dataclasses import dataclass
 import json
+import re
 
 from fastapi import HTTPException
 
 from app.models import PredictRequest
+from app.services.prediction_property_names import PROPERTY_ALIASES, PROPERTY_GROUP_ALIASES
 
 PREDICT = "capability_gateway_predict_polymer_properties"
 TOOL_OPEN = "<tool_call>"
@@ -17,14 +20,105 @@ TOOL_PREFIX = TOOL_OPEN + '\n{"name": "' + PREDICT + '", "arguments": '
 # matching the actual turn's advertised function is emitted to the workspace.
 PREDICTION_GUIDANCE = """
 Use the available function when its description matches the user's request. For a prediction, copy the user's SMILES
-string (including literal asterisks) and property labels exactly. Report actual tool results unchanged.
+string (including literal asterisks) and requested property labels exactly. Never substitute the example inputs.
 Example of the wire format only:
-User: Predict Density for SMILES `*OCCO*`.
+User: Predict Melting temperature for SMILES `*OCCO*`.
 Assistant:
 <tool_call>
-{"name":"capability_gateway_predict_polymer_properties","arguments":{"smiles":"*OCCO*","properties":["Density"]}}
+{"name":"capability_gateway_predict_polymer_properties","arguments":{"smiles":"*OCCO*","properties":["Melting temperature"]}}
 </tool_call>
 """.strip()
+
+
+# The native predictor validates chemistry. Here we only recognize structure notation
+# in the user's own words and bind a generated call to that exact supplied input.
+_ATOM = r"(?:\[[A-Za-z0-9@+:*#-]+\]|Br|Cl|[BCNOPSFIbcnops*])"
+_STRUCTURE = re.compile(_ATOM + r"(?:" + _ATOM + r"|[0-9%=#:/\\().+-])*")
+_WORD = re.compile(r"[A-Za-z0-9_*@%=#:/\\().+\[\]-]+")
+_PROPERTY_NAMES = {name: {name} for name in PROPERTY_ALIASES.values()}
+for alias, name in PROPERTY_ALIASES.items():
+    _PROPERTY_NAMES.setdefault(alias, set()).add(name)
+for alias, names in PROPERTY_GROUP_ALIASES.items():
+    _PROPERTY_NAMES.setdefault(alias, set()).update(names)
+_PROPERTY_NAMES = {alias.casefold(): names for alias, names in _PROPERTY_NAMES.items()}
+_PROPERTY = re.compile(
+    r"(?<![a-z0-9])(?:" + "|".join(re.escape(s) for s in sorted(_PROPERTY_NAMES, key=len, reverse=True))
+    + r")(?![a-z0-9])"
+)
+_PREDICT_REQUEST = re.compile(
+    r"\b(?:predict|estimate|calculate|compute)\b|\b(?:use|call|run|invoke)\b[^.!?;\n]{0,50}\bprediction tool\b"
+    r"|\b(?:give|report|return|show)\b[^.!?;\n]{0,40}\bvalues?\b|预测|估算|估计|计算|是多少|为多少", re.I
+)
+_NO_PREDICTION = re.compile(
+    r"\b(?:do not|don't|don’t|never|without|avoid|no need to|no)\b[^.!?;\n]{0,65}\b(?:predict|estimat|calculat|tool)"
+    r"|(?:不要|无需|不需要|不用|禁止|别)[^。！？；\n]{0,32}(?:预测|估算|计算|工具)", re.I
+)
+_GENERIC_PROPERTIES = re.compile(
+    r"\b(?:predict|estimate|calculate|compute)\s+(?:the\s+)?(?:(?:all|available|supported|polymer|material)\s+)*properties\b"
+    r"|\ball\s+(?:(?:available|supported|polymer)\s+)*properties\b"
+    r"|(?:预测|估算|计算)\s*(?:(?:所有|全部|支持的|可预测的|该|这个|的|聚合物|材料)\s*)*(?:性质|性能)"
+    r"|(?:所有|全部)(?:支持的|可预测的)?(?:性质|性能)", re.I
+)
+_REFERENCE = re.compile(
+    r"\b(?:same|previous|above|this|that)\s+(?:polymer|structure|material|molecule|smiles)\b"
+    r"|(?:同一|上面|前面|上述|之前|这个|该)(?:个|种|的)?(?:聚合物|结构|分子|材料)", re.I
+)
+
+
+def supplied_structures(text):
+    values = set()
+    for match in _WORD.finditer(text):
+        token = match.group().rstrip(".")
+        marked = re.search(r"\bsmiles\s*[:=]?\s*[`'\"“‘]?$", text[max(0, match.start() - 24):match.start()], re.I)
+        if token.lower().startswith(("smiles:", "smiles=")):
+            token, marked = token[7:], True
+        if token.startswith("(") and token.endswith(")"):
+            token = token[1:-1]
+        if not 1 <= len(token) <= 2048 or not _STRUCTURE.fullmatch(token) or not re.search(r"[A-Za-z]", token):
+            continue
+        # O2/CO2 in a permeability label describes the gas, not the polymer.
+        if not marked and token.casefold() in _PROPERTY_NAMES:
+            continue
+        chemical = any(c in token for c in "*[]()=#/\\0123456789")
+        if marked or chemical or ("C" in token and len(token) >= 2 and token.isupper()):
+            values.add(token)
+    return values
+
+
+@dataclass(frozen=True)
+class PredictionScope:
+    structures: frozenset[str]
+    properties: frozenset[str]
+
+
+def auto_prediction_scope(messages):
+    users = (row["content"] for row in reversed(messages) if row["role"] == "user")
+    current = next(users, "").strip()
+    if not current or _NO_PREDICTION.search(current):
+        return None
+    folded = current.casefold()
+    properties = {name for match in _PROPERTY.finditer(folded) for name in _PROPERTY_NAMES[match.group()]}
+    structures = supplied_structures(current)
+    if not structures and _REFERENCE.search(current):
+        previous = supplied_structures(next(users, ""))
+        if len(previous) == 1:
+            structures = previous
+    if not structures:
+        return None
+    wording = current
+    for value in sorted(structures, key=len, reverse=True):
+        wording = wording.replace(value, " ")
+    if not properties and _GENERIC_PROPERTIES.search(wording):
+        properties = set(PROPERTY_ALIASES.values())
+    if not properties:
+        return None
+    # Accept compact notation such as "*CC* Tg?" independently of request
+    # language. Free-form explanation or negation alone is not a prediction.
+    numeric_question = re.search(r"\bwhat(?:'s| is| are)\s+(?:(?:the|its|their|predicted)\s+)*@", _PROPERTY.sub("@", folded))
+    if not _PREDICT_REQUEST.search(current) and not numeric_question:
+        if re.search(r"\w", _PROPERTY.sub("", wording.casefold())):
+            return None
+    return PredictionScope(frozenset(structures), frozenset(properties))
 
 
 def prediction_offer(body, protocol):
@@ -103,7 +197,7 @@ def messages_for_model(rows, protocol):
     return messages
 
 
-def prediction_call(text, *, forced=False):
+def prediction_call(text, *, forced=False, scope=None):
     envelope = text.strip()
     if envelope.startswith(TOOL_OPEN):
         payload = envelope[len(TOOL_OPEN):].strip()
@@ -124,4 +218,14 @@ def prediction_call(text, *, forced=False):
         args = PredictRequest.model_validate(call["arguments"], strict=True).model_dump()
     except ValueError:
         return None
+    if scope is not None:
+        if args["smiles"] not in scope.structures:
+            return None
+        properties = []
+        for value in args["properties"]:
+            names = _PROPERTY_NAMES.get(value.casefold())
+            if not names or not scope.properties.issuperset(names):
+                return None
+            properties.extend(sorted(names))
+        args["properties"] = list(dict.fromkeys(properties))
     return {"name": PREDICT, "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}

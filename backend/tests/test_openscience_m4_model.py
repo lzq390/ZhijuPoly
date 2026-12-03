@@ -15,7 +15,7 @@ import psycopg
 from psycopg.rows import dict_row
 import pytest
 
-from app.auth.openscience_m4_model import BASE, ModelLedger, install_model, provider_input
+from app.auth.openscience_m4_model import BASE, ModelLedger, install_model, prepare_model_request, provider_input
 from app.auth.openscience_m4_tools import PREDICT, prediction_call
 
 
@@ -296,6 +296,118 @@ def test_prediction_offer_follows_current_turn_and_catalog():
     assert next_user["tools"] and next_user["force_function"]
 
 
+@pytest.mark.parametrize("protocol", ["chat.completions", "responses"])
+def test_auto_prediction_uses_only_user_material_and_requested_properties(protocol):
+    definition = {"name": PREDICT, "parameters": {"type": "object"}}
+    tools = [{"type": "function", **(definition if protocol == "responses" else {"function": definition})}]
+    key = "input" if protocol == "responses" else "messages"
+
+    def prepare(messages, choice="auto"):
+        return prepare_model_request({"model": "qwen2.5-7b", "tools": tools, "tool_choice": choice, key: messages}, protocol)
+
+    def user(text):
+        return {"role": "user", "content": text}
+
+    def payload(smiles, *properties):
+        return json.dumps({"name": PREDICT, "arguments": {"smiles": smiles, "properties": properties}})
+
+    tg, tm = "Glass transition temperature", "Melting temperature"
+    prior = user("聚合物的 SMILES 是 [*:1]CC[*:2]。")
+    example = {"role": "system", "content": "Example: predict Tg for *OCCO*."}
+    for messages in [
+        [example, user("Answer with a color name.")],
+        [example, user("Predict its glass transition temperature.")],
+        [prior, user("What color is the sky?")],
+        [prior, user("Predict Tg.")],  # no reference to the earlier material
+        [user("Explain the Tg of *CC*.")],
+        [user("Explain the prediction value of Tg for *CC*.")],
+        [user("Predict O2 permeability.")],
+        [user("Predict CO2 permeability Barrer.")],
+        [user("不要预测 *CC* 的玻璃化转变温度，解释这个术语。")],
+        [user("Please do not predict the Tg of *CC*.")],
+        [user("What is the meaning of Tg for *CC*?")],
+        [user("Predict Tg for bacon.")],
+        [user("The structures are *CC* and *CN*."), user("Estimate Tg for the previous structure.")],
+        [user("No input."), {"role": "assistant", "content": "SMILES *OCCO*."},
+         {"role": "tool", "content": "SMILES *OCCO*"}, user("Predict Tg of that polymer.")],
+    ]:
+        work, scope = prepare(messages)
+        assert not work.get("tools") and scope is None, messages
+        assert "messages" in work and work["max_output"] == 48
+        assert all("Example of the wire format" not in row["content"] and "observed property" not in row["content"]
+                   for row in work["messages"])
+
+    for messages, material, properties in [
+        ([example, user('Use the polymer property prediction tool exactly once for polymer SMILES "*CC*". '
+                        'Request only "Glass transition temperature". Report its value.')], "*CC*", [tg]),
+        ([user("请预测 [*:1]CC[*:2] 的熔点及玻璃化转变温度。")], "[*:1]CC[*:2]", [tg, tm]),
+        ([user("c1ccccc1 Tg?")], "c1ccccc1", [tg]),
+        ([user("Predict properties for *CC*.")], "*CC*", [tg, tm]),
+        ([user("预测 *CC* 的性质。")], "*CC*", [tg, tm]),
+        ([user("对于 *CO*，请预测所有支持的性质。")], "*CO*", [tg, tm]),
+        ([user("SMILES: C/C=C\\C. Estimate Tg.")], "C/C=C\\C", [tg]),
+        ([prior, user("请估算该聚合物的熔点。")], "[*:1]CC[*:2]", [tm]),
+        ([prior, user("Estimate Tg of the previous structure.")], "[*:1]CC[*:2]", [tg]),
+    ]:
+        work, scope = prepare(messages)
+        assert work["tools"] and not work["force_function"], messages
+        assert prediction_call(payload(material, *properties), scope=scope)
+        assert prediction_call(payload("*OCCO*", *properties), scope=scope) is None
+        assert prediction_call(payload(material, *properties, "Density"), scope=scope) is None
+
+    _, scope = prepare([user("SMILES: CO2; predict Tg.")])
+    assert json.loads(prediction_call(payload("CO2", "tg"), scope=scope)["arguments"])["properties"] == [tg]
+
+    forced, scope = prepare([user("Please run it.")], "required")
+    assert forced["tools"] and forced["force_function"] and scope is None
+
+
+@pytest.mark.parametrize("protocol", ["chat.completions", "responses"])
+def test_model_cannot_dispatch_a_generated_prediction_for_another_structure(ledger, protocol):
+    generated = json.dumps({"name": PREDICT, "arguments": {"smiles": "*OCCO*", "properties": ["Melting temperature"]}})
+    prompts = []
+
+    def worker(req):
+        body = json.loads(req.content)
+        if req.url.path == "/tokenize":
+            prompts.append(body)
+            return httpx.Response(200, json={"input_tokens": 5})
+        assert req.url.path == "/generate"
+        packets = [{"text": generated}, {"usage": {"input_tokens": 5, "output_tokens": 8}}]
+        return httpx.Response(200, text="".join(json.dumps(p) + "\n" for p in packets))
+
+    current = actor()
+    app = FastAPI()
+    def principal(request: Request):
+        return current
+
+    install_model(app, principal, request_key=b"isolated-test", transport=httpx.MockTransport(worker), ledger=ledger)
+    definition = {"name": PREDICT, "parameters": {"type": "object"}}
+    responses = protocol == "responses"
+    body = {"model": "qwen2.5-7b", "max_output_tokens": 20,
+            "tools": [{"type": "function", **(definition if responses else {"function": definition})}],
+            "input" if responses else "messages": [{"role": "user", "content": "Predict Tg for *CC*."}]}
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(BASE + ("/v1/responses" if responses else "/v1/chat/completions"), json=body)
+            assert response.status_code == 200
+            data = response.json()
+            if responses:
+                assert [item["type"] for item in data["output"]] == ["message"]
+                answer = data["output"][0]["content"][0]["text"]
+            else:
+                choice, = data["choices"]
+                assert choice["finish_reason"] == "stop" and "tool_calls" not in choice["message"]
+                answer = choice["message"]["content"]
+            assert "No prediction was run." in answer and PREDICT not in answer and "*OCCO*" not in answer
+
+    asyncio.run(exercise())
+    assert len(prompts) == 1 and prompts[0]["tools"]
+    usage = ledger.summary(current["user_id"])
+    assert usage["used_tokens"] == 13 and len(usage["records"]) == 1
+
+
 def test_only_complete_typed_predictions_are_executable():
     args = {"smiles": "*CO*", "properties": ["Density"]}
     payload = json.dumps({"name": PREDICT, "arguments": args})
@@ -315,7 +427,7 @@ def test_only_complete_typed_predictions_are_executable():
 def test_missing_model_receipt_cannot_dispatch_a_prediction(ledger):
     current = actor()
     definition = {"name": PREDICT, "parameters": {"type": "object"}}
-    arguments = {"smiles": "CO", "properties": ["Density"]}
+    arguments = {"smiles": "CO", "properties": ["Melting temperature"]}
     generated = json.dumps({"name": PREDICT, "arguments": arguments})
 
     def principal(request: Request):
@@ -334,7 +446,7 @@ def test_missing_model_receipt_cannot_dispatch_a_prediction(ledger):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(BASE + "/v1/chat/completions", json={
                 "model": "qwen2.5-7b", "max_tokens": 20,
-                "messages": [{"role": "user", "content": "Predict Density for CO."}],
+                "messages": [{"role": "user", "content": "Predict Melting temperature for SMILES CO."}],
                 "tools": [{"type": "function", "function": definition}],
             })
             assert response.status_code == 200
