@@ -37,7 +37,6 @@
 .ht-s2-structure-summary p b { font-family: var(--font-mono); font-weight: 500; }
 .ht-s2-structure-fields { min-width: 0; border-top: 1px solid var(--panel-line); padding: 12px; }
 .ht-s2-structure-fields[hidden] { display: none; }
-.ht-workbench-page .ht-s2-structure-fields p { margin-bottom: 10px; color: var(--ht-muted); font-size: var(--ht-s0-type-caption); }
 .ht-s2-structure-fields dl { display: grid; gap: 12px; }
 .ht-s2-structure-fields dt { margin-bottom: 4px; color: var(--panel-ink); font-size: var(--ht-s0-type-caption); font-weight: 600; }
 .ht-s2-structure-fields dd { min-width: 0; margin: 0; border: 1px solid var(--panel-line); border-radius: 5px; padding: 8px 10px; background: #fff; }

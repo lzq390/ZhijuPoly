@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, MessagesSquare } from "lucide-react";
 import type { AppShellModuleGroup } from "./sidebar/PlatformSidebar";
-import { ResearchToolThumbnail } from "./ResearchToolThumbnail";
+import { ResearchToolThumbnail, researchPreviewName } from "./ResearchToolThumbnail";
 import "./research-tools.css";
 
 export type ResearchToolsPageProps = {
@@ -233,7 +233,7 @@ export function ResearchToolsPage({ groups, expandedGroupIds, collapsedGroupIds,
                               </span>
                               {active ? <img
                                 className="np-research-tool__animation"
-                                src={`/previews/research-tools/${item.id}.gif`}
+                                src={`/previews/research-tools/${researchPreviewName(item.id)}.gif`}
                                 alt=""
                                 width={360}
                                 height={180}

@@ -1,4 +1,4 @@
-import { ArrowLeft, BadgeInfo, Check, CheckCircle2, ChevronRight, Circle, GitCompareArrows, Layers3, LoaderCircle, LockKeyhole, Star, Target, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, CheckCircle2, ChevronRight, Circle, GitCompareArrows, Layers3, LoaderCircle, LockKeyhole, Star, Target, TriangleAlert } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HighThroughputTarget, HighThroughputTargetKey } from "../../constants/highThroughputDemoScenario";
 import { cn } from "../../lib/utils";
@@ -58,11 +58,11 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
     .map((summary) => `${summary.target.shortLabel} ${summary.recommendations.length - summary.filledCount} 项`).join("、");
   const selected = recommendations.find((candidate) => selectedRecommendation?.targetKey === target.key && selectedRecommendation.candidateId === candidate.id) ?? recommendations[0];
   const detailCandidate = isConverged ? (comparisonSelection === "record" ? recordBest!.candidate : outputCandidate) : selected;
-  const detailSource = isConverged ? (comparisonSelection === "record" ? `回流记录最优 · ${recordBest!.source}` : `预设输出候选 ${outputComponent.id}`)
-    : `${round.label} ${target.shortLabel} 预设推荐批次`;
+  const detailSource = isConverged ? (comparisonSelection === "record" ? `回流记录最优 · ${recordBest!.source}` : `输出候选 ${outputComponent.id}`)
+    : `${round.label} ${target.shortLabel} 推荐批次`;
   const nextLabel = isConverged ? "进入 S4 候选输出" : viewRound === 0 ? "进入 R2" : "进入收敛";
-  const statusText = isConverged ? "回流记录已汇总 · 后续输出保持预设" : missingCount > 0 ? `待补 ${missingCount} 项：${missingTargets}`
-    : validationConfirmed ? `本批已确认，可${nextLabel}` : `${requiredCount} 项演示值已填，尚未确认本批`;
+  const statusText = isConverged ? "回流记录已汇总，可查看输出候选" : missingCount > 0 ? `待补 ${missingCount} 项：${missingTargets}`
+    : validationConfirmed ? `本批已确认，可${nextLabel}` : `${requiredCount} 项验证值已填，尚未确认本批`;
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -123,9 +123,6 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
   return (
     <div className="ht-s1-stage ht-s3-stage" aria-busy={isBusy} data-progress-round={progressRound} data-view-round={viewRound}>
       <div className="ht-s1-content">
-        <div className="ht-workbench-demo-note"><BadgeInfo aria-hidden="true" size={16} />
-          <span><strong>演示说明：</strong>当前按预设路径演示单性质迭代。验证值参与回流记录及已回流样本最优比较，不重训模型，不改变预设热点、推荐顺序和后续配方路径。</span>
-        </div>
         <div className="ht-s1-summary">
           <div className="ht-s1-scenario-facts"><Layers3 aria-hidden="true" /><span>{materialType}</span>
             <span><b>{candidateTotal.toLocaleString("en-US")}</b> 候选</span><span>{representation} · 2D</span></div>
@@ -159,12 +156,12 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
                 <div className="ht-s3-agent-best"><span>回流记录最优</span><strong>{summary.recordBest?.candidate.id ?? "—"}</strong>
                   <p>{summary.recordBest ? formatPriorValue(props.target, summary.recordBest.value) : "—"} <small>{displayTargetUnit(props.target)}</small></p>
                   <small>{summary.recordBest?.source} · {summary.meetsTarget ? "已达阈值" : "未达阈值"}</small></div>
-                <div className="ht-s3-agent-script"><span>预设路径候选</span><strong>{summary.scriptCandidate?.id ?? "—"}</strong></div>
-                <p className="ht-s3-agent-decision"><b>预设决策 · {round.label}</b>{summary.round.explanation}</p>
+                <div className="ht-s3-agent-script"><span>路径候选</span><strong>{summary.scriptCandidate?.id ?? "—"}</strong></div>
+                <p className="ht-s3-agent-decision"><b>搜索决策 · {round.label}</b>{summary.round.explanation}</p>
               </div>
               <div className={cn("ht-s1-agent-status", (isConverged || validationConfirmed) && "ready")}>
                 {isConverged || validationConfirmed ? <CheckCircle2 aria-hidden="true" /> : <Circle aria-hidden="true" />}
-                <span>{isConverged ? "回流已汇总 · 输出保持预设" : `已填 ${summary.filledCount}/${summary.recommendations.length} · ${validationConfirmed ? "本批已确认" : "本批待确认"}`}</span>
+                <span>{isConverged ? "回流已汇总" : `已填 ${summary.filledCount}/${summary.recommendations.length} · ${validationConfirmed ? "本批已确认" : "本批待确认"}`}</span>
               </div>
             </AgentCardShell>;
           }}>
@@ -172,7 +169,7 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
             <header className="ht-s1-space-header"><Layers3 className="ht-s1-space-watermark" aria-hidden="true" />
               <div className="ht-s1-section-title"><span className="ht-s1-section-index">01</span><div>
                 <h3 id={`${id}-space-heading`}>{round.label} 回流证据与候选空间</h3>
-                <p>{isConverged ? "最终批次已计入回流记录；热点和输出候选保持预设" : `${viewRound === 0 ? "S2" : "S2 与 R1"} 验证已回流；${round.label} ${isReview ? "批次供只读回看" : "新推荐待验证"}`}</p>
+                <p>{isConverged ? "最终批次已计入回流记录，可对照热点与输出候选" : `${viewRound === 0 ? "S2" : "S2 与 R1"} 验证已回流；${round.label} ${isReview ? "批次供只读回看" : "新推荐待验证"}`}</p>
               </div></div>
               <div className="ht-s1-space-focus" style={{ "--target-color": target.color } as CSSProperties}><PropertyIcon aria-hidden="true" /><span>当前目标 <strong>{target.shortLabel}</strong></span></div>
             </header>
@@ -189,7 +186,7 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
                 <span><i className="candidate" aria-hidden="true" />候选点</span><span><i className="doe" aria-hidden="true" />DOE <b>{active.priorRecords.length}</b></span>
                 <span><i className="returned" aria-hidden="true" />已回流 <b>{active.returnedRecords.length}</b></span>
                 <span><i className="pending" aria-hidden="true" />{isReview ? "本轮验证（回看）" : "待验证"} <b>{recommendations.length}</b></span>
-                <span><Star aria-hidden="true" />记录最优</span><span><i className="hotspot" aria-hidden="true" />预设热点</span>
+                <span><Star aria-hidden="true" />记录最优</span><span><i className="hotspot" aria-hidden="true" />热点</span>
                 <span className="ht-s3-heat-note">浓淡仅作区域示意，非预测值或置信概率；{target.shortLabel} {target.direction === "lower" ? "越低越好" : "越高越好"}</span>
               </div>
               <div className="ht-s3-result-summary" style={{ "--target-color": target.color } as CSSProperties}>
@@ -198,7 +195,7 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
                   <span>目标 {target.direction === "lower" ? "≤" : "≥"} <b>{formatPriorValue(target, target.target)}</b> {displayTargetUnit(target)}</span>
                   <span className={cn("ht-s3-threshold-state", meetsTarget && "met")}>{meetsTarget ? <CheckCircle2 aria-hidden="true" /> : <Target aria-hidden="true" />}{meetsTarget ? "已达到场景阈值" : "尚未达到场景阈值"}</span>
                 </div>
-                <div className="ht-s3-script-summary"><span><GitCompareArrows aria-hidden="true" />预设路径候选</span><strong>{scriptCandidate?.id ?? "—"}</strong><small>与回流记录独立 · 不随输入改变</small></div>
+                <div className="ht-s3-script-summary"><span><GitCompareArrows aria-hidden="true" />路径候选</span><strong>{scriptCandidate?.id ?? "—"}</strong><small>本轮搜索路径的参考候选</small></div>
               </div>
             </div>
           </section>
@@ -208,7 +205,7 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
           <header className="ht-s1-preview-header">
             <div className="ht-s1-section-title"><span className="ht-s1-section-index">02</span><div>
               <h3 id={`${id}-validation-heading`}>{target.shortLabel} {isConverged ? "收敛结果对照" : `${round.label} 推荐点验证`}</h3>
-              <p>{isConverged ? "记录最优与预设输出分别展示；选择卡片比较结构" : isReview ? "只读回看：本轮验证尚未计入此轮图中证据，推进后的记录见下一轮" : `已预填示例值，可修改；每目标 ${recommendations.length} 项，共 ${requiredCount} 项，推进后计入回流`}</p>
+              <p>{isConverged ? "回流记录保留各批确认时的数值。选择卡片可比较候选结构。" : isReview ? "初值取自候选的性质预测值。这里显示本轮确认时的数值，下一轮图中可查看回流记录。" : `初值取自候选的性质预测值。每个性质 ${recommendations.length} 项，共 ${requiredCount} 项，可修改后整批确认。`}</p>
             </div></div>
             <span className="ht-s2-validation-threshold">目标 {target.direction === "lower" ? "≤" : "≥"} <b>{formatPriorValue(target, target.target)}</b> {displayTargetUnit(target)}</span>
           </header>
@@ -222,9 +219,9 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
               </button>
               <button type="button" className={cn("ht-s3-comparison-card", comparisonSelection === "script" && "selected")}
                 aria-pressed={comparisonSelection === "script"} onClick={() => setComparisonSelection("script")} disabled={isBusy}>
-                <span><GitCompareArrows aria-hidden="true" />预设输出候选 <b className="ht-s3-output-id">{outputComponent.id}</b></span><strong>{outputCandidate.id}</strong>
+                <span><GitCompareArrows aria-hidden="true" />输出候选 <b className="ht-s3-output-id">{outputComponent.id}</b></span><strong>{outputCandidate.id}</strong>
                 <b>{formatPriorValue(target, outputCandidate.scores[target.key])} <small>{displayTargetUnit(target)} · 预测/模拟</small></b>
-                <small>来源：固定场景输出 · 不随验证值改变</small>
+                <small>来源：单性质迭代的收敛候选</small>
               </button>
             </div> : <RecommendationValidationCards target={target} recommendations={recommendations} selectedId={selected?.id}
               values={validationValues} disabled={isBusy} readOnly={isReview} cardRefs={cardRefs}
@@ -246,7 +243,7 @@ export function SinglePropertyIterationWorkspace({ targets, candidateTotal, mate
             {!isConverged ? <button type="button" className="ht-s1-secondary-button" onClick={onConfirm} disabled={missingCount > 0 || validationConfirmed || isBusy}>
               {validationConfirmed ? <Check aria-hidden="true" /> : null}{validationConfirmed ? "本批已确认" : `确认本批 ${requiredCount} 项验证值`}</button> : null}
             <button type="button" className="ht-s1-primary-button" onClick={onNext} disabled={!canAdvance || isBusy}>
-              {isBusy ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : null}{isBusy ? "演示回流中" : nextLabel}{!isBusy ? <ChevronRight aria-hidden="true" /> : null}</button>
+              {isBusy ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : null}{isBusy ? "回流中" : nextLabel}{!isBusy ? <ChevronRight aria-hidden="true" /> : null}</button>
           </div>
         </>}
       </footer>

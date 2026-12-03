@@ -42,6 +42,7 @@ import {
 } from "./pages";
 import {
   canvasModules, getInitialRoute, normalizePath, routeFromPath, pathFromRoute,
+  HIGH_THROUGHPUT_ROUTE, replaceLegacyHighThroughputUrl,
   POLYTAO_ROUTE, HOMOPOLYMER_PREDICTION_ROUTE, LEGACY_POLYTAO_ROUTE,
   DATABASE_FILTER_ROUTE, LEGACY_DATABASE_FILTER_ROUTE, type ActiveModule, type AppRoute
 } from "./routing";
@@ -318,6 +319,7 @@ function AppContent() {
 
   useEffect(() => {
     function handlePopState() {
+      replaceLegacyHighThroughputUrl();
       const route = routeFromPath(window.location.pathname);
       const pathname = window.location.pathname;
       const search = window.location.search;
@@ -772,9 +774,9 @@ function AppContent() {
         },
         {
           id: "highThroughputWorkflowDemo",
-          label: "高通量优化演示",
-          description: "用模拟数据展示 PI 候选空间、单目标 Agent 和配方混合优化闭环。",
-          route: "/high-throughput-workflow-demo",
+          label: "高通量实验优化",
+          description: "探索 PI 候选空间，进行单目标优化和多目标配方优化。",
+          route: HIGH_THROUGHPUT_ROUTE,
           icon: <BarChart3 className="h-4 w-4" />,
           isActive: activeModule === "highThroughputWorkflowDemo",
           onClick: openHighThroughputWorkflowDemo

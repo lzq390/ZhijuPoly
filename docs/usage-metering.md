@@ -31,9 +31,9 @@
 | 单体 DFT | `monomer_dft` |
 | 条件聚合物生成 | `conditional_generation` |
 | Tg 逆向设计 | `reverse_design`、`tg_assistant` |
-| 高通量优化演示 | 暂无观测写入，筛选为空 |
+| 高通量实验优化 | 暂无观测写入，筛选为空 |
 
-两个 MD 模块、两种聚合物生成各自独立；DFT 历史查询属于数据库分析，不与新 DFT 计算合并。高通量优化演示保留侧边栏选项，不生成模拟用量记录。
+两个 MD 模块、两种聚合物生成各自独立；DFT 历史查询属于数据库分析，不与新 DFT 计算合并。高通量实验优化保留侧边栏选项，不生成模拟用量记录。
 
 旧 `database_browser` 记录未保存请求路由，无法可靠区分数据库查询、筛选、分析；与旧 `assistant`、跨模块 `recording_summary`、外部 `openscience` 一样，保留在“全部模块”，显示未归属侧栏模块，不复制到多个分组。后续数据库请求按受控路由记录为 `database_query`（SMILES 查询）、`database_filter`（性质筛选）或 `database_analysis`（其他数据库分析任务）；仅细化观测上下文，不改变路由授权或计次政策中的 `database_browser`。
 

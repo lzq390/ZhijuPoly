@@ -212,7 +212,7 @@ it("retains unattributed legacy records in all modules and allows selecting an e
   fireEvent.click(screen.getByRole("combobox", { name: "功能模块" }));
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["全部模块", ...moduleGroups.map(group => group.label)]);
   expect(screen.queryByRole("option", { name: "未归属侧栏模块" })).toBeNull();
-  fireEvent.click(screen.getByRole("option", { name: "高通量优化演示" }));
+  fireEvent.click(screen.getByRole("option", { name: "高通量实验优化" }));
   await screen.findByText("暂无任务记录。");
   expect(mocks.activity.mock.calls.at(-1)?.slice(0, 2)).toEqual([0, "highThroughputWorkflowDemo"]);
   choose("全部模块");

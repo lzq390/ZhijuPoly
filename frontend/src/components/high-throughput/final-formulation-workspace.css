@@ -7,7 +7,6 @@
 .ht-s6-stage b { font-family: var(--font-mono); font-weight: 600; }
 .ht-s6-stage .ht-s6-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--ht-muted); font-size: var(--ht-s0-type-caption); }
 .ht-s6-caption > svg { width: 14px; height: 14px; color: #496b8f; }
-.ht-s6-stage .ht-workbench-demo-note > svg { width: 16px; height: 16px; }
 .ht-s6-final-layout, .ht-s6-outcome-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; }
 .ht-s6-recipe { display: grid; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #d7e2ef; border-radius: 9px; background: linear-gradient(140deg, #fff, #f6f9fe); }
 .ht-s6-recipe-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
@@ -89,7 +88,7 @@
   .ht-s6-recipe { gap: 20px; padding: 22px; border-radius: 12px; }.ht-s6-recipe-id, .ht-s6-score, .ht-s6-result-status { gap: 10px; }
   .ht-s6-recipe-metrics { gap: 28px; }.ht-s6-score, .ht-s6-result-status { padding-left: 28px; }.ht-s6-result-status svg { width: 21px; height: 21px; }
   .ht-s6-composition { padding-block: 18px; }.ht-s6-ratio-bar { height: 14px; }.ht-s6-composition dl { gap: 12px; margin-top: 16px; }.ht-s6-composition dd { gap: 6px; margin-top: 8px; }.ht-s6-composition dt i { width: 10px; height: 10px; }
-  .ht-s6-stage .ht-s6-caption { gap: 8px; }.ht-s6-caption > svg { width: 18px; height: 18px; }.ht-s6-stage .ht-workbench-demo-note > svg { width: 18px; height: 18px; }
+  .ht-s6-stage .ht-s6-caption { gap: 8px; }.ht-s6-caption > svg { width: 18px; height: 18px; }
   .ht-s6-outcome-grid { gap: 14px; }.ht-s6-outcome { gap: 12px; padding: 16px; border-radius: 11px; }.ht-s6-property-label > svg { width: 18px; height: 18px; }.ht-s6-attainment svg { width: 17px; height: 17px; }
   .ht-s6-source-body { gap: 22px; padding: 22px; }.ht-s6-stage .ht-s6-source-tabs .ht-s1-target-tabs { gap: 16px; }
   .ht-s6-stage .ht-s6-source-tabs .ht-s1-target-tabs button { gap: 10px; padding: 18px; border-radius: 12px; }.ht-s6-source-title { gap: 10px; }.ht-s6-source-title > b { width: 38px; height: 38px; border-radius: 9px; }.ht-s6-source-title > svg { width: 22px; height: 22px; }

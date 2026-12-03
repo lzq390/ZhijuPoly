@@ -33,10 +33,10 @@ describe("HighThroughputWorkflowDemoPage S0", () => {
     });
   });
 
-  it("将场景设置作为独立首阶段，并保留可交互的演示输入", () => {
+  it("将场景设置作为独立首阶段，并保留可交互的场景参数", () => {
     const view = render(<HighThroughputWorkflowDemoPage onBackHome={() => undefined} />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "高通量优化演示" })).not.toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "高通量实验优化" })).not.toBeNull();
     expect(screen.getByRole("heading", { level: 2, name: "材料体系与目标设置" })).not.toBeNull();
     expect(view.container.querySelector(".ht-s0-page")).not.toBeNull();
     const toolbar = view.container.querySelector(".ht-workbench-toolbar");
@@ -53,7 +53,8 @@ describe("HighThroughputWorkflowDemoPage S0", () => {
       "ht-flow-control-bar",
       "ht-scenario-panel",
     ]);
-    expect(screen.getByRole("status").textContent).toContain("固定演示");
+    expect(screen.getByRole("button", { name: "恢复默认场景参数" })).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     expect(screen.getAllByRole("combobox")).toHaveLength(3);
 
     const monomerACount = screen.getByRole("spinbutton", { name: "单体 A 候选数量" });
@@ -73,7 +74,7 @@ describe("HighThroughputWorkflowDemoPage S0", () => {
     fireEvent.click(cteToggle);
     expect(cteToggle.getAttribute("aria-pressed")).toBe("false");
     expect(screen.queryByRole("spinbutton", { name: "CTE 目标值" })).toBeNull();
-    expect(screen.getByText("已选择 3 个目标性质")).not.toBeNull();
+    expect(screen.getByText("已展开 3 项性质的阈值")).not.toBeNull();
   });
 
   it("可恢复默认参数，并通过场景确认进入同款工作台 S1", async () => {
@@ -179,12 +180,13 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
   it("沿用 S0 外框和阶段导航，默认只显示 Agent 紧凑入口", () => {
     const view = enterPriorStage();
     const board = view.container.querySelector(".ht-workbench-board")!;
-    expect(screen.getByRole("heading", { level: 1, name: "高通量优化演示" })).not.toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "高通量实验优化" })).not.toBeNull();
     expect(board.querySelectorAll(".ht-s1-agent-card")).toHaveLength(4);
     expect(board.querySelectorAll(".ht-flow-step")).toHaveLength(7);
     expect(view.container.querySelector(".ht-agent-orbit")).toBeNull();
     expect(view.container.querySelector(".ht-agent-attention-overlay")).toBeNull();
-    expect(screen.getByText(/当前按文件名匹配预设数据，不解析上传内容/)).not.toBeNull();
+    expect(screen.getByText(/按文件名匹配配套数据，不解析上传内容/)).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     expect(board.querySelectorAll(".ht-s1-agent-toggle")).toHaveLength(4);
     expect(board.querySelector(".ht-s1-agent-rail")).toBeNull();
     for (const target of highThroughputDemoScenario.targets) {
@@ -197,19 +199,21 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
       expect(panel.querySelectorAll(".ht-s1-agent-card")).toHaveLength(1);
     }
     expect(screen.queryByRole("button", { name: "查看 Tg Agent" })).toBeNull();
-    expect(screen.queryAllByRole("link", { name: /下载 .* 样例 CSV/ })).toHaveLength(0);
+    const download = screen.getByRole("link", { name: "下载配套 CSV" });
+    expect(download.getAttribute("href")).toBe("/high-throughput-priors/doe_prior_tg.csv");
+    expect(download.getAttribute("download")).toBe("doe_prior_tg.csv");
     expect(board.querySelectorAll(".ht-s1-agent-flyout[hidden]")).toHaveLength(4);
     for (const target of highThroughputDemoScenario.targets) {
       fireEvent.click(screen.getByRole("button", { name: `展开 ${target.shortLabel} Agent` }));
     }
-    expect(screen.queryAllByRole("link", { name: /下载 .* 样例 CSV/ })).toHaveLength(0);
-    expect(screen.getAllByRole("button", { name: /上传样例（/ })).toHaveLength(4);
+    expect(screen.getAllByRole("link", { name: "下载配套 CSV" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /载入数据（/ })).toHaveLength(4);
     for (const target of highThroughputDemoScenario.targets) {
       const panel = screen.getByRole("complementary", { name: `${target.shortLabel} Agent 面板` });
       const actions = panel.querySelector(".ht-s1-upload-actions") as HTMLElement;
       expect(within(panel).queryByRole("link")).toBeNull();
       expect(within(actions).getByRole("button", { name: `上传 CSV（${target.shortLabel}）` })).not.toBeNull();
-      expect(within(actions).getByRole("button", { name: `上传样例（${target.shortLabel}）` })).not.toBeNull();
+      expect(within(actions).getByRole("button", { name: `载入数据（${target.shortLabel}）` })).not.toBeNull();
     }
     expect(board.classList.contains("np-sw-accented-surface")).toBe(true);
     expect(board.querySelectorAll(".ht-s1-agent-flyout.np-sw-accented-surface")).toHaveLength(0);
@@ -318,7 +322,7 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     }
   });
 
-  it("整卡点击不截获上传按钮和文件输入的事件，样例仍只导入对应 Agent", () => {
+  it("整卡点击不截获上传按钮和文件输入的事件，配套数据只导入对应 Agent", () => {
     vi.useFakeTimers();
     enterPriorStage();
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
@@ -329,14 +333,14 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     fireEvent.click(within(panel).getByRole("button", { name: "上传 CSV（Tg）" }).querySelector("svg")!);
     expect(chooseFile).toHaveBeenCalledOnce();
     expect(screen.getByRole("tab", { name: "CTE" }).getAttribute("aria-selected")).toBe("true");
-    expect(within(panel).getByRole("status").textContent).toBe("未上传");
+    expect(within(panel).getByRole("status").textContent).toBe("未载入");
 
-    fireEvent.click(within(panel).getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "载入数据（Tg）" }));
     expect(screen.getByRole("tab", { name: "Tg" }).getAttribute("aria-selected")).toBe("true");
     expect(within(panel).getByRole("status").textContent).toBe("载入中…");
     act(() => vi.advanceTimersByTime(1000));
     expect(within(panel).getByRole("status").textContent).toBe("先验已就绪");
-    expect(within(screen.getByRole("complementary", { name: "CTE Agent 面板" })).getByRole("status").textContent).toBe("未上传");
+    expect(within(screen.getByRole("complementary", { name: "CTE Agent 面板" })).getByRole("status").textContent).toBe("未载入");
     expect(chooseFile).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("tab", { name: "CTE" }));
     fireEvent.click(panel.querySelector(".ht-s1-file-name")!);
@@ -398,11 +402,11 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
       expect(within(panel).getByText("当前查看")).not.toBeNull();
       expect(within(panel).getByText(target.direction === "higher" ? "越高越好" : "越低越好")).not.toBeNull();
       expect(panel.querySelector(".ht-s1-agent-target")?.textContent).toContain(target.unit === "degC" ? "°C" : target.unit);
-      expect(within(panel).getByText("尚未上传先验数据")).not.toBeNull();
+      expect(within(panel).getByText("尚未载入先验数据")).not.toBeNull();
       expect(panel.querySelector(".ht-s1-file-name")).toBeNull();
       expect(panel.textContent).not.toContain(highThroughputDemoScenario.doeCsvFiles[target.key].fileName);
       expect(panel.textContent).not.toContain("12 条 DOE 样本");
-      expect(within(panel).getByRole("status").textContent).toBe("未上传");
+      expect(within(panel).getByRole("status").textContent).toBe("未载入");
     }
   });
 
@@ -425,7 +429,7 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     layout.style.setProperty("--ht-s1-inset-agents", "1");
 
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
     act(() => vi.advanceTimersByTime(1000));
     fireEvent.click(screen.getByRole("button", { name: "展开 Elongation Agent" }));
     expect(screen.getByRole("button", { name: "查看 Tg Agent" })).not.toBeNull();
@@ -501,15 +505,15 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     expect(disconnect).toHaveBeenCalledOnce();
   });
 
-  it("保留原有样例匹配与四份门禁，上传错误就地提示且可重试", () => {
+  it("按文件名匹配配套数据，上传错误就地提示且可重试", () => {
     vi.useFakeTimers();
     const view = enterPriorStage();
     uploadSample("tg", "wrong-name.csv");
-    expect(screen.getByRole("alert").textContent).toContain("文件不匹配");
+    expect(screen.getByRole("alert").textContent).toContain("文件名不匹配");
     const agent = screen.getByRole("complementary", { name: "Tg Agent 面板" });
     expect(agent.querySelector(".ht-s1-file-name")?.textContent).toBe("wrong-name.csv");
-    expect(within(agent).getByText("请重新上传或使用样例")).not.toBeNull();
-    expect(agent.textContent).not.toContain("已上传");
+    expect(within(agent).getByText("请重新上传或载入配套数据")).not.toBeNull();
+    expect(agent.textContent).not.toContain("已载入");
     expect(agent.textContent).not.toContain("12 条 DOE 样本");
     expect(screen.queryByRole("table")).toBeNull();
     uploadSample("tg");
@@ -532,7 +536,7 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     fireEvent.click(next);
     expect(screen.getByRole("button", { name: "返回 S0 场景设置" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "重新上传 CSV（Tg）" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getAllByRole("button", { name: /上传样例（/ }).every((button) => button.hasAttribute("disabled"))).toBe(true);
+    expect(screen.getAllByRole("button", { name: /载入数据（/ }).every((button) => button.hasAttribute("disabled"))).toBe(true);
     expect(screen.getByRole("button", { name: "正在生成先验热点" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("tab", { name: "Modulus" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(agent.querySelector(".ht-s1-agent-card")!);
@@ -552,48 +556,48 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     expect(view.container.querySelector(".ht-property-space-backdrop")?.getAttribute("fill")).toBe("#fbfdff");
   });
 
-  it.each(["CSV", "样例"])("%s 入口明确区分未上传、载入中与已上传，重置后清除文件信息", (source) => {
+  it.each(["CSV", "配套数据"])("%s 入口明确区分未载入、载入中与已载入，重置后清除文件信息", (source) => {
     vi.useFakeTimers();
     enterPriorStage();
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
     const agent = screen.getByRole("complementary", { name: "Tg Agent 面板" });
     expect(agent.querySelector(".ht-s1-upload-area.pending")).not.toBeNull();
-    expect(within(agent).getByText("尚未上传先验数据")).not.toBeNull();
-    expect(within(agent).getByText("上传 CSV 或使用样例")).not.toBeNull();
+    expect(within(agent).getByText("尚未载入先验数据")).not.toBeNull();
+    expect(within(agent).getByText("上传 CSV 或载入配套数据")).not.toBeNull();
     expect(agent.querySelector(".ht-s1-file-name")).toBeNull();
-    expect(within(agent).getByRole("status").textContent).toBe("未上传");
+    expect(within(agent).getByRole("status").textContent).toBe("未载入");
 
     if (source === "CSV") uploadSample("tg");
-    else fireEvent.click(within(agent).getByRole("button", { name: "上传样例（Tg）" }));
+    else fireEvent.click(within(agent).getByRole("button", { name: "载入数据（Tg）" }));
     expect(agent.querySelector(".ht-s1-upload-area.loading")).not.toBeNull();
     expect(agent.querySelector(".ht-s1-file-name")?.textContent).toBe("doe_prior_tg.csv");
     expect(within(agent).getByText("正在准备先验数据")).not.toBeNull();
     expect(within(agent).getByRole("status").textContent).toBe("载入中…");
-    expect(agent.textContent).not.toContain("已上传");
+    expect(agent.textContent).not.toContain("已载入");
     expect(agent.textContent).not.toContain("12 条 DOE 样本");
 
     act(() => vi.advanceTimersByTime(1000));
     expect(agent.querySelector(".ht-s1-upload-area.ready")).not.toBeNull();
-    expect(within(agent).getByText("已上传 · 12 条 DOE 样本")).not.toBeNull();
+    expect(within(agent).getByText("已载入 · 12 条 DOE 样本")).not.toBeNull();
     expect(within(agent).getByRole("status").textContent).toBe("先验已就绪");
-    expect(within(agent).queryByText("尚未上传先验数据")).toBeNull();
+    expect(within(agent).queryByText("尚未载入先验数据")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "重置 S1 上传数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "重置 S1 先验数据" }));
     expect(agent.querySelector(".ht-s1-upload-area.pending")).not.toBeNull();
     expect(agent.querySelector(".ht-s1-file-name")).toBeNull();
-    expect(within(agent).getByRole("status").textContent).toBe("未上传");
-    expect(agent.textContent).not.toContain("已上传");
+    expect(within(agent).getByRole("status").textContent).toBe("未载入");
+    expect(agent.textContent).not.toContain("已载入");
     expect(agent.textContent).not.toContain("12 条 DOE 样本");
   });
 
-  it("上传样例无需选择文件，逐个载入对应先验并满足四份门禁", () => {
+  it("载入配套数据无需选择文件，逐个载入对应先验并满足四份门禁", () => {
     vi.useFakeTimers();
     const view = enterPriorStage();
     for (const [index, target] of highThroughputDemoScenario.targets.entries()) {
       fireEvent.click(screen.getByRole("button", { name: `展开 ${target.shortLabel} Agent` }));
       const input = screen.getByLabelText(`上传 ${target.shortLabel} CSV 文件`);
       const picker = vi.spyOn(input, "click");
-      const sample = screen.getByRole("button", { name: `上传样例（${target.shortLabel}）` });
+      const sample = screen.getByRole("button", { name: `载入数据（${target.shortLabel}）` });
       fireEvent.click(sample);
       expect(picker).not.toHaveBeenCalled();
       picker.mockRestore();
@@ -614,38 +618,38 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     expect(screen.getByRole("button", { name: "确认先验，进入 S2" }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("样例可修复上传错误，后续手动上传不会被未完成的样例覆盖", () => {
+  it("载入配套数据可修复文件选择错误，未完成的载入不会覆盖后续上传", () => {
     vi.useFakeTimers();
     enterPriorStage();
     uploadSample("tg", "wrong.csv");
     expect(screen.getByRole("alert")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
     expect(screen.queryByRole("alert")).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.getByText("先验已就绪")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
     act(() => vi.advanceTimersByTime(400));
     uploadSample("tg", "newer-file.csv");
     act(() => vi.advanceTimersByTime(1500));
-    expect(screen.getByRole("alert").textContent).toContain("文件不匹配");
+    expect(screen.getByRole("alert").textContent).toContain("文件名不匹配");
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("先验已就绪")).toBeNull();
   });
 
-  it("样例状态在收起后保留，重置和卸载都取消尚未完成的载入", () => {
+  it("配套数据在收起后保留，重置和卸载都取消尚未完成的载入", () => {
     vi.useFakeTimers();
     const view = enterPriorStage();
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
     fireEvent.click(screen.getByRole("button", { name: "收起 Tg Agent" }));
     act(() => vi.advanceTimersByTime(1000));
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
     expect(screen.getByText("先验已就绪")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
-    fireEvent.click(screen.getByRole("button", { name: "重置 S1 上传数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "重置 S1 先验数据" }));
     act(() => vi.advanceTimersByTime(1500));
     expect(screen.queryByText("先验已就绪")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "上传样例（Tg）" }));
+    fireEvent.click(screen.getByRole("button", { name: "载入数据（Tg）" }));
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -659,15 +663,15 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "展开 Tg Agent" }));
     expect(screen.getByText("先验已就绪")).not.toBeNull();
     uploadSample("cte");
-    fireEvent.click(screen.getByRole("button", { name: "重置 S1 上传数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "重置 S1 先验数据" }));
     act(() => vi.advanceTimersByTime(2000));
     expect(screen.queryByText("先验已就绪")).toBeNull();
-    expect(screen.getAllByText("未上传")).toHaveLength(4);
+    expect(screen.getAllByText("未载入")).toHaveLength(4);
     expect(screen.getByRole("button", { name: "确认先验，进入 S2" }).hasAttribute("disabled")).toBe(true);
   });
 
   // Full workflow rendering is CPU-bound in jsdom; keep CI headroom without changing assertions or fake timers.
-  it("内部滚动壳兼容 S2–S6，保留原有确认门禁与完整演示路径", { timeout: 30000 }, () => {
+  it("内部滚动壳兼容 S2–S6，保留原有确认门禁与完整优化流程", { timeout: 30000 }, () => {
     vi.useFakeTimers();
     const view = enterPriorStage();
     const scrollRegion = view.container.querySelector<HTMLElement>(".ht-scroll-region")!;
@@ -681,13 +685,14 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     for (let step = 0; step < highThroughputDemoScenario.formulation.searchSteps.length + 6 && stage() !== "S6"; step += 1) {
       const previous = stage()!;
       visited.add(previous);
+      expect(view.container.textContent).not.toContain("演示");
+      expect(view.container.querySelector('[aria-label*="演示"]')).toBeNull();
       expect(view.container.querySelector(".ht-scroll-region")).toBe(scrollRegion);
       expect(scrollRegion.querySelector(".ht-docx-board")).not.toBeNull();
+      expect(Boolean(view.container.querySelector(".ht-workbench-toolbar"))).toBe(previous !== "S4");
       if (previous === "S2" || previous === "S3" || previous === "S4") {
-        expect(view.container.querySelector(".ht-workbench-toolbar")).not.toBeNull();
         expect(view.container.querySelectorAll(".ht-property-grid-detail")).toHaveLength(1);
       } else {
-        expect(view.container.querySelector(".ht-workbench-toolbar")).not.toBeNull();
         expect(view.container.querySelector(".ht-property-grid-detail")).toBeNull();
       }
       const confirm = screen.queryByRole("button", { name: previous === "S2" || previous === "S3" ? /^确认本批 [84] 项验证值$/ : /^确认本步 4 项验证值$/ });
@@ -708,6 +713,7 @@ describe("HighThroughputWorkflowDemoPage S1", { timeout: 30000 }, () => {
     }
     expect([...visited]).toEqual(["S2", "S3", "S4", "S5"]);
     expect(stage()).toBe("S6");
+    expect(view.container.textContent).not.toContain("演示");
     expect(view.container.querySelectorAll(".ht-scroll-region")).toHaveLength(1);
     expect(view.container.querySelector(".ht-scroll-region")).toBe(scrollRegion);
   });

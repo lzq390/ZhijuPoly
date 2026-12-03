@@ -40,6 +40,33 @@ class HandoffPackageTests(unittest.TestCase):
                     self.assertIn(target.relative_to(package.ROOT).as_posix(), selected)
         self.assertGreater(imports, 0)
 
+    def test_doe_csv_downloads_at_both_paths_use_only_the_handoff_kit(self):
+        selected = package.selected_files(package.ROOT)
+        directories = ('demo-data', 'high-throughput-priors')
+        downloads = package.ROOT / 'frontend/public/high-throughput-priors'
+        expected = {path.name for path in downloads.glob('*.csv')}
+        self.assertEqual(set(package.DOE_PRIOR_FILES), expected)
+        for directory in directories:
+            self.assertFalse(any(name.startswith(f'frontend/public/{directory}/') for name in selected))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'kit/public'
+            (source / 'demo-data').mkdir(parents=True)
+            public = root / 'stage/frontend/public'
+            for directory in directories:
+                (public / directory).mkdir(parents=True)
+                (public / directory / 'old-source.csv').write_text('previous snapshot')
+            for name in expected:
+                (source / 'demo-data' / name).write_text('handoff fixture for ' + name)
+                (public / 'high-throughput-priors' / name).write_text('source data')
+            package.copy_public_assets(source, public)
+            for directory in directories:
+                downloads = public / directory
+                self.assertEqual({path.name for path in downloads.iterdir()}, expected)
+                for name in expected:
+                    self.assertEqual((downloads / name).read_bytes(), (source / 'demo-data' / name).read_bytes())
+
     def test_shared_ui_specs_keep_an_explicit_source_boundary(self):
         expected = {'polymer_md/user_configuration.json', 'polymer_md/capability_catalog.json'}
         with tempfile.TemporaryDirectory() as tmp:
@@ -822,19 +849,21 @@ assert.throws(() => assert.equal(missingInitial.focusInDrawer, true));
                 with self.assertRaisesRegex(package.PackagingError, 'scenario/asset'):
                     package.check_kit(kit)
 
-    def test_vite_composition_supplies_explicit_scenario_factory(self):
-        source = "export default ({mode}) => ({plugins:[handoffPlugin({ httpFixtures: mode === 'handoff-fixtures' })]});"
-        result = package.wire_handoff_fixture_factory(source)
-        self.assertEqual(result.count('fixtureFactory: createHandoffMockFetch'), 1)
-        self.assertIn('import { createHandoffMockFetch } from "./build/handoff-fixtures.mjs";', result)
-        self.assertIn("httpFixtures: mode === 'handoff-fixtures'", result)
+    def test_handoff_plugin_precedes_current_vite_plugins_and_keeps_their_order(self):
+        current = (package.ROOT / 'frontend/vite.config.ts').read_text()
+        for original in (current, current.replace('plugins: [mcpProxy, react()', 'plugins: [react()')):
+            result = package.insert_handoff_vite_plugin(original)
+            self.assertEqual(result.count('fixtureFactory: createHandoffMockFetch'), 1)
+            self.assertIn('import { createHandoffMockFetch } from "./build/handoff-fixtures.mjs";', result)
+            plugin = ('handoffMode && handoffPlugin({ httpFixtures: mode === "handoff-fixtures", '
+                      'fixtureFactory: createHandoffMockFetch }), ')
+            self.assertIn('plugins: [' + plugin, result)
+            self.assertTrue(result.replace(plugin, '').endswith(original))
 
-    def test_vite_composition_rejects_missing_or_ambiguous_plugin_anchor(self):
-        with self.assertRaises(package.PackagingError):
-            package.wire_handoff_fixture_factory('export default {};')
-        repeated = "handoffPlugin({ httpFixtures: true });handoffPlugin({ httpFixtures: false });"
-        with self.assertRaises(package.PackagingError):
-            package.wire_handoff_fixture_factory(repeated)
+    def test_vite_composition_rejects_missing_or_ambiguous_plugin_array(self):
+        for config in ('export default {};', 'plugins: [first()],\nplugins: [second()]'):
+            with self.assertRaisesRegex(package.PackagingError, 'one Vite plugins array'):
+                package.insert_handoff_vite_plugin(config)
 
 if __name__ == '__main__':
     unittest.main()

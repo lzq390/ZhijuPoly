@@ -12,7 +12,7 @@ const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("b
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const tick = (ms = 1400) => act(() => vi.advanceTimersByTime(ms));
 const next = () => fireEvent.click(document.querySelector<HTMLButtonElement>(".ht-s5-footer .ht-s1-primary-button")!);
-const field = (id = "mix-1", target = "Tg") => screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${target} 演示验证值` });
+const field = (id = "mix-1", target = "Tg") => screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${target} 验证值` });
 const viewedStep = () => document.querySelector(".ht-s5-step-nav [aria-pressed='true']")?.getAttribute("data-step");
 
 function Harness({ initialStep = 0, busy = false }: { initialStep?: number; busy?: boolean }) {
@@ -25,7 +25,7 @@ function Harness({ initialStep = 0, busy = false }: { initialStep?: number; busy
   return <div className="ht-workbench-page"><main className="ht-scroll-region"><RatioSearchWorkspace targets={scenario.targets} progressStep={progress} viewStep={view} onViewStep={setView}
     validationValues={values} confirmations={confirmations} onValidationValueChange={(key, value) => { setValues((all) => ({ ...all, [mixId]: { ...all[mixId], [key]: value } })); setConfirmations((all) => ({ ...all, [mixId]: false })); }}
     onConfirm={() => setConfirmations((all) => ({ ...all, [mixId]: true }))} onBack={vi.fn()} onNext={() => { setProgress(progress + 1); setView(progress + 1); }}
-    canAdvance={progress === 0 || Boolean(confirmations[mixId]) && ratioValidationMissingCount(mixId, values) === 0} transitionMessage={busy ? "正在演示验证回流" : null} /></main></div>;
+    canAdvance={progress === 0 || Boolean(confirmations[mixId]) && ratioValidationMissingCount(mixId, values) === 0} transitionMessage={busy ? "正在回流验证记录" : null} /></main></div>;
 }
 
 function enterS5() {
@@ -33,7 +33,7 @@ function enterS5() {
   // The S0 threshold must appear everywhere in S5, not the scene's baked-in target.
   fireEvent.change(screen.getByLabelText("Tg 目标值"), { target: { value: "310" } });
   click("确认场景设置，进入 S1");
-  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`上传样例（${target.shortLabel}）`); }
+  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`载入数据（${target.shortLabel}）`); }
   tick(1000); click("确认先验，进入 S2"); tick(900);
   click("确认本批 8 项验证值"); click("进入 S3"); tick();
   click("确认本批 8 项验证值"); click("进入 R2"); tick();
@@ -46,7 +46,7 @@ describe("S5 配比搜索工作台", () => {
   it("起点无伪输入，固定组分、四目标权重与图表说明完整", () => {
     const view = render(<Harness />);
     expect(screen.queryByRole("spinbutton")).toBeNull(); expect(button("开始邻域搜索").disabled).toBe(false);
-    expect(screen.getByText(/不重算得分、接受概率或决策/)).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     const pool = view.container.querySelector(".ht-s5-components")!;
     for (const component of scenario.formulation.components) expect(pool.textContent).toContain(component.candidateId);
     expect(within(pool as HTMLElement).getByText("30%")).not.toBeNull();
@@ -57,17 +57,18 @@ describe("S5 配比搜索工作台", () => {
   it("预填四项仍需确认；修改取消确认，空值就地报错并阻断", () => {
     render(<Harness initialStep={1} />);
     expect(screen.getAllByRole("spinbutton")).toHaveLength(4);
-    expect(button("进入 T2 继续爬升").disabled).toBe(true);
-    click("确认本步 4 项验证值"); expect(button("进入 T2 继续爬升").disabled).toBe(false);
+    expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
+    click("确认本步 4 项验证值"); expect(button("进入 T2 调整刚性组分").disabled).toBe(false);
     fireEvent.change(field(), { target: { value: "" } });
     expect(field().getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert").textContent).toBe("请输入有限数值");
-    expect(button("确认本步 4 项验证值").disabled).toBe(true); expect(button("进入 T2 继续爬升").disabled).toBe(true);
+    expect(button("确认本步 4 项验证值").disabled).toBe(true); expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
     fireEvent.change(field(), { target: { value: "999" } });
-    expect(button("确认本步 4 项验证值").disabled).toBe(false); expect(button("进入 T2 继续爬升").disabled).toBe(true);
-    expect(screen.getByLabelText("T1 预设决策").textContent).toContain("待确认后展示");
+    expect(button("确认本步 4 项验证值").disabled).toBe(false); expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
+    expect(screen.getByLabelText("T1 搜索决策").textContent).toContain("待确认验证值");
     click("确认本步 4 项验证值"); next(); expect(viewedStep()).toBe("2");
-    click("查看 T1 高温接受"); expect(screen.queryByRole("spinbutton")).toBeNull();
+    click("查看 T1 高温扰动"); expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.getByText(/初值按默认目标值和该配比的性质达成率估算。这里显示本步确认时的数值/)).not.toBeNull();
     expect(document.querySelector(".ht-s5-readonly-value")?.textContent).toContain("999");
   });
   it("摘要数据与中文单位分离，回看保留完整长数值", () => {
@@ -80,15 +81,15 @@ describe("S5 配比搜索工作台", () => {
     fireEvent.change(field(), { target: { value: "" } });
     expect(tokens(".ht-s1-summary .ht-s5-status")).toEqual(["T1", "1"]);
     fireEvent.change(field(), { target: { value: "1e24" } });
-    click("确认本步 4 项验证值"); next(); click("查看 T1 高温接受");
+    click("确认本步 4 项验证值"); next(); click("查看 T1 高温扰动");
     expect(view.container.querySelector(".ht-s5-readonly-value b")?.textContent).toBe((1e24).toLocaleString("en-US"));
     expect(view.container.querySelector(".ht-s5-readonly-value > span")?.textContent).toBe("°C");
     expect(tokens(".ht-s5-status").every((text) => !/[\u4e00-\u9fff]/.test(text ?? ""))).toBe(true);
   });
   it("已完成步骤只读回看、未来禁用，键盘切换后可返回当前步骤", () => {
     render(<Harness initialStep={3} />);
-    expect(button("查看 T4 锁定候选").disabled).toBe(true);
-    fireEvent.keyDown(button("查看 T3 低温拒绝"), { key: "Home" });
+    expect(button("查看 T4 末轮验证").disabled).toBe(true);
+    fireEvent.keyDown(button("查看 T3 低温扰动"), { key: "Home" });
     expect(viewedStep()).toBe("0"); expect(document.activeElement).toBe(button("查看 T0 初始化"));
     expect(screen.queryByRole("button", { name: "返回 S4 候选输出" })).toBeNull();
     expect(screen.queryByRole("button", { name: "确认本步 4 项验证值" })).toBeNull();
@@ -98,12 +99,14 @@ describe("S5 配比搜索工作台", () => {
     expect(screen.getByRole("img", { name: /T1 配比搜索投影/ }).getAttribute("aria-label")).not.toContain("mix-6");
     click("返回当前步骤"); expect(viewedStep()).toBe("3"); expect(screen.getAllByRole("spinbutton")).toHaveLength(4);
   });
-  it("确认拒绝后保留 mix-4；温度、分差、概率均明确为预设", () => {
+  it("确认拒绝后保留 mix-4，列出决策与接受概率", () => {
     render(<Harness initialStep={3} />); click("确认本步 4 项验证值");
     expect(screen.getByLabelText("决策后保留 mix-4")).not.toBeNull();
-    const decision = screen.getByLabelText("T3 预设决策");
+    const decision = screen.getByLabelText("T3 搜索决策");
     expect(decision.textContent).toContain("拒绝邻域解"); expect(decision.textContent).toContain("16%");
-    expect(screen.getByRole("img", { name: /T3 配比搜索投影/ }).getAttribute("aria-label")).toContain("mix-6 预设拒绝");
+    expect(screen.getByRole("img", { name: /T3 配比搜索投影/ }).getAttribute("aria-label")).toContain("mix-6 已拒绝");
+    next();
+    expect(screen.getByText(/初值取自该配比的性质预测值/)).not.toBeNull();
   });
   it("过渡锁定输入、步骤、确认、返回和推进", () => {
     const view = render(<Harness initialStep={2} busy />);
@@ -123,7 +126,7 @@ describe("S5 配比搜索工作台", () => {
     scroll.scrollTop = 300;
     click("确认本步 4 项验证值"); next();
     expect(scroll.scrollTop).toBe(188);
-    expect(document.activeElement).toBe(button("查看 T2 继续爬升"));
+    expect(document.activeElement).toBe(button("查看 T2 调整刚性组分"));
     expect(document.documentElement.scrollTop).toBe(0);
     view.unmount(); expect(scroll.style.getPropertyValue("--ht-s5-footer-height")).toBe("");
   });
@@ -139,14 +142,14 @@ describe("S5 配比搜索工作台", () => {
     expect(document.querySelector(".ht-s5-field-threshold")?.textContent).toContain("°C");
     fireEvent.change(field(), { target: { value: "500" } }); click("确认本步 4 项验证值");
     click("返回 S4 候选输出"); click("进入 S5 多目标配比搜索"); tick(900);
-    expect(viewedStep()).toBe("1"); expect(field().value).toBe("500"); expect(button("进入 T2 继续爬升").disabled).toBe(false);
-    next(); expect(button("重演 S5").disabled).toBe(true); tick(700);
-    click("查看 T1 高温接受"); expect(screen.queryByRole("button", { name: "重演 S5" })).toBeNull(); click("返回当前步骤");
+    expect(viewedStep()).toBe("1"); expect(field().value).toBe("500"); expect(button("进入 T2 调整刚性组分").disabled).toBe(false);
+    next(); expect(button("重置 S5").disabled).toBe(true); tick(700);
+    click("查看 T1 高温扰动"); expect(screen.queryByRole("button", { name: "重置 S5" })).toBeNull(); click("返回当前步骤");
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    click("重演 S5"); expect(viewedStep()).toBe("2");
-    confirm.mockReturnValue(true); click("重演 S5"); expect(viewedStep()).toBe("0");
+    click("重置 S5"); expect(viewedStep()).toBe("2");
+    confirm.mockReturnValue(true); click("重置 S5"); expect(viewedStep()).toBe("0");
     click("开始邻域搜索"); tick(700); expect(field().value).toBe(buildInitialRatioValidationValues()["mix-1"].tg);
-    expect(button("进入 T2 继续爬升").disabled).toBe(true);
+    expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
     click("返回 S4 候选输出"); click("返回 S3 收敛对照"); click("返回 S2 推荐验证"); click("返回 S1 先验导入");
     expect(button("确认先验，进入 S2").disabled).toBe(false);
   });
@@ -157,19 +160,19 @@ describe("S5 配比搜索工作台", () => {
     click("确认本批 8 项验证值"); click("进入 S3"); tick();
     click("确认本批 8 项验证值"); click("进入 R2"); tick(); click("确认本批 4 项验证值"); click("进入收敛"); tick();
     click("进入 S4 候选输出"); tick(900); click("进入 S5 多目标配比搜索"); tick(900);
-    expect(viewedStep()).toBe("0"); click("开始邻域搜索"); tick(700); expect(field().value).toBe("501"); expect(button("进入 T2 继续爬升").disabled).toBe(true);
+    expect(viewedStep()).toBe("0"); click("开始邻域搜索"); tick(700); expect(field().value).toBe("501"); expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
   });
   it.each(["S0 参数不变", "S0 参数变化", "S1 上传失败", "S3 重演"])("%s 正确管理 S5 进度与历史输入", (action) => {
     enterS5(); click("开始邻域搜索"); tick(700); fireEvent.change(field(), { target: { value: "502" } }); click("确认本步 4 项验证值"); next(); tick(700);
     click("返回 S4 候选输出"); click("返回 S3 收敛对照");
     if (action === "S3 重演") {
-      vi.spyOn(window, "confirm").mockReturnValue(true); click("重演 S3");
+      vi.spyOn(window, "confirm").mockReturnValue(true); click("重置 S3");
     } else {
       click("返回 S2 推荐验证"); click("返回 S1 先验导入");
       if (action === "S1 上传失败") {
         click("展开 Tg Agent"); fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["bad"], "bad.csv")] } });
         expect(button("确认先验，进入 S2").disabled).toBe(true);
-        click("上传样例（Tg）"); tick(1000);
+        click("载入数据（Tg）"); tick(1000);
       } else {
         click("返回 S0 场景设置");
         if (action === "S0 参数变化") fireEvent.change(screen.getByLabelText("Tg 目标值"), { target: { value: "311" } });
@@ -185,9 +188,9 @@ describe("S5 配比搜索工作台", () => {
     }
     click("进入 S4 候选输出"); tick(900); click("进入 S5 多目标配比搜索"); tick(900);
     if (action === "S0 参数不变") {
-      expect(viewedStep()).toBe("2"); click("查看 T1 高温接受"); expect(document.querySelector(".ht-s5-readonly-value")?.textContent).toContain("502");
+      expect(viewedStep()).toBe("2"); click("查看 T1 高温扰动"); expect(document.querySelector(".ht-s5-readonly-value")?.textContent).toContain("502");
     } else {
-      expect(viewedStep()).toBe("0"); click("开始邻域搜索"); tick(700); expect(field().value).toBe("502"); expect(button("进入 T2 继续爬升").disabled).toBe(true);
+      expect(viewedStep()).toBe("0"); click("开始邻域搜索"); tick(700); expect(field().value).toBe("502"); expect(button("进入 T2 调整刚性组分").disabled).toBe(true);
     }
   }, 30000); // Revisit S0/S1 and replay through S5 under full-suite CI load.
 });

@@ -56,6 +56,7 @@ EXTERNAL_FIXTURES = {
 # Public UI specifications retain their import paths; never copy this package's
 # Python executors, local runtime state or other unreviewed data alongside them.
 SOURCE_DEPENDENCIES = ('polymer_md/user_configuration.json', 'polymer_md/capability_catalog.json')
+DOE_PRIOR_FILES = tuple(f'doe_prior_{target}.csv' for target in ('tg', 'cte', 'elongation', 'modulus'))
 TEXT_SUFFIXES = {'.ts', '.tsx', '.js', '.mjs', '.cjs', '.css', '.json', '.html', '.md', '.txt', '.csv', '.patch'}
 HANDOFF_ENV = ('VITE_HANDOFF_MOCK=true\nVITE_API_BASE_URL=/api/v1\nVITE_AGENT_WORKSPACE_URL=\n'
                'VITE_STRUCTURE_EDITOR_ENGINE=react\nVITE_DEV_GPU_SESSION_CONTROL=false\n'
@@ -138,7 +139,8 @@ def check_kit(kit: Path) -> None:
                  'assets/source/highThroughputDoePiRows.ts',
                  'assets/public/handoff/downloads/dft-bundle.zip',
                  'assets/public/handoff/downloads/results.zip',
-                 'assets/public/handoff/downloads/scientific_result.json'):
+                 'assets/public/handoff/downloads/scientific_result.json',
+                 *(f'assets/public/demo-data/{name}' for name in DOE_PRIOR_FILES)):
         if not contained_path(kit / name, kit).is_file():
             raise PackagingError('Complete handoff scenario/asset input is missing: ' + name)
     for path in regular_files(kit):
@@ -190,8 +192,7 @@ def selected_files(root: Path) -> dict[str, Path]:
                     continue
                 if path.name.endswith('.d.ts') and path.with_name(path.name[:-5] + '.ts').exists():
                     continue
-            if directory == 'public' and ('pdf-similarity' in rel.parts or 'demo-data' in rel.parts
-                                          or 'samples' in rel.parts):
+            if directory == 'public' and {'pdf-similarity', 'demo-data', 'samples', 'high-throughput-priors'}.intersection(rel.parts):
                 continue
             add(path)
     for name in ROOT_FILES:
@@ -401,16 +402,30 @@ def adapt_workbench_verifiers(frontend: Path) -> None:
                   'checkDrawerReversal(page, { workspace: ".np-monomer-retrosynthesis .np-sw-workspace", drawer: ".np-sw-drawer",')
 
 
-def wire_handoff_fixture_factory(config: str) -> str:
-    pattern = r"handoffPlugin\(\{\s*httpFixtures:\s*([^}]+)\}\)"
-    matches = list(re.finditer(pattern, config))
-    if len(matches) != 1:
-        raise PackagingError('Expected one handoff fixture plugin composition point')
-    match = matches[0]
-    options = match.group(1).strip()
-    replacement = 'handoffPlugin({ httpFixtures: ' + options + ', fixtureFactory: createHandoffMockFetch })'
-    return ('import { createHandoffMockFetch } from "./build/handoff-fixtures.mjs";\n'
-            + config[:match.start()] + replacement + config[match.end():])
+def insert_handoff_vite_plugin(config: str) -> str:
+    plugin = ('handoffMode && handoffPlugin({ httpFixtures: mode === "handoff-fixtures", '
+              'fixtureFactory: createHandoffMockFetch }), ')
+    config, count = re.subn(r'(?m)^([ \t]*plugins:\s*\[)', lambda match: match[0] + plugin, config)
+    if count != 1:
+        raise PackagingError('Expected one Vite plugins array for the handoff adapter')
+    return ('import { handoffPlugin } from "./build/handoff";\n'
+            'import { createHandoffMockFetch } from "./build/handoff-fixtures.mjs";\n' + config)
+
+
+def copy_public_assets(source: Path, destination: Path) -> None:
+    # A resumed snapshot may contain DOE files taken before both paths were excluded.
+    for directory in ('demo-data', 'high-throughput-priors'):
+        prior = destination / directory
+        if prior.exists():
+            shutil.rmtree(prior)
+    for path in regular_files(source):
+        target = destination / path.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+    current = destination / 'high-throughput-priors'
+    current.mkdir(exist_ok=True)
+    for name in DOE_PRIOR_FILES:
+        shutil.copyfile(source / 'demo-data' / name, current / name)
 
 
 def adapt(stage: Path, kit: Path, run: Path) -> None:
@@ -437,10 +452,7 @@ def adapt(stage: Path, kit: Path, run: Path) -> None:
         target = frontend / path.relative_to(kit / 'overlay')
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
-    for path in regular_files(kit / 'assets/public'):
-        target = frontend / 'public' / path.relative_to(kit / 'assets/public')
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
+    copy_public_assets(kit / 'assets/public', frontend / 'public')
     source_assets = kit / 'assets/source'
     if source_assets.exists():
         for path in [source_assets / 'highThroughputDoePiRows.ts']:
@@ -491,9 +503,7 @@ def adapt(stage: Path, kit: Path, run: Path) -> None:
 // Start transport''' + body + '\n}\nvoid bootstrapHandoff();\n')
     vite = frontend / 'vite.config.ts'
     value = vite.read_text()
-    value = 'import { handoffPlugin } from "./build/handoff";\n' + value
     value = value.replace('const env = loadEnv(', 'const handoffMode = mode === "handoff" || mode === "handoff-fixtures";\n  const env = loadEnv(', 1)
-    value = value.replace('plugins: [react(),', 'plugins: [handoffMode && handoffPlugin({ httpFixtures: mode === "handoff-fixtures" }), react(),', 1)
     value = value.replace('      proxy\n', '      proxy: handoffMode ? undefined : proxy\n')
     # Define literals make caller environment variables unable to re-enable remote services.
     value = value.replace('    resolve: { alias:', '''    define: handoffMode ? {
@@ -504,7 +514,7 @@ def adapt(stage: Path, kit: Path, run: Path) -> None:
       "import.meta.env.VITE_ONLINE_KNOWLEDGE_MODEL": JSON.stringify("synthetic-model")
     } : undefined,
     resolve: { alias:''', 1)
-    vite.write_text(wire_handoff_fixture_factory(value))
+    vite.write_text(insert_handoff_vite_plugin(value))
     package = json.loads((frontend / 'package.json').read_text())
     keep = {'postinstall', 'verify:ketcher-patches', 'test', 'test:pages', 'test:pages:focus',
             'test:pages:states', 'test:retrosynthesis-browser', 'test:structure-resources', 'test:ketcher-worker',

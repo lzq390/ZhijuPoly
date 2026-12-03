@@ -1,6 +1,6 @@
 import { privateFetch } from "../auth/session";
 import { confirmUsageOperation } from "../auth/usageAdmission";
-import { UsageRequestError } from "./usage";
+import { UsageRequestError, withCurrentGroupLabels } from "./usage";
 import type { Entitlements, UsageOperation, UsageOperationPage, UsageOperationResult } from "../types/entitlements";
 const BASE = `${import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}/usage`;
 async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -20,12 +20,12 @@ export const fetchEntitlements = (signal?: AbortSignal) => read<Entitlements>("/
 export const fetchUsageOperations = (offset = 0, module?: string, signal?: AbortSignal) => {
   const query = new URLSearchParams({ offset: String(offset), limit: "25" });
   if (module) query.set("module", module);
-  return read<UsageOperationPage>(`/operations?${query}`, signal);
+  return read<UsageOperationPage>(`/operations?${query}`, signal).then(withCurrentGroupLabels);
 };
 export const fetchUsageOperationsByGroup = (offset = 0, moduleGroup?: string, signal?: AbortSignal) => {
   const query = new URLSearchParams({ offset: String(offset), limit: "25" });
   if (moduleGroup) query.set("module_group", moduleGroup);
-  return read<UsageOperationPage>(`/operations?${query}`, signal);
+  return read<UsageOperationPage>(`/operations?${query}`, signal).then(withCurrentGroupLabels);
 };
 function confirm(operation: UsageOperation) {
   if (["succeeded", "released"].includes(operation.state)) confirmUsageOperation(operation.operation_id);

@@ -460,7 +460,7 @@ async function verifyGroupedRecords(page, state, viewport) {
         await page.keyboard.press("Escape"); await dialog.waitFor({ state: "hidden" });
       }
     }
-    await selectOption(page, "功能模块", "高通量优化演示");
+    await selectOption(page, "功能模块", "高通量实验优化");
     await page.getByText(source === "任务记录" ? "暂无任务记录。" : "暂无操作回执。", { exact: true }).waitFor();
     verifyQuery(endpoint, "highThroughputWorkflowDemo");
     await capture(page, viewport, `sidebar-high-throughput-empty-${endpoint}`);
@@ -494,7 +494,7 @@ async function verifyGroupedRecords(page, state, viewport) {
     await waitTypes(resourceScope, members);
     verifyQuery("summary", groupFor(module).id); verifyQuery("records", groupFor(module).id);
   }
-  await selectOption(page, "功能模块", "高通量优化演示");
+  await selectOption(page, "功能模块", "高通量实验优化");
   await page.getByRole("button", { name: "应用筛选", exact: true }).click();
   await page.getByText("所选条件下暂无用量明细。", { exact: true }).waitFor();
   verifyQuery("summary", "highThroughputWorkflowDemo"); verifyQuery("records", "highThroughputWorkflowDemo");

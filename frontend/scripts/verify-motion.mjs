@@ -319,7 +319,7 @@ try {
       });
       result.trace = await finishTrace(name);
       finishTrace = null;
-      await page.goto(`${base}/high-throughput-workflow-demo`);
+      await page.goto(`${base}/high-throughput-experiment-optimization`);
       await page.locator(".high-throughput-demo").waitFor();
       result.highThroughput = await page.evaluate(() => ({
         documentOverflow: document.documentElement.scrollHeight > innerHeight || document.documentElement.scrollWidth > innerWidth,
