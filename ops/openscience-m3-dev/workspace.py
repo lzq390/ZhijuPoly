@@ -192,6 +192,14 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
           permission: "mcp",
           metadata: approval ? { operation_id: approval.operation_id, arguments: args } : {},""",
                 )
+                if m4:
+                    source = 'import { createPredictionRecovery } from "/m3-code/instance.mjs"\n' + source
+                    source = anchor(source, "    let step = 0", "    const recoverPrediction = createPredictionRecovery()\n    let step = 0")
+                    source = anchor(source, '      if (result === "stop") break\n      if (result === "overflow") {', """      if (result === "continue" && !abort.aborted) {
+        await recoverPrediction(processor, lastAssistant?.id, MessageV2.parts, Session.updatePart, Session.updateMessage)
+      }
+      if (result === "stop") break
+      if (result === "overflow") {""")
             file.write_text(source)
         if adapters:
             bridge = root / "capability-form-bridge.mjs"

@@ -8,8 +8,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
-
 import { composerState, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
+import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
 
 const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" } } });
 const state = resolve(values.state);
@@ -85,7 +85,7 @@ async function predict(actor) {
   const before = new Set((await read(actor, "/session")).map(s => s.id));
   const { id: expectedSession, editor } = await newChatComposer(page, frame, stack.agent);
   const prompt = 'Use the polymer property prediction tool exactly once for polymer SMILES "' + smiles
-    + '". Request only "Glass transition temperature". Return the exact predicted numerical value from the tool in degrees Celsius.';
+    + '". Request only "Glass transition temperature". Report its value in degrees Celsius, exactly or rounded to two decimal places.';
   await editor.fill(prompt, { timeout: 25000 });
   assert.equal((await editor.innerText()).trim(), prompt);
   const submit = editor.locator("xpath=ancestor::form").locator('button[type="submit"]');
@@ -132,7 +132,7 @@ async function predict(actor) {
     return { session };
   }
   const deadline = Date.now() + 12 * 60_000;
-  let messages, turn, part, finalText, idleSince;
+  let messages, turn, part, finalText, finish, idleSince;
   while (Date.now() < deadline) {
     messages = await read(actor, "/session/" + session + "/message");
     turn = messages.find(m => m.info.role === "user" && m.parts.some(p => p.type === "text" && p.text.trim() === prompt));
@@ -144,6 +144,7 @@ async function predict(actor) {
         "Expected at most one successful polymer property prediction");
       part = tools[0];
       const last = assistants.at(-1);
+      finish = last?.info.finish;
       finalText = last?.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim();
       const status = (await read(actor, "/session/status"))[session];
       if (last?.info.time?.completed && (!status || status.type === "idle")) {
@@ -160,17 +161,18 @@ async function predict(actor) {
   assert.equal(messages.filter(m => m.info.role === "user").length, 1);
   assert.equal(part.state.input.smiles, smiles);
   assert.deepEqual(part.state.input.properties, [property]);
-  const value = JSON.parse(part.state.output).predictions[property];
-  assert.ok(Number.isFinite(value), "Missing numeric native prediction");
-  const resultIn = text => [...text.matchAll(/-?\d+(?:\.\d+)?/g)].map(([number]) => number).find(number => Number(number) === value);
-  const assistantValue = resultIn(finalText);
-  assert.ok(assistantValue, "Assistant answer differs from the completed prediction");
+  const result = JSON.parse(part.state.output);
+  const value = result.predictions[property];
+  assert.equal(result.units[property], "°C", "Unexpected native prediction unit");
+  Object.assign(evidence, { turn: turn.info.id, call: part.callID, tg_c: value, finish_reason: finish, submissions });
+  await save();
+  const answer = readPredictionAnswer(finalText, value, finish);
   const rendered = frame.locator('[data-message-id="' + turn.info.id + '"] [data-slot="session-turn-markdown"]').last();
   await rendered.waitFor({ state: "visible", timeout: 20000 });
-  const visibleValue = resultIn(await rendered.innerText());
-  assert.ok(visibleValue, "Exact prediction value is missing from the visible response");
-  Object.assign(evidence, { turn: turn.info.id, call: part.callID, tg_c: value, rendered_value: visibleValue,
-    assistant_value: assistantValue, rendered_result: true, submissions });
+  const visible = readPredictionAnswer(await rendered.innerText(), value, finish);
+  assert.equal(visible.value, answer.value, "The visible temperature differs from the assistant answer");
+  Object.assign(evidence, { rendered_value: visible.value, assistant_value: answer.value,
+    answer_precision: answer.precision, rendered_result: true });
   await save();
   return { owner: actor.identity.user_id, login: actor.identity.session_id, session, turn: turn.info.id, call: part.callID, tg_c: value };
 }

@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readPredictionAnswer } from "../ci/openscience_prediction_answer.mjs";
+
+const answer = value => `The predicted glass transition temperature is ${value} °C.`;
+
+test("allows full native precision and correct decimal rounding, including a trailing zero", () => {
+  for (const [native, shown, precision] of [
+    [70.4328, "70.4328", "exact"], [70.4328, "70.432800", "exact"],
+    [70.4328, "70.43", "rounded_2dp"], [74.6038, "74.60", "rounded_2dp"],
+    [1.005, "1.01", "rounded_2dp"], [-1.005, "-1.01", "rounded_2dp"],
+    [9.995, "10.00", "rounded_2dp"], [-0.004, "0.00", "rounded_2dp"],
+  ]) {
+    assert.deepEqual(readPredictionAnswer(answer(shown), native, "stop"), { value: shown, precision });
+  }
+  assert.equal(readPredictionAnswer("玻璃化转变温度为 **−1.01 ℃**。", -1.005, "stop").value, "-1.01");
+});
+
+test("rejects close values, partial numbers, ambiguous readings and missing units", () => {
+  for (const s of [
+    answer("70.44"), answer("70.432"), answer("70.4300"), answer("170.43"),
+    answer("70.432800000000001"), answer("7.043e0"), answer("X70.43"),
+    "The glass transition temperature is 70.43.", "Tg: 70.43 K.",
+    "The glass transition temperature is 70.43 °C or 72.00 °C.",
+    "The glass transition temperature is missing. The boiling point is 70.43 °C.",
+    "The glass transition temperature is not 70.43 °C.",
+    "The density is 70.43 °C.",
+  ]) {
+    assert.throws(() => readPredictionAnswer(s, 70.4328, "stop"), assert.AssertionError);
+  }
+  assert.throws(() => readPredictionAnswer(answer("74.6"), 74.6038, "stop"), assert.AssertionError);
+  assert.throws(() => readPredictionAnswer(answer("-1.00"), -1.005, "stop"), assert.AssertionError);
+});
+
+test("rejects truncated replies and serialized tool output even when they contain an allowed numeral", () => {
+  assert.throws(() => readPredictionAnswer(answer("74.60"), 74.6038, "length"), /finish normally/);
+  for (const s of [
+    '<tool_response>{"predictions":{"Glass transition temperature":74.60',
+    '{"Glass transition temperature":"74.60 °C"}',
+    "capability_gateway_predict_polymer_properties returns glass transition temperature 74.60 °C.",
+  ]) {
+    assert.throws(() => readPredictionAnswer(s, 74.6038, "stop"), /tool protocol/);
+  }
+});

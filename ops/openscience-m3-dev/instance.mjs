@@ -5,6 +5,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const requests = new AsyncLocalStorage();
 const forms = new AsyncLocalStorage();
 const turns = new Map();
+// Keys are live processor objects. Conversation history and client-supplied
+// message parts never populate this map.
+const predictionReplies = new WeakMap();
+const predict = "predict_polymer_properties";
+const twoPlaces = new Intl.NumberFormat("en-US", {
+  useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
 const ttl = 15 * 60_000;
 export const withToolTurn = (c, next) =>
   forms.run(c.req.header("x-nexpoly-form-action"), () =>
@@ -17,6 +24,73 @@ export function rememberTurn(session, message) {
   const now = Date.now();
   for (const [key, entry] of turns) if (entry.until <= now) turns.delete(key);
   turns.set(session + "/" + message, { handle, until: now + ttl });
+}
+
+function predictionReply(args, result) {
+  if (result.isError || !Array.isArray(args.properties) || !args.properties.length) return;
+  let data = result.structuredContent;
+  if (!data && result.content?.length === 1 && result.content[0].type === "text") {
+    try { data = JSON.parse(result.content[0].text); } catch { return; }
+  }
+  if (!data?.predictions || !data.units) return;
+  const lines = [];
+  for (const property of new Set(args.properties)) {
+    if (typeof property !== "string" || !property || !Object.hasOwn(data.predictions, property) ||
+        !Number.isFinite(data.predictions[property]) || !Object.hasOwn(data.units, property) ||
+        typeof data.units[property] !== "string") return;
+    const value = twoPlaces.format(data.predictions[property]), unit = data.units[property];
+    lines.push(`The predicted ${property} is ${value}${unit ? " " + unit : ""}.`);
+  }
+  return lines.join("\n\n");
+}
+
+function brokenPredictionText(text, finish) {
+  // The pinned Qwen model can echo the tool wire format until its token limit.
+  // Preserve normal explanations, conversions, and model-generated prose.
+  if (finish === "length") {
+    return /<\/?tool_(?:call|response)>|\{\s*"(?:name"\s*:\s*"capability_gateway_predict_polymer_properties|predictions"\s*:)/u.test(text);
+  }
+  if (finish !== "stop") return false;
+  const body = text.trim();
+  if (/^<tool_(?:call|response)>[\s\S]*<\/tool_(?:call|response)>$/u.test(body)) return true;
+  try {
+    const wire = JSON.parse(body);
+    return wire?.name === "capability_gateway_" + predict || !!(wire?.predictions && wire.units);
+  } catch { return false; }
+}
+
+// The prompt loop gives each active session/turn its own closure. Only the
+// immediate next model step can use a successful call from the same user turn.
+export function createPredictionRecovery() {
+  let previous;
+  return async (processor, previousMessageID, getParts, writePart, writeMessage) => {
+    const message = processor.message, pending = previous;
+    previous = undefined;
+    const saved = predictionReplies.get(processor);
+    predictionReplies.delete(processor);
+    if (message.error || !["m4local", "m4local-responses"].includes(message.providerID)) return;
+    if (saved && message.finish === "tool-calls") {
+      const parts = await getParts(message.id);
+      const tools = parts.filter(p => p.type === "tool");
+      if (tools.length === 1 && tools[0].tool === "capability_gateway_" + predict &&
+          tools[0].state.status === "completed" && tools[0].callID === saved.call) {
+        previous = { message, text: saved.text };
+      }
+      return;
+    }
+    if (!pending || pending.message.id !== previousMessageID || pending.message.sessionID !== message.sessionID ||
+        pending.message.parentID !== message.parentID || pending.message.providerID !== message.providerID ||
+        pending.message.modelID !== message.modelID || !["stop", "length"].includes(message.finish)) return;
+    const parts = await getParts(message.id);
+    if (parts.some(p => p.type === "tool")) return;
+    const texts = parts.filter(p => p.type === "text" && !p.synthetic && !p.ignored);
+    if (texts.length !== 1 || !brokenPredictionText(texts[0].text, message.finish)) return;
+    // updatePart publishes the canonical replacement to the open tab as well
+    // as durable history. Keep the native step-finish and its actual token usage.
+    await writePart({ ...texts[0], text: pending.text });
+    message.finish = "stop";
+    await writeMessage(message);
+  };
 }
 
 export async function toolsForTurn(input, jsonSchema) {
@@ -49,6 +123,10 @@ export async function toolsForTurn(input, jsonSchema) {
       execute: async (args, opts) => {
         const result = await rpc("call", { call: opts.toolCallId, tool: name, arguments: args });
         await rememberPreparation(name, result.structuredContent, session, input.processor.message.id, opts.toolCallId);
+        if (name === predict && ["m4local", "m4local-responses"].includes(input.processor.message.providerID)) {
+          const text = predictionReply(args, result);
+          if (text) predictionReplies.set(input.processor, { call: opts.toolCallId, text });
+        }
         return result;
       },
       // Prepare authorization before the native permission prompt. The router reads the
