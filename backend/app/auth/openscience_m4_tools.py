@@ -16,16 +16,16 @@ TOOL_PREFIX = TOOL_OPEN + '\n{"name": "' + PREDICT + '", "arguments": '
 
 
 # This base model has the Qwen tool template but needs an example of a complete
-# response. The example carries no execution authority; only generated output
-# matching the actual turn's advertised function is emitted to the workspace.
+# response. Its wording and example affect the first tokens of a real call.
+# The example grants no authority. Automatic calls must match the current user's inputs.
 PREDICTION_GUIDANCE = """
 Use the available function when its description matches the user's request. For a prediction, copy the user's SMILES
-string (including literal asterisks) and requested property labels exactly. Never substitute the example inputs.
+string (including literal asterisks) and property labels exactly. Report actual tool results unchanged.
 Example of the wire format only:
-User: Predict Melting temperature for SMILES `*OCCO*`.
+User: Predict Density for SMILES `*OCCO*`.
 Assistant:
 <tool_call>
-{"name":"capability_gateway_predict_polymer_properties","arguments":{"smiles":"*OCCO*","properties":["Melting temperature"]}}
+{"name":"capability_gateway_predict_polymer_properties","arguments":{"smiles":"*OCCO*","properties":["Density"]}}
 </tool_call>
 """.strip()
 
