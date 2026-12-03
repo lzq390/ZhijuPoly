@@ -1104,12 +1104,16 @@ class Workspace:
                 self.registry.save()
             raise Problem("Workspace readiness failed: " + json.dumps(details, sort_keys=True)) from error
 
+    def container_state(self, backend, fixture=None):
+        state = "fixture_only" if fixture else "recycled"
+        return dict(deployment=self.deployment, environment=self.env, user_id=self.user, workspace=self.row["id"],
+                    uid=self.row["uid"], gid=self.row["uid"], volume=self.volume, container=self.backend,
+                    fixture=self.fixture, generation=self.row["generation"], template_version=VERSION,
+                    state=backend["state"] if backend else state, container_id=backend["id"] if backend else None)
+
     def state(self, reason=None):
         backend = self.resource("backend")
-        result = dict(deployment=self.deployment, environment=self.env, user_id=self.user, workspace=self.row["id"],
-                      uid=self.row["uid"], gid=self.row["uid"], volume=self.volume, container=self.backend,
-                      fixture=self.fixture, generation=self.row["generation"], template_version=VERSION,
-                      state=backend["state"] if backend else "recycled", container_id=backend["id"] if backend else None)
+        result = self.container_state(backend)
         if self.quota_binding:
             result.update(storage_backend=NFS_BACKEND if self.nfs else QUOTA_BACKEND, quota=self.quota_status())
             self.verify_live_quota_mount(backend)
@@ -1325,8 +1329,6 @@ class Workspace:
         the reacquired lock. A failed attestation backs off the following sweeps. The
         final readback also ends the command without the lifecycle lock.
         """
-        if not self.reclaimable(backend, fixture):
-            return self.ensured_state("reap_deferred")
         current = self
         if self.quota_binding:
             unlocked = bool(self.nfs and self.registry.locks and self.registry.locks.lifecycle_held)
@@ -1573,6 +1575,10 @@ class Workspace:
 
     def drain(self, command, *, unlocked_readiness=False):
         backend, fixture = self.resource("backend"), self.resource("fixture")
+        if command == "reap" and self.row["retry_after"] > time.time():
+            # A deferred sweep reports only local container state. Its storage may
+            # still be unreachable; the next eligible reap must attest before removal.
+            return self.container_state(backend, fixture) | {"reason": "reap_deferred"}
         if any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture)):
             return self.state("activity_unknown")
         if command == "recycle" and self.quota_binding:
@@ -1593,8 +1599,6 @@ class Workspace:
             return self.state()
         if not fixture or fixture["state"] not in ("running", "exited", "dead"):
             return self.state("activity_unknown")
-        if command == "reap" and self.row["retry_after"] > time.time():
-            return self.state("reap_deferred")
         if fixture["state"] != "running" and command == "restart":
             return self.ensure(unlocked_readiness=unlocked_readiness)
         if command == "restart":

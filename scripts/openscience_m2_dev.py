@@ -178,7 +178,8 @@ def recycle_workspaces(targets, attempt, grace_seconds=20):
                 if row["volume"] != volume:
                     reasons[user] = "volume mismatch"
                     continue
-                if row["state"] == "recycled":
+                # State describes the backend; a reason can still defer removal of its companion.
+                if row["state"] == "recycled" and not row.get("reason"):
                     del pending[user]
                     continue
                 reasons[user] = row.get("reason", row["state"])

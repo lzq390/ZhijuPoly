@@ -21,8 +21,9 @@ class WorkspaceShutdownTest(TestCase):
         attempts = []
         def recycle(user):
             attempts.append(user)
-            busy = len(attempts) == 1
-            return {"volume": user, "state": "running" if busy else "recycled", "reason": "busy"}
+            if len(attempts) == 1:
+                return {"volume": user, "state": "running", "reason": "busy"}
+            return {"volume": user, "state": "recycled"}
         with patch.object(stack.time, "sleep"):
             stack.recycle_workspaces({"A": "A", "B": "B"}, recycle)
         self.assertEqual(attempts, ["A", "B", "A"])
@@ -31,7 +32,9 @@ class WorkspaceShutdownTest(TestCase):
         attempts = []
         def recycle(user):
             attempts.append(user)
-            return {"volume": user, "state": "running" if user == "A" else "recycled", "reason": "pending_input"}
+            if user == "A":
+                return {"volume": user, "state": "running", "reason": "pending_input"}
+            return {"volume": user, "state": "recycled"}
         with self.assertRaisesRegex(RuntimeError, "same configuration \\(A: pending_input"):
             stack.recycle_workspaces({"A": "A", "B": "B"}, recycle, grace_seconds=0)
         self.assertEqual(attempts, ["A", "B"])
@@ -314,6 +317,39 @@ class CandidateSiteRestartTest(TestCase):
             census.return_value = {(self.a.row["id"], "fixture"), (self.b.row["id"], "backend")}
             with self.assertRaisesRegex(RuntimeError, "outside the registered pairs"):
                 self.snapshot()
+
+    def test_shutdown_waits_for_a_paused_residual_companion(self):
+        fixture = {"state": "paused", "id": "only-fixture"}
+        resources = {"fixture": fixture}
+        targets = {self.a.user: self.a.volume}
+
+        def recycle(user):
+            self.assertEqual(user, self.a.user)
+            return self.a.drain("recycle")
+
+        def docker(*args):
+            if args[:2] == ("container", "inspect"):
+                return "[]"
+            if args == ("stop", "--time", "10", fixture["id"]):
+                fixture["state"] = "exited"
+            elif args == ("rm", fixture["id"]):
+                del resources["fixture"]
+            else:
+                self.fail(args)
+
+        with (patch.object(self.a, "resource", side_effect=resources.get),
+              patch.object(self.a, "quota_status", return_value={"hard_bytes": 2_000_000_000}),
+              patch.object(self.a, "m3_root", return_value=None),
+              patch.object(manager, "docker", side_effect=docker) as engine):
+            with self.assertRaisesRegex(RuntimeError, self.a.user + ": activity_unknown"):
+                stack.recycle_workspaces(targets, recycle, grace_seconds=0)
+            engine.assert_not_called()
+            self.assertEqual(resources["fixture"]["state"], "paused")
+
+            with patch.object(stack.time, "sleep", side_effect=lambda _: fixture.update(state="running")) as retry:
+                stack.recycle_workspaces(targets, recycle)
+            retry.assert_called_once()
+            self.assertNotIn("fixture", resources)
 
     def test_resume_rejects_swapped_volumes_and_unverifiable_containers(self):
         with patch.object(manager.Workspace, "resource", side_effect=manager.Problem("conflicting generation")), \

@@ -527,19 +527,32 @@ class ColdStartLockScopeTest(unittest.TestCase):
             calls.append(ws.registry.unlocked)
             raise manager.Problem("storage unavailable")
 
-        with patch.object(manager.Workspace, "quota_status", attest):
+        with patch.object(manager.Workspace, "state", REAL_STATE), patch.object(manager.Workspace, "quota_status", attest):
             with self.assertRaisesRegex(manager.StorageUnattested, "storage unavailable"):
                 self.run_command("reap", a.user)
             self.assertEqual(calls, [True])
-            self.assertGreater(self.row(a.user)["retry_after"], time.time())
+            retry_after = self.row(a.user)["retry_after"]
+            self.assertGreater(retry_after, time.time())
             self.assertEqual(self.row(a.user)["failed_generation"], None)
             self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
             self.assert_workspace_lock(a.user, "probe", False)
             # While it backs off, a sweep neither attests again nor removes the pair.
-            self.run_command("reap", a.user)
-            self.assertEqual(calls, [True])
-        self.assertEqual(self.removed, [])
-        self.assertEqual(self.containers[(a.row["id"], "backend")]["state"], "exited")
+            with patch.object(manager.time, "time", return_value=retry_after - 1):
+                deferred = self.run_command("reap", a.user)
+                self.assertEqual((deferred["state"], deferred["reason"]), ("exited", "reap_deferred"))
+                self.assertNotIn("quota", deferred)
+                self.assertEqual(calls, [True])
+                self.assertEqual(self.removed, [])
+                # An explicit status still checks the live volume during the backoff.
+                with self.assertRaisesRegex(manager.Problem, "storage unavailable"):
+                    self.run_command("status", a.user)
+                self.assertEqual(len(calls), 2)
+            with patch.object(manager.time, "time", return_value=retry_after), \
+                    patch.object(manager.Workspace, "quota_status", return_value={"hard_bytes": 2000000000}) as healthy:
+                recovered = self.run_command("reap", a.user)
+            self.assertEqual((recovered["state"], recovered["quota"]["hard_bytes"]), ("recycled", 2000000000))
+            self.assertEqual(healthy.call_count, 2)  # Verification before removal and final readback.
+            self.assertEqual(self.removed, [a.user])
 
     def test_nfs_preflight_and_final_readback_do_not_block_another_owner(self):
         self.register_cold_quota_pair()

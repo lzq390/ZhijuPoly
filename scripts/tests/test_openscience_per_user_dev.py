@@ -332,9 +332,13 @@ class QuotaManagerTest(TestCase):
         for fixture, retry_after, reason in (("paused", 0, "activity_unknown"), ("running", m1.time.time() + 60, "reap_deferred")):
             a.row["retry_after"] = retry_after
             with self.subTest(fixture=fixture), patch.object(a, "resource", side_effect=[None, {"state": fixture}]), \
-                    patch.object(a, "state", side_effect=lambda reason: reason), \
+                    patch.object(a, "state", side_effect=lambda reason: {"reason": reason}), \
                     patch.object(a, "quota_status") as attest, patch.object(a, "remove_pair") as remove:
-                self.assertEqual(a.drain("reap"), reason)
+                result = a.drain("reap")
+                self.assertEqual(result["reason"], reason)
+                if retry_after:
+                    self.assertEqual(result["state"], "fixture_only")
+                    self.assertNotIn("quota", result)
             attest.assert_not_called()
             remove.assert_not_called()
 
@@ -350,7 +354,7 @@ class QuotaManagerTest(TestCase):
                 patch.object(a, "state", side_effect=lambda reason=None: reason):
             with patch.object(m1.time, "time", return_value=999):
                 self.assertFalse(a.reclaim())
-                self.assertEqual(a.drain("reap"), "reap_deferred")
+                self.assertEqual(a.drain("reap")["reason"], "reap_deferred")
                 remove.assert_not_called()
             with patch.object(m1.time, "time", return_value=1000):
                 self.assertTrue(a.reclaim())
