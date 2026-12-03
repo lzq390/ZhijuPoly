@@ -151,6 +151,11 @@ def log_diagnostic(message, *, stream=None):
 class CapacityRefusal(Problem):
     def __init__(self, reason, detail):
         super().__init__(f"workspace_capacity: {reason} ({detail})")
+        self.reason, self.detail = reason, detail
+
+
+class StorageUnattested(Problem):
+    """A residual pair was retained because its owner's storage could not be attested."""
 
 
 @lru_cache(maxsize=3)
@@ -635,8 +640,11 @@ class Registry:
         return {workspace for workspace, _ in self.resident_roles()}
 
     def reconcile_residents(self, residents, candidate):
+        """Reclaim other owners' residual pairs. Returns the residents still charged and
+        how many of them were retained only because their storage could not be attested."""
         self.check_format()
         changed = False
+        unattested = 0
         for key, row in self.data["workspaces"].items():
             try:
                 if row["id"] == candidate or row["id"] not in residents:
@@ -646,11 +654,14 @@ class Registry:
                 with workspace_lock(self.root, binding.env, binding.user, kind="probe", blocking=False) as idle:
                     if idle:
                         changed = binding.reclaim() or changed
+            except StorageUnattested:
+                # Its owner backs off further reclaims; the refusal names the retained pair.
+                unattested += 1
             except Exception:
                 # A failed binding, inspect or removal leaves this resident charged.
                 # The shared registry format and live resident census are checked separately.
                 continue
-        return self.resident_ids() if changed else residents
+        return (self.resident_ids() if changed else residents), unattested
 
     def check_capacity(self, free_mib, count, limits):
         if count > self.data["max_active"]:
@@ -681,10 +692,16 @@ class Registry:
             try:
                 self.check_capacity(free_mib, len(residents | {candidate}), limits)
             except CapacityRefusal:
-                remaining = self.reconcile_residents(residents, candidate)
-                if remaining == residents:
-                    raise
-                self.check_capacity(free_mib, len(remaining | {candidate}), limits)
+                remaining, unattested = self.reconcile_residents(residents, candidate)
+                try:
+                    if remaining == residents:
+                        raise
+                    self.check_capacity(free_mib, len(remaining | {candidate}), limits)
+                except CapacityRefusal as final:
+                    if not unattested:
+                        raise
+                    # Distinguish an unreachable owner volume from an active resident.
+                    raise CapacityRefusal(final.reason, f"{final.detail}; retained_unattested={unattested}") from final
         except CapacityRefusal:
             raise
         except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1128,16 +1145,22 @@ class Workspace:
         abandoned = self.pending_removal(backend, fixture)
         if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
             self.verify_pair_layout(backend, fixture)
-            # Layout verification can restore the shared loopback program. Only the
-            # live mount and volume attestation run outside the lifecycle lock.
-            with self.owner_probe() if unlocked_readiness and self.nfs else nullcontext():
+
+            def attest():
                 if self.quota_binding:
                     self.verify_live_quota_mount(backend)
                 if not self.resource("volume") or not self.row["initialized"]:
                     raise Problem("Active workspace storage is inconsistent with its registry")
-            (self.control / "draining").unlink(missing_ok=True)
+                (self.control / "draining").unlink(missing_ok=True)
+
+            # Layout verification can restore the shared loopback program. Only the live
+            # NFS mount and volume attestation run outside the lifecycle lock, in the
+            # readiness probe's window, so this owner queues for the lock only once more.
+            outside = unlocked_readiness and self.nfs
+            if not outside:
+                attest()
             if unlocked_readiness:
-                current, failure, note = self.probe_unlocked(fixture, backend)
+                current, failure, note = self.probe_unlocked(fixture, backend, prepare=attest if outside else None)
                 if failure is not None:
                     current.record_probe_failure(failure, note)
                 return current.ensured_state()
@@ -1237,15 +1260,16 @@ class Workspace:
             with self.registry.locks.lifecycle_released(reacquire=reacquire):
                 yield
 
-    def ensured_state(self):
-        if not self.nfs:
-            return self.state()
+    def ensured_state(self, reason=None):
+        args = (reason,) if reason else ()
+        if not self.nfs or not (self.registry.locks and self.registry.locks.lifecycle_held):
+            return self.state(*args)
         # The live backend and hard quota are freshly verified even after a slow
         # probe. Protect this owner from cross-owner reclaim during the readback.
         # The readback ends the command and saves nothing, so do not queue for the
         # lifecycle lock again behind other owners' admissions or reaps.
         with self.owner_probe(reacquire=False):
-            return self.state()
+            return self.state(*args)
 
     def reload_generation(self):
         current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
@@ -1269,14 +1293,60 @@ class Workspace:
                 return False
         return self.reclaim_resident(backend, self.resource("fixture"), pending)
 
-    def reclaim_resident(self, backend, fixture, pending=None):
-        """Reclaim a residual pair under the lifecycle lock for a sweep or admission."""
-        if (not (backend or fixture) or self.row["retry_after"] > time.time()
-                or any(item and item["state"] not in KNOWN_STATES for item in (backend, fixture))):
+    def reclaimable(self, backend, fixture):
+        return bool((backend or fixture) and self.row["retry_after"] <= time.time()
+                    and all(not item or item["state"] in KNOWN_STATES for item in (backend, fixture)))
+
+    def attest_for_reclaim(self, *, unlocked=False):
+        """Attest this owner's storage before its residual pair is removed.
+
+        On failure this owner's reclaims back off and StorageUnattested is raised; the pair
+        stays charged. With ``unlocked`` the attestation runs under the probe lock without
+        the lifecycle lock, and the workspace re-read under the reacquired lock is returned.
+        """
+        try:
+            with self.owner_probe() if unlocked else nullcontext():
+                self.quota_status()
+        except Exception as error:
+            try:
+                current = self.reload_generation() if unlocked else self
+                current.back_off(failed_start=False)
+                current.registry.save()
+            except Exception as record:
+                raise StorageUnattested(f"{error}; recording the deferred removal also failed: {record}") from error
+            raise StorageUnattested(str(error)) from error
+        return self.reload_generation() if unlocked else self
+
+    def reap_resident(self, backend, fixture):
+        """Idle sweep removal of a stopped or partial pair.
+
+        An NFS attestation can wait for an unreachable guest, so it holds up only this
+        owner: it runs without the lifecycle lock, and the pair is re-read and removed under
+        the reacquired lock. A failed attestation backs off the following sweeps. The
+        final readback also ends the command without the lifecycle lock.
+        """
+        if not self.reclaimable(backend, fixture):
+            return self.ensured_state("reap_deferred")
+        current = self
+        if self.quota_binding:
+            unlocked = bool(self.nfs and self.registry.locks and self.registry.locks.lifecycle_held)
+            current = self.attest_for_reclaim(unlocked=unlocked)
+            if current is not self:
+                backend, fixture = current.resource("backend"), current.resource("fixture")
+        if not current.reclaim_resident(backend, fixture, attested=True):
+            return current.ensured_state("reap_deferred")
+        return current.ensured_state()
+
+    def reclaim_resident(self, backend, fixture, pending=None, *, attested=False):
+        """Reclaim a residual pair under the lifecycle lock for a sweep or admission.
+
+        Its owner's storage is attested first unless the caller already did.
+        """
+        if not self.reclaimable(backend, fixture):
             return False
         pending = pending or self.pending_removal(backend, fixture)
-        if self.quota_binding:
-            self.quota_status()
+        if self.quota_binding and not attested:
+            self.attest_for_reclaim()
         if pending:
             stopped = not backend or backend["state"] != "running"
             return self.remove_abandoned(pending, backend, only_stopped_backend=stopped)
@@ -1435,8 +1505,11 @@ class Workspace:
                         failure_reason=None)
         self.registry.save()
 
-    def probe_unlocked(self, fixture, backend):
+    def probe_unlocked(self, fixture, backend, *, prepare=None):
         """Probe a created pair's readiness without the cross-workspace lifecycle lock.
+
+        ``prepare`` runs first in the same window. Its error is raised as is, without
+        probing or recording a readiness failure.
 
         Admission, storage checks and container creation stay serialized. The pair is a
         Docker resident, so other admissions charge it, and the probe marker keeps
@@ -1449,6 +1522,8 @@ class Workspace:
         before = self.row.get("last_readiness_failure")
         failure = None
         with self.owner_probe():
+            if prepare is not None:
+                prepare()
             try:
                 self.ready(fixture, backend)
             except Exception as error:  # Recorded below under the lifecycle lock.
@@ -1509,9 +1584,8 @@ class Workspace:
                     self.quota_status()
                 return self.ensure(unlocked_readiness=unlocked_readiness)
             if command == "reap" and (backend or fixture):
-                if not self.reclaim_resident(backend, fixture):
-                    return self.state("reap_deferred")
-            elif command == "recycle" and (backend or fixture):
+                return self.reap_resident(backend, fixture)
+            if command == "recycle" and (backend or fixture):
                 if not self.remove_pair(only_stopped_backend=True):
                     return self.state("activity_unknown")
             else:

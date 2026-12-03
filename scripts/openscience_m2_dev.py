@@ -160,6 +160,13 @@ def attachment_matches(row, overlay):
             and sources.get("/m3-peer") == str(overlay / row["workspace"]))
 
 
+def shutdown_targets(retained, scoped):
+    """Owners recycled at shutdown: every owner of a scoped stack, otherwise owners with
+    no backend at startup, including one left with only a residual companion."""
+    return {user: row["volume"] for user, row in retained.items()
+            if scoped or row["state"] in ("recycled", "fixture_only")}
+
+
 def recycle_workspaces(targets, attempt, grace_seconds=20):
     pending = dict(targets)
     deadline = time.monotonic() + grace_seconds
@@ -922,7 +929,7 @@ def run_stack(args, stack):
                         raise RuntimeError("The development workspace already has a live tool router")
             tool_config["peer_sockets"][user] = str(peer)
 
-    targets = {u: row["volume"] for u, row in retained.items() if scoped or row["state"] == "recycled"}
+    targets = shutdown_targets(retained, scoped)
 
     def attempt_recycle(user):
         return json.loads(run(sys.executable, str(MANAGER), "--state-dir", str(args.registry),

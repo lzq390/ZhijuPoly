@@ -289,6 +289,7 @@ class QuotaManagerTest(TestCase):
         b = self.registry.workspace(a.env, "test-user-b")
         self.registry.data["max_active"] = 1
         for backend in ("exited", None, "failed_start"):
+            a.row.update(failed_starts=0, retry_after=0)
             a.row["failed_generation"] = a.row["generation"] if backend == "failed_start" else None
             a.row["failure_reason"] = "failed_start"
             def resource(ws, role):
@@ -301,10 +302,17 @@ class QuotaManagerTest(TestCase):
                     patch.object(m1.Workspace, "resource", resource), \
                     patch.object(m1, "inspect_quota_volume", side_effect=m1.Problem("wrong owner")) as quota, \
                     patch.object(m1.Workspace, "remove_pair") as remove, \
-                    patch.object(m1.Workspace, "remove_abandoned") as abandoned, \
-                    self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
-                self.registry.admit(b)
-            quota.assert_called_once_with(a.quota_binding)
+                    patch.object(m1.Workspace, "remove_abandoned") as abandoned:
+                # The refusal says the resident was retained for its storage, not for activity.
+                with self.assertRaisesRegex(m1.CapacityRefusal, r"instance_count \(.*; retained_unattested=1\)"):
+                    self.registry.admit(b)
+                quota.assert_called_once_with(a.quota_binding)
+                # Its owner backs off, so the next admission does not wait for the same storage again.
+                stored = m1.Registry(self.registry.root).data["workspaces"][a.env + "/" + a.user]
+                self.assertGreater(stored["retry_after"], m1.time.time())
+                with self.assertRaisesRegex(m1.CapacityRefusal, r"instance_count \(required=2, limit=1\)$"):
+                    self.registry.admit(b)
+                quota.assert_called_once()
             remove.assert_not_called()
             abandoned.assert_not_called()
 

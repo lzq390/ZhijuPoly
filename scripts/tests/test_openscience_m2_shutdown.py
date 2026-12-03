@@ -36,6 +36,12 @@ class WorkspaceShutdownTest(TestCase):
             stack.recycle_workspaces({"A": "A", "B": "B"}, recycle, grace_seconds=0)
         self.assertEqual(attempts, ["A", "B"])
 
+    def test_shutdown_recycles_owners_left_with_only_a_companion(self):
+        retained = {"a": {"state": "fixture_only", "volume": "va"}, "b": {"state": "running", "volume": "vb"},
+                    "c": {"state": "recycled", "volume": "vc"}}
+        self.assertEqual(stack.shutdown_targets(retained, False), {"a": "va", "c": "vc"})
+        self.assertEqual(stack.shutdown_targets(retained, True), {"a": "va", "b": "vb", "c": "vc"})
+
     def test_same_template_reopens_exact_mounts_after_old_transport_disappears(self):
         args = SimpleNamespace(m3_gateway_image="image", m3_adapters=False, m4=False, registry=Path("registry"), verify_retries=False)
         def prepare(code, registry, adapters, m4, verify_retries):

@@ -456,6 +456,91 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertIsNone(first.error)
         self.assertEqual((first.result["generation"], first.result["quota"]["hard_bytes"]), (1, 2000000000))
 
+    def test_warm_nfs_login_releases_the_lifecycle_lock_once_before_its_final_readback(self):
+        a = self.register_running_quota_pair()
+        a.control.mkdir(parents=True)
+        (a.control / "draining").write_text("draining")
+        real_released = manager.RegistryLocks.lifecycle_released
+        windows, events = [], []
+
+        def released(locks, *, reacquire=True):
+            windows.append(reacquire)
+            return real_released(locks, reacquire=reacquire)
+
+        def live_mount(ws, backend):
+            events.append(("attest", ws.registry.unlocked, (ws.control / "draining").exists()))
+
+        def ready(ws, fixture, backend):
+            events.append(("ready", ws.registry.unlocked, (ws.control / "draining").exists()))
+
+        with patch.object(manager.RegistryLocks, "lifecycle_released", released), \
+                patch.object(manager.Workspace, "verify_live_quota_mount", live_mount), \
+                patch.object(manager.Workspace, "ready", ready):
+            self.assertEqual(self.run_command("ensure", a.user)["state"], "running")
+        # Mount attestation and readiness share one window; only the probe result requeues.
+        self.assertEqual(events, [("attest", True, True), ("ready", True, False)])
+        self.assertEqual(windows, [True, False])
+
+    def stop_backend(self, ws):
+        self.containers[(ws.row["id"], "backend")]["state"] = "exited"
+
+    def test_idle_reap_of_a_stopped_nfs_pair_attests_without_the_lifecycle_lock(self):
+        a = self.register_running_quota_pair()
+        self.stop_backend(a)
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def attest(ws):
+            if ws.user == a.user:
+                calls.append(ws.registry.unlocked)
+                self.assert_workspace_lock(a.user, "probe", True)
+                if len(calls) == 1:
+                    entered.set()
+                    self.assertTrue(release.wait(8))
+            return {"hard_bytes": 2000000000}
+
+        with patch.object(manager.Workspace, "quota_status", attest), \
+                patch.object(manager.Workspace, "state", REAL_STATE):
+            first = self.start("reap", a.user)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_workspace_lock(a.user, "lock", True)
+                self.assertEqual(self.run_command("status", "test-user-b")["state"], "running")
+                self.assertEqual(self.removed, [])
+            finally:
+                release.set()
+                first.join(8)
+        self.assertIsNone(first.error)
+        self.assertEqual(first.result["state"], "recycled")
+        self.assertEqual(self.removed, [a.user])
+        # The removal attestation and the final readback both ran without the lifecycle lock.
+        self.assertEqual(calls, [True, True])
+        self.assert_workspace_lock(a.user, "probe", False)
+
+    def test_failed_stopped_nfs_reap_attestation_backs_off_the_next_sweeps(self):
+        a = self.register_running_quota_pair()
+        self.stop_backend(a)
+        calls = []
+
+        def attest(ws):
+            calls.append(ws.registry.unlocked)
+            raise manager.Problem("storage unavailable")
+
+        with patch.object(manager.Workspace, "quota_status", attest):
+            with self.assertRaisesRegex(manager.StorageUnattested, "storage unavailable"):
+                self.run_command("reap", a.user)
+            self.assertEqual(calls, [True])
+            self.assertGreater(self.row(a.user)["retry_after"], time.time())
+            self.assertEqual(self.row(a.user)["failed_generation"], None)
+            self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+            self.assert_workspace_lock(a.user, "probe", False)
+            # While it backs off, a sweep neither attests again nor removes the pair.
+            self.run_command("reap", a.user)
+            self.assertEqual(calls, [True])
+        self.assertEqual(self.removed, [])
+        self.assertEqual(self.containers[(a.row["id"], "backend")]["state"], "exited")
+
     def test_nfs_preflight_and_final_readback_do_not_block_another_owner(self):
         self.register_cold_quota_pair()
         a, b = "test-user-a", "test-user-b"
