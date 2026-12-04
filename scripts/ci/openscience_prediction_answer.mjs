@@ -20,19 +20,42 @@ function precisionOf(value, nativeValue) {
   assert.fail("Temperature differs from both the native value and its two-decimal rounding");
 }
 
-export function readPredictionAnswer(source, nativeValue, finish) {
+export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles) {
   assert.equal(finish, "stop", "Prediction answer did not finish normally");
   assert.ok(Number.isFinite(nativeValue), "Missing numeric native prediction");
-  const text = source.normalize("NFKC").replaceAll("−", "-").replace(/\*\*|__/g, "");
+  let text = source.normalize("NFKC").replaceAll("−", "-").replace(/\*\*|__/g, "");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");
+  // A SMILES may include digits. Remove a material qualifier only when its
+  // case-sensitive identifier exactly matches the submitted tool input.
+  if (expectedSmiles) {
+    const material = /\b(?:for|of)\s+(?:(?:the\s+)?(?:polymer\s+SMILES|polymer|SMILES)\s*[:=]?\s+)?(?:`([^`\n]+)`|([^\s]+))/giu;
+    text = text.replace(material, (mention, quoted, plain) => {
+      if (quoted === expectedSmiles || plain === expectedSmiles) return "";
+      if (plain?.startsWith(expectedSmiles)) {
+        const punctuation = plain.slice(expectedSmiles.length);
+        if (/^[.,:;]+$/.test(punctuation)) return punctuation;
+      }
+      return mention;
+    });
+  }
   // An adjacent parenthetical can give another precision of the same reading.
-  const annotation = /\s*\(\s*(?:(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)\s*\)\s*[.。]?\s*$/iu.exec(text);
-  const primary = annotation ? text.slice(0, annotation.index) : text;
-  if (annotation) {
-    const actualPrecision = precisionOf(annotation[2], nativeValue);
-    if (/^rounded/i.test(annotation[1])) {
-      assert.match(annotation[2], /^[+-]?\d+\.\d{2}$/, "The rounded annotation requires two decimal places");
-    } else if (annotation[1]) {
+  const note = /\s*\(([^()]*)\)\s*[.。]?\s*$/u.exec(text);
+  let primary = text;
+  if (note && /\d/u.test(note[1])) {
+    primary = text.slice(0, note.index);
+    const [measurement, provenance, ...other] = note[1].trim().split(/\s*,\s*/u);
+    assert.equal(other.length, 0, "Unexpected additional prediction annotations");
+    if (provenance !== undefined) {
+      assert.match(provenance, /^from (?:a |the )?(?:(?:single|one|1) )?(?:(?:property[ -])?prediction|tool)(?: (?:tool|call|output|result))+$/iu,
+        "Expected attribution to the prediction tool");
+    }
+    const alternate = /^(?:(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)$/iu.exec(measurement);
+    assert.ok(alternate, "Expected a second Celsius representation of the same temperature");
+    const [, label, value] = alternate;
+    const actualPrecision = precisionOf(value, nativeValue);
+    if (/^rounded/i.test(label)) {
+      assert.match(value, /^[+-]?\d+\.\d{2}$/, "The rounded annotation requires two decimal places");
+    } else if (label) {
       assert.equal(actualPrecision, "exact", "The stated source value must equal the native reading");
     }
   }
@@ -47,6 +70,6 @@ export function readPredictionAnswer(source, nativeValue, finish) {
   const after = primary.slice(index + value.length);
   const unit = /^\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)/iu.exec(after);
   assert.ok(unit, "Expected degrees Celsius after the temperature");
-  if (annotation) assert.equal(after.slice(unit[0].length).trim(), "", "The annotation must directly follow the temperature");
+  if (primary !== text) assert.equal(after.slice(unit[0].length).trim(), "", "The annotation must directly follow the temperature");
   return { value, precision: precisionOf(value, nativeValue) };
 }

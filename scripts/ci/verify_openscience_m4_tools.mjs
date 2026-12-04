@@ -176,10 +176,10 @@ async function predict(actor) {
   assert.equal(result.units[property], "°C", "Unexpected native prediction unit");
   Object.assign(evidence, { turn: turn.info.id, call: part.callID, tg_c: value, finish_reason: finish, submissions });
   await save();
-  const answer = readPredictionAnswer(finalText, value, finish);
+  const answer = readPredictionAnswer(finalText, value, finish, smiles);
   const rendered = frame.locator('[data-message-id="' + turn.info.id + '"] [data-slot="session-turn-markdown"]').last();
   await rendered.waitFor({ state: "visible", timeout: 20000 });
-  const visible = readPredictionAnswer(await rendered.innerText(), value, finish);
+  const visible = readPredictionAnswer(await rendered.innerText(), value, finish, smiles);
   assert.equal(visible.value, answer.value, "The visible temperature differs from the assistant answer");
   Object.assign(evidence, { rendered_value: visible.value, assistant_value: answer.value,
     answer_precision: answer.precision, rendered_result: true });

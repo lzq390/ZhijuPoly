@@ -22,6 +22,16 @@ test("checks both source and display precision when the same temperature is anno
   assert.equal(readPredictionAnswer("Tg: 74.6038 °C (rounded: 74.60 °C)", 74.6038, "stop").value, "74.6038");
   assert.deepEqual(readPredictionAnswer("Glass transition temperature for *CCC*: 74.60 °C (74.6038 °C).", 74.6038, "stop"),
     { value: "74.60", precision: "rounded_2dp" });
+  const qualified = "The tool returned a glass transition temperature of 70.43 °C for the polymer SMILES `*CC*` (exact value: 70.4328 °C).";
+  assert.equal(readPredictionAnswer(qualified, 70.4328, "stop", "*CC*").value, "70.43");
+  assert.equal(readPredictionAnswer(qualified.replace("*CC*", "C1CC1"), 70.4328, "stop", "C1CC1").value, "70.43");
+  assert.throws(() => readPredictionAnswer(qualified, 70.4328, "stop", "*CO*"), assert.AssertionError);
+  const attributed = "The predicted glass transition temperature for polymer SMILES *CCC* is 74.60 °C (74.6038 °C, from a single property-prediction call).";
+  assert.equal(readPredictionAnswer(attributed, 74.6038, "stop", "*CCC*").value, "74.60");
+  for (const wrong of ["74.6039 °C, from a single property-prediction call", "74.6038 °C, from 2 calls", "74.6038 °C, or 90 °C"]) {
+    assert.throws(() => readPredictionAnswer(attributed.replace("74.6038 °C, from a single property-prediction call", wrong),
+      74.6038, "stop", "*CCC*"), assert.AssertionError);
+  }
   for (const invalid of [
     text.replace("70.4328", "70.4300"), text.replace("70.43 °C", "70.44 °C"),
     text.replace("70.4328 °C", "70.4328 K"), text.replace("tool value", "boiling point"),
