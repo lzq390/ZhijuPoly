@@ -67,3 +67,20 @@ test("rejects truncated replies and serialized tool output even when they contai
     assert.throws(() => readPredictionAnswer(s, 74.6038, "stop"), /tool protocol/);
   }
 });
+
+test("checks each Celsius measurement independently of a trailing material or provenance note", () => {
+  const deployed = "The tool returned a glass transition temperature of **70.43 °C** (elongated value 70.4328 °C) for the polymer SMILES `*CC*`, queried once with only that property requested.";
+  const expected = { value: "70.43", precision: "rounded_2dp" };
+  assert.deepEqual(readPredictionAnswer(deployed, 70.4328, "stop", "*CC*"), expected);
+  assert.deepEqual(readPredictionAnswer("玻璃化转变温度为 **70.43 ℃**，原值：7.04328e1 摄氏度。", 70.4328, "stop"), expected);
+  assert.deepEqual(readPredictionAnswer("| Tg | 70.43 °C | 70.4328 ℃ |", 70.4328, "stop"), expected);
+  assert.deepEqual(readPredictionAnswer("Tg: 70.43 °C. Other properties were not requested.", 70.4328, "stop"), expected);
+  for (const invalid of [
+    deployed.replace("70.43 °C", "70.44 °C"), deployed.replace("70.4328", "70.4329"),
+    deployed.replace("70.4328 °C", "70.4328 K"), deployed.replace("elongated value", "boiling point"),
+    deployed.replace("elongated value", "or another value"), deployed.replace("once", "twice"),
+    deployed.replace("70.4328", "70.43"), deployed.replace("*CC*", "*CO*"),
+    "Tg: 70.43 °C to 70.4328 °C", "Tg: 70.43 °C; viscosity: 70.4328 °C",
+    "Tg: 70.43 °C is the boiling point", "Tg: <70.43 °C",
+  ]) assert.throws(() => readPredictionAnswer(invalid, 70.4328, "stop", "*CC*"), assert.AssertionError);
+});

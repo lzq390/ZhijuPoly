@@ -20,56 +20,71 @@ function precisionOf(value, nativeValue) {
   assert.fail("Temperature differs from both the native value and its two-decimal rounding");
 }
 
+const property = /\bglass[\s-]+transition[\s-]+temperature\b|\bT[_\s]?g\b|玻璃化转变温度/iu;
+const otherProperty = /\b(?:boiling|melting|decomposition|density|viscosity|permeability|tensile strength|elongation at break|Tm|Td|another property)\b|沸点|熔点|密度|黏度|分解温度|渗透性/iu;
+const uncertain = /\b(?:not|rather than|instead of|either|or|between|above|below|less than|greater than)\b|[<>≤≥]|并非|不是|并不|可能为|或者|高于|低于/iu;
+const sourcePrecision = /\b(?:(?:raw|exact|unrounded|elongated|full)(?:[ -]+(?:value|precision))?|tool[ -]+value)\b|原始值?|原值|精确值|完整精度/iu;
+const roundedPrecision = /\brounded(?:\s+value|\s+to\s+two\s+decimal\s+places)?\b|四舍五入(?:后)?|保留两位(?:小数)?/iu;
+const celsius = /^\s*(?:°\s*C(?![A-Za-z])|degrees?\s+Celsius\b|摄氏度)/iu;
+
+function withoutMaterial(text, expectedSmiles) {
+  if (!expectedSmiles) return text;
+  // Identifiers can contain digits, parentheses and literal Markdown asterisks.
+  // Recognize a declared material before consuming its characters as prose.
+  const declaration = /(?:(?:\b(?:for|of)\s+(?:the\s+)?)?(?:\b(?:polymer\s+)?SMILES\s*[:=]?\s*|\bpolymer\s+(?=`|\*(?=[A-Za-z\[])))|\b(?:for|of)\s+(?=`|\*(?=[A-Za-z\[])))(?:`([^`\n]+)`|([^\s]+))/giu;
+  return text.replace(declaration, (_match, quoted, plain) => {
+    if (quoted !== undefined) {
+      assert.equal(quoted, expectedSmiles, "The answer names a different polymer");
+      return " ";
+    }
+    assert.ok(plain.startsWith(expectedSmiles) && /^[,.;:，。；：)]*$/u.test(plain.slice(expectedSmiles.length)),
+      "The answer names a different polymer");
+    return " " + plain.slice(expectedSmiles.length);
+  });
+}
+
 export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles) {
   assert.equal(finish, "stop", "Prediction answer did not finish normally");
   assert.ok(Number.isFinite(nativeValue), "Missing numeric native prediction");
-  let text = source.normalize("NFKC").replaceAll("−", "-").replace(/\*\*|__/g, "");
+  let text = source.normalize("NFKC").replaceAll("−", "-");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");
-  // A SMILES may include digits. Remove a material qualifier only when its
-  // case-sensitive identifier exactly matches the submitted tool input.
-  if (expectedSmiles) {
-    const material = /\b(?:for|of)\s+(?:(?:the\s+)?(?:polymer\s+SMILES|polymer|SMILES)\s*[:=]?\s+)?(?:`([^`\n]+)`|([^\s]+))/giu;
-    text = text.replace(material, (mention, quoted, plain) => {
-      if (quoted === expectedSmiles || plain === expectedSmiles) return "";
-      if (plain?.startsWith(expectedSmiles)) {
-        const punctuation = plain.slice(expectedSmiles.length);
-        if (/^[.,:;]+$/.test(punctuation)) return punctuation;
-      }
-      return mention;
-    });
-  }
-  // An adjacent parenthetical can give another precision of the same reading.
-  const note = /\s*\(([^()]*)\)\s*[.。]?\s*$/u.exec(text);
-  let primary = text;
-  if (note && /\d/u.test(note[1])) {
-    primary = text.slice(0, note.index);
-    const [measurement, provenance, ...other] = note[1].trim().split(/\s*,\s*/u);
-    assert.equal(other.length, 0, "Unexpected additional prediction annotations");
-    if (provenance !== undefined) {
-      assert.match(provenance, /^from (?:a |the )?(?:(?:single|one|1) )?(?:(?:property[ -])?prediction|tool)(?: (?:tool|call|output|result))+$/iu,
-        "Expected attribution to the prediction tool");
+  text = withoutMaterial(text, expectedSmiles).replace(/\*\*|__|`/gu, "");
+  // A stated display precision or a single invocation is metadata, not a measurement.
+  text = text.replace(/\b2(?=\s+decimal places\b)/giu, "two").replace(/保留\s*2\s*位/gu, "保留两位")
+    .replace(/\b1(?=\s+(?:(?:property[ -])?prediction\s+|tool\s+)?calls?\b)/giu, "one");
+  assert.doesNotMatch(text, /\b(?:twice|(?:two|three|multiple|several)\s+(?:(?:property[ -])?prediction\s+|tool\s+)?calls?)\b|两次|多次/iu,
+    "The answer claims repeated tool invocation");
+
+  const numbers = [...text.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/gi)];
+  assert.ok(numbers.length >= 1 && numbers.length <= 2, "Expected one Tg reading, optionally at a second precision");
+  let primary, previousEnd = 0;
+  for (const {0: value, index} of numbers) {
+    const before = text.slice(previousEnd, index);
+    assert.doesNotMatch(before, /[A-Za-z0-9_.+-]$/, "Temperature is embedded in another token");
+    const unit = celsius.exec(text.slice(index + value.length));
+    assert.ok(unit, "Each temperature must be explicitly in degrees Celsius");
+    const precision = precisionOf(value, nativeValue);
+    const descriptor = primary ? before : before.split(/[.!?;。！？；]/u).at(-1);
+    assert.doesNotMatch(descriptor, otherProperty, "The reading names another property");
+    assert.doesNotMatch(descriptor, uncertain, "The reading is negated, qualified as a limit, or ambiguous");
+    if (!primary) {
+      assert.match(descriptor, property, "Missing glass transition temperature label on the reading");
+    } else {
+      // The bridge connects representations of a single quantity. Disallow alternatives,
+      // ranges, and new claims even when both numeric strings happen to match.
+      const connection = descriptor.replace(property, "").replace(sourcePrecision, "").replace(roundedPrecision, "")
+        .replace(/\b(?:and|is|was|value|approximately)\b|(?:约为|即为|约|即|为|和)/giu, "");
+      assert.match(connection, /^[\s():;,.=|/，、。；：]*$/u, "Ambiguous or differently qualified second temperature");
     }
-    const alternate = /^(?:(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)$/iu.exec(measurement);
-    assert.ok(alternate, "Expected a second Celsius representation of the same temperature");
-    const [, label, value] = alternate;
-    const actualPrecision = precisionOf(value, nativeValue);
-    if (/^rounded/i.test(label)) {
-      assert.match(value, /^[+-]?\d+\.\d{2}$/, "The rounded annotation requires two decimal places");
-    } else if (label) {
-      assert.equal(actualPrecision, "exact", "The stated source value must equal the native reading");
-    }
+    if (sourcePrecision.test(descriptor)) assert.equal(precision, "exact", "Source precision must equal the native result");
+    if (roundedPrecision.test(descriptor)) assert.match(value, /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
+    primary ??= { value, precision };
+    previousEnd = index + value.length + unit[0].length;
   }
-  const numbers = [...primary.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/gi)];
-  assert.equal(numbers.length, 1, "Expected a single temperature reading");
-  const [{ 0: value, index }] = numbers;
-  const prefix = primary.slice(0, index);
-  const clause = prefix.split(/[.!?;。！？；]/u).at(-1);
-  assert.match(clause, /\bglass[\s-]+transition[\s-]+temperature\b|\bTg\b|玻璃化转变温度/iu, "Missing glass transition temperature label on the reading");
-  assert.doesNotMatch(clause, /\bnot\b|不是|并非|并不/iu, "Temperature is negated");
-  assert.doesNotMatch(prefix, /[A-Za-z0-9_.+-]$/, "Temperature is embedded in another token");
-  const after = primary.slice(index + value.length);
-  const unit = /^\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)/iu.exec(after);
-  assert.ok(unit, "Expected degrees Celsius after the temperature");
-  if (primary !== text) assert.equal(after.slice(unit[0].length).trim(), "", "The annotation must directly follow the temperature");
-  return { value, precision: precisionOf(value, nativeValue) };
+  const suffix = text.slice(previousEnd).replace(/^[\s),，]+/u, "").split(/[.!?;。！？；]/u)[0];
+  if (/^(?:is|was|for|as|represents|denotes|actually|corresponds to)\b|^(?:是|为|对应|并非|不是)/iu.test(suffix)) {
+    assert.doesNotMatch(suffix, otherProperty, "The reading is attributed to another property");
+    assert.doesNotMatch(suffix, uncertain, "The trailing text contradicts the reading");
+  }
+  return primary;
 }
