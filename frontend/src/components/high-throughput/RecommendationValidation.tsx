@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, TriangleAlert } from "lucide-react";
 import { type RefObject, useId, useState } from "react";
 import type { HighThroughputCandidate, HighThroughputTarget } from "../../constants/highThroughputDemoScenario";
 import { cn } from "../../lib/utils";
-import { displayTargetUnit, fallbackCandidateSmiles, formatPriorValue, validationNumber } from "./prior-hotspot-model";
+import { displayTargetUnit, candidateSmiles, formatPriorValue, validationNumber } from "./prior-hotspot-model";
 import type { RecommendationValidationValues } from "./types";
 import "./recommendation-validation.css";
 
@@ -35,15 +35,15 @@ export function RecommendationValidationCards({ target, recommendations, selecte
         </button>
         <div className="ht-s2-value-field">
           {readOnly ? <>
-            <div className="ht-validation-readonly-label">演示验证值 <span>本轮已确认 · 只读</span></div>
-            <div className="ht-validation-readonly-value" aria-label={`${candidate.id} ${target.shortLabel} 已确认演示验证值`}>
+            <div className="ht-validation-readonly-label">验证值 <span>本轮已确认 · 只读</span></div>
+            <div className="ht-validation-readonly-value" aria-label={`${candidate.id} ${target.shortLabel} 已确认验证值`}>
               <strong>{value || "—"}</strong><span>{displayTargetUnit(target)}</span>
             </div>
           </> : <>
-            <label htmlFor={inputId}>演示验证值 <span>{valid ? "已填值 · 可编辑" : "待补值"}</span></label>
+            <label htmlFor={inputId}>验证值 <span>{valid ? "已填值 · 可编辑" : "待补值"}</span></label>
             <div className={cn("ht-s2-value-control", !valid && "invalid")}>
               <input id={inputId} type="number" inputMode="decimal" step={target.key === "modulus" ? "0.1" : "1"}
-                value={value} disabled={disabled} aria-label={`${candidate.id} ${target.shortLabel} 演示验证值`}
+                value={value} disabled={disabled} aria-label={`${candidate.id} ${target.shortLabel} 验证值`}
                 aria-invalid={!valid} aria-describedby={!valid ? `${inputId}-error` : undefined}
                 onFocus={() => { if (!disabled) onSelect(candidate.id); }}
                 onChange={(event) => onChange(candidate.id, event.currentTarget.value)} />
@@ -64,7 +64,7 @@ export function CandidateStructureDetails({ candidate, sourceLabel, disabled }: 
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  const smiles = fallbackCandidateSmiles(candidate);
+  const smiles = candidateSmiles(candidate);
   return <section className="ht-s2-structure-detail" aria-label={`${candidate.id} 候选详情`}>
     <div className="ht-s2-structure-summary">
       <div><span>当前候选 <strong>{candidate.id}</strong></span><p>来源：{sourceLabel} · 结构类别：<span>{candidate.cluster}</span>
@@ -74,7 +74,6 @@ export function CandidateStructureDetails({ candidate, sourceLabel, disabled }: 
       </button>
     </div>
     <div id={id} className="ht-s2-structure-fields" hidden={!expanded}>
-      <p>预设结构用于演示候选追踪，不代表真实实验产物。</p>
       <dl>{[["Polymer SMILES", smiles.polymerSmiles], ["单体 A SMILES", smiles.monomerASmiles], ["单体 B SMILES", smiles.monomerBSmiles]].map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl>
     </div>

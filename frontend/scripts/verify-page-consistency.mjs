@@ -18,7 +18,7 @@ const modules = [
   ["/monomer-polymerization", "单体正向聚合"], ["/md-simulation", "MD 模拟"],
   ["/monomer-md-simulation", "单体 MD 模拟"], ["/monomer-dft", "单体 DFT"],
   ["/conditional-generation", "条件聚合物生成"], ["/reverse-design", "Tg 逆向设计"],
-  ["/high-throughput-workflow-demo", "高通量优化演示"],
+  ["/high-throughput-experiment-optimization", "高通量实验优化"],
 ].filter(([path]) => !process.env.PAGE_PATH || process.env.PAGE_PATH.split(",").includes(path));
 const viewports = [[1920,1080], [2560,1440], [1440,900], [1512,850], [1512,982], [1728,1000], [1024,768], [1023,768], [390,844],
   [899,900], [900,900], [901,900], [1999,1120], [2000,1119], [2000,1120], [2560,1119]]
@@ -259,12 +259,12 @@ async function serviceFailure(page, path, selector, title, viewport) {
 }
 
 async function highThroughputStages(page, viewport) {
-  const title = "高通量优化演示";
+  const title = "高通量实验优化";
   await page.getByRole("button", { name: "确认场景设置，进入 S1", exact: true }).click();
   results.push(await geometry(page, title, viewport, "S1"));
   for (const target of ["Tg", "CTE", "Elongation", "Modulus"]) {
     await page.getByRole("button", { name: `展开 ${target} Agent`, exact: true }).click();
-    await page.getByRole("button", { name: `上传样例（${target}）`, exact: true }).click();
+    await page.getByRole("button", { name: `载入数据（${target}）`, exact: true }).click();
     // Narrow workbenches open one Agent at a time; the next toggle closes it.
   }
   await page.getByRole("button", { name: "确认先验，进入 S2", exact: true }).click();
@@ -308,7 +308,7 @@ try {
         await page.waitForTimeout(250);
         await settleModule(page, path);
         results.push(await geometry(page, title, viewport, "settled"));
-        if (([1920,2560,390].includes(width) && ["/knowledge","/polytao-generation","/database-filter","/structure-workbench","/monomer-dft","/high-throughput-workflow-demo"].includes(path))
+        if (([1920,2560,390].includes(width) && ["/knowledge","/polytao-generation","/database-filter","/structure-workbench","/monomer-dft","/high-throughput-experiment-optimization"].includes(path))
           || (path === "/polytao-generation" && [1440,1512,1728].includes(width))) {
           if (path === "/structure-workbench") await page.waitForFunction(() => {
             const editor = document.querySelector('[data-structure-editor]');
@@ -343,7 +343,7 @@ try {
             await page.locator(".np-module-page-title:visible").waitFor();
             results.push(await geometry(page, title, viewport, dataset));
           }
-          if (path === "/high-throughput-workflow-demo" && process.env.PAGE_STAGES !== "false") await highThroughputStages(page, viewport);
+          if (path === "/high-throughput-experiment-optimization" && process.env.PAGE_STAGES !== "false") await highThroughputStages(page, viewport);
         }
       } catch (error) {
         const failure = { viewport, path, error: String(error), lifecycle: lifecycle.slice(-6) };

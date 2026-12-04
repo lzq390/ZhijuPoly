@@ -20,7 +20,7 @@ const modules = [
   ["/homopolymer-property-prediction", "均聚物性质预测"], ["/monomer-polymerization", "单体正向聚合"],
   ["/md-simulation", "MD 模拟"], ["/monomer-md-simulation", "单体 MD 模拟"],
   ["/monomer-dft", "单体 DFT"], ["/conditional-generation", "条件聚合物生成"],
-  ["/reverse-design", "Tg 逆向设计"], ["/high-throughput-workflow-demo", "高通量优化演示"],
+  ["/reverse-design", "Tg 逆向设计"], ["/high-throughput-experiment-optimization", "高通量实验优化"],
 ].filter(([path]) => !process.env.HANDOFF_PATH || process.env.HANDOFF_PATH.split(",").includes(path));
 const viewports = [[390, 844], [1440, 900], [2560, 1440]]
   .filter(([width]) => !process.env.HANDOFF_VIEWPORT || process.env.HANDOFF_VIEWPORT.split(",").includes(String(width)));

@@ -136,7 +136,7 @@ describe("personal usage page", () => {
     expect(options.getAllByRole("option").map(option => option.textContent)).toEqual([
       "全部模块", "结构工作台", "知识检索", "聚合物生成", "单体逆合成反推", "聚合物相似性探索",
       "数据库查询", "数据库筛选", "数据库分析", "均聚物性质预测", "单体正向聚合", "MD 模拟",
-      "单体 MD 模拟", "单体 DFT", "条件聚合物生成", "Tg 逆向设计", "高通量优化演示",
+      "单体 MD 模拟", "单体 DFT", "条件聚合物生成", "Tg 逆向设计", "高通量实验优化",
     ]);
     expect(options.queryByRole("option", { name: "DFT 历史查询" })).toBeNull();
     expect(options.queryByRole("option", { name: "DFT 计算" })).toBeNull();
@@ -150,7 +150,7 @@ describe("personal usage page", () => {
     const table = within(screen.getByRole("region", { name: "按任务类型用量表，可横向滚动" }));
     expect(table.getAllByRole("row")).toHaveLength(3);
     expect(table.getByText("DFT 历史查询")).toBeTruthy();
-    for (const [label, id] of [["MD 模拟", "mdSimulationDemo"], ["单体 MD 模拟", "monomerMdSimulation"], ["单体 DFT", "monomerDft"], ["聚合物生成", "polytaoGeneration"], ["条件聚合物生成", "conditionalGeneration"], ["高通量优化演示", "highThroughputWorkflowDemo"]]) {
+    for (const [label, id] of [["MD 模拟", "mdSimulationDemo"], ["单体 MD 模拟", "monomerMdSimulation"], ["单体 DFT", "monomerDft"], ["聚合物生成", "polytaoGeneration"], ["条件聚合物生成", "conditionalGeneration"], ["高通量实验优化", "highThroughputWorkflowDemo"]]) {
       selectOption("功能模块", label);
       fireEvent.click(screen.getByRole("button", { name: "应用筛选" }));
       await waitFor(() => expect(mocks.summary.mock.calls.at(-1)?.[0].module_group).toBe(id));

@@ -28,28 +28,11 @@ export function validationNumber(
   return Number.isFinite(parsedValue) ? parsedValue : null;
 }
 
-export function fallbackCandidateSmiles(candidate: HighThroughputCandidate | undefined) {
-  if (!candidate) {
-    return {
-      polymerSmiles: "--",
-      monomerASmiles: "--",
-      monomerBSmiles: "--",
-    };
-  }
-
-  const monomerANumber = Number(candidate.monomerA.replace(/\D/g, "")) || 1;
-  const monomerBNumber = Number(candidate.monomerB.replace(/\D/g, "")) || 1;
-  const daSideChain = "C".repeat((monomerANumber % 10) + 1);
-  const daSecondChain = "C".repeat(Math.floor(monomerANumber / 10) + 1);
-  const dmSpacer = "C".repeat((monomerBNumber % 10) + 1);
-  const dmMethylPattern = "C".repeat(Math.floor(monomerBNumber / 10) + 1);
-  const aromaticBridge = `c1ccc(C(${daSideChain})(${daSecondChain})c2ccc(O)cc2)cc1`;
-  const diamineTail = `Nc1ccc(${dmSpacer}Oc2ccc(N)c(${dmMethylPattern})c2)cc1`;
-
+export function candidateSmiles(candidate: HighThroughputCandidate | undefined) {
   return {
-    polymerSmiles: candidate.polymerSmiles ?? `*N(C(=O)c1ccc(${aromaticBridge})cc1C(=O)*)${diamineTail}`,
-    monomerASmiles: candidate.monomerASmiles ?? `O=C1OC(=O)c2ccc(${aromaticBridge})cc21`,
-    monomerBSmiles: candidate.monomerBSmiles ?? diamineTail,
+    polymerSmiles: candidate?.polymerSmiles?.trim() || "暂无数据",
+    monomerASmiles: candidate?.monomerASmiles?.trim() || "暂无数据",
+    monomerBSmiles: candidate?.monomerBSmiles?.trim() || "暂无数据",
   };
 }
 

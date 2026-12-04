@@ -1,4 +1,4 @@
-import { ArrowLeft, BadgeInfo, Check, CheckCircle2, ChevronRight, Circle, Layers3, LoaderCircle, Star, Target, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, CheckCircle2, ChevronRight, Circle, Layers3, LoaderCircle, Star, Target, TriangleAlert } from "lucide-react";
 import { type CSSProperties, type ReactNode, useId, useMemo, useRef } from "react";
 import type { HighThroughputTarget, HighThroughputTargetKey } from "../../constants/highThroughputDemoScenario";
 import { cn } from "../../lib/utils";
@@ -50,7 +50,7 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
   const selected = recommendations.find((candidate) => selectedRecommendation?.targetKey === target.key && selectedRecommendation.candidateId === candidate.id) ?? recommendations[0];
   const isBusy = Boolean(transitionMessage);
   const statusText = missingCount > 0 ? `待补 ${missingCount} 项：${missingTargets}`
-    : validationConfirmed ? "本批已确认，可进入 S3" : "8 项演示值已填，尚未确认本批";
+    : validationConfirmed ? "本批已确认，可进入 S3" : "8 项验证值已填，尚未确认本批";
 
   function selectFromMap(selection: RecommendationSelection) {
     if (isBusy) return;
@@ -71,10 +71,6 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
   return (
     <div className="ht-s1-stage ht-s2-stage" aria-busy={isBusy}>
       <div className="ht-s1-content">
-        <div className="ht-workbench-demo-note">
-          <BadgeInfo aria-hidden="true" size={16} />
-          <span><strong>演示说明：</strong>当前展示预设 DOE 先验、热点与推荐批次；验证值可编辑并用于演示回流记录，不重训模型或改变预设搜索路径。</span>
-        </div>
         <div className="ht-s1-summary">
           <div className="ht-s1-scenario-facts"><Layers3 aria-hidden="true" /><span>{materialType}</span>
             <span><b>{candidateTotal.toLocaleString("en-US")}</b> 候选</span><span>{representation} · 2D</span></div>
@@ -125,7 +121,7 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
                 <span><i className="doe" aria-hidden="true" />DOE <b>{active.doeCount}</b></span>
                 <span><i className="recommended" aria-hidden="true" />推荐 <b>{recommendations.length}</b></span>
                 <span><Star aria-hidden="true" />初始最优</span>
-                <span><i className="hotspot" aria-hidden="true" />预设先验热点</span>
+                <span><i className="hotspot" aria-hidden="true" />先验热点</span>
                 <span className="ht-s2-heat-note">浓淡仅作区域示意，非预测值或置信概率</span>
               </div>
               <div className="ht-s2-best-summary" style={{ "--target-color": target.color } as CSSProperties}>
@@ -143,7 +139,7 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
         <section className="ht-s1-preview ht-s2-validation ht-validation-workspace" aria-labelledby={`${id}-validation-heading`} style={{ "--target-color": target.color } as CSSProperties}>
           <header className="ht-s1-preview-header">
             <div className="ht-s1-section-title"><span className="ht-s1-section-index">02</span><div>
-              <h3 id={`${id}-validation-heading`}>{target.shortLabel} 推荐点验证</h3><p>已预填示例值，可修改；每目标 2 项，共 8 项，需整批确认</p>
+              <h3 id={`${id}-validation-heading`}>{target.shortLabel} 推荐点验证</h3><p>初值取自候选的性质预测值。每个性质 2 项，可修改后整批确认，共 8 项。</p>
             </div></div>
             <span className="ht-s2-validation-threshold">目标 {target.direction === "higher" ? "≥" : "≤"} <b>{formatPriorValue(target, target.target)}</b> {displayTargetUnit(target)}</span>
           </header>
@@ -152,7 +148,7 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
               values={validationValues} disabled={isBusy} cardRefs={cardRefs}
               onSelect={(candidateId) => onSelectRecommendation({ targetKey: target.key, candidateId })}
               onChange={(candidateId, value) => onValidationValueChange(target.key, candidateId, value)} />
-            {selected ? <CandidateStructureDetails candidate={selected} sourceLabel={`S2 ${target.shortLabel} 预设推荐批次`} disabled={isBusy} /> : null}
+            {selected ? <CandidateStructureDetails candidate={selected} sourceLabel={`S2 ${target.shortLabel} 推荐批次`} disabled={isBusy} /> : null}
           </div>
         </section>
       </div>
@@ -167,7 +163,7 @@ export function PriorHotspotWorkspace({ targets, candidateTotal, materialType, r
             {validationConfirmed ? <Check aria-hidden="true" /> : null}{validationConfirmed ? "本批已确认" : `确认本批 ${requiredCount} 项验证值`}
           </button>
           <button type="button" className="ht-s1-primary-button" onClick={onNext} disabled={!canAdvance || isBusy}>
-            {isBusy ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : null}{isBusy ? "演示回流中" : "进入 S3"}{!isBusy ? <ChevronRight aria-hidden="true" /> : null}
+            {isBusy ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : null}{isBusy ? "回流中" : "进入 S3"}{!isBusy ? <ChevronRight aria-hidden="true" /> : null}
           </button>
         </div>
       </footer>

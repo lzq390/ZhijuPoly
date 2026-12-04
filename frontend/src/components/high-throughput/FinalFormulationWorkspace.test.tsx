@@ -16,23 +16,23 @@ function enterS6() {
   vi.useFakeTimers(); const view = render(<HighThroughputWorkflowDemoPage onBackHome={() => undefined} />);
   fireEvent.change(screen.getByLabelText("Tg 目标值"), { target: { value: "310" } });
   click("确认场景设置，进入 S1");
-  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`上传样例（${target.shortLabel}）`); }
+  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`载入数据（${target.shortLabel}）`); }
   tick(1000); click("确认先验，进入 S2"); tick(900); click("确认本批 8 项验证值"); click("进入 S3"); tick();
   click("确认本批 8 项验证值"); click("进入 R2"); tick(); click("确认本批 4 项验证值"); click("进入收敛"); tick();
   click("进入 S4 候选输出"); tick(900); click("进入 S5 多目标配比搜索"); tick(900);
   click("开始邻域搜索"); tick(700);
   for (let step = 1; step <= 4; step++) {
-    if (step === 4) fireEvent.change(screen.getByRole("spinbutton", { name: "mix-5 Tg 演示验证值" }), { target: { value: "999" } });
+    if (step === 4) fireEvent.change(screen.getByRole("spinbutton", { name: "mix-5 Tg 验证值" }), { target: { value: "999" } });
     click("确认本步 4 项验证值"); fireEvent.click(document.querySelector<HTMLButtonElement>(".ht-s5-footer .ht-s1-primary-button")!); tick(900);
   }
   return view;
 }
 
 describe("S6 最终解释工作台", () => {
-  it("保留固定配方、综合分与完整演示披露，无输入或任务提交入口", () => {
+  it("保留固定配方与综合分，无输入或任务提交入口", () => {
     const view = renderFinal();
-    expect(screen.getByText(/固定场景演示，结果为预设模拟数据/)).not.toBeNull();
-    expect(screen.getByRole("heading", { name: "进入下一轮真实实验验证" })).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
+    expect(screen.getByRole("heading", { name: "进入下一轮实验验证" })).not.toBeNull();
     expect(view.container.querySelector(".ht-s6-score")?.textContent).toContain("90 / 100");
     expect(view.container.querySelector(".ht-s6-composition")?.textContent).toBe("p140%p220%p320%p420%");
     expect(view.container.querySelectorAll("input,select,textarea")).toHaveLength(0);
@@ -75,7 +75,7 @@ describe("S6 最终解释工作台", () => {
     expect(screen.getByRole("tabpanel").textContent).toContain("PI-1013");
     expect(screen.getByRole("tabpanel").querySelectorAll("code")).toHaveLength(3);
     expect(document.querySelector(".ht-s6-source-caption")?.getAttribute("aria-live")).toBe("polite");
-    expect(screen.getByRole("tabpanel").textContent).toContain("Tg Agent · S3 收敛预设输出");
+    expect(screen.getByRole("tabpanel").textContent).toContain("Tg Agent · S3 收敛输出");
   });
   it("底栏预留空间在卸载时清除，返回和重启操作各自独立", () => {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(126);
@@ -93,14 +93,13 @@ describe("S6 最终解释工作台", () => {
     expect(view.container.querySelectorAll(".ht-scroll-region")).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "最终配方与结果解释" }));
     expect(view.container.querySelectorAll(".ht-agent-orbit, .ht-next-step-control, .ht-final-formulation-panel")).toHaveLength(0);
-    expect(view.container.querySelector(".ht-workbench-toolbar")).not.toBeNull();
-    expect(view.container.querySelector(".ht-workbench-toolbar button")).toBeNull();
+    expect(view.container.querySelector(".ht-workbench-toolbar")).toBeNull();
     expect(view.container.querySelector(".ht-s6-stage")?.textContent).not.toContain("999");
     click("展开结构详情"); click("返回 S5 配比搜索");
     expect(document.querySelector(".ht-s5-step-nav [aria-pressed=true]")?.getAttribute("data-step")).toBe("4");
-    expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "mix-5 Tg 演示验证值" }).value).toBe("999");
+    expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "mix-5 Tg 验证值" }).value).toBe("999");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "进入 S6 最终解释" }).disabled).toBe(false);
-    fireEvent.change(screen.getByRole("spinbutton", { name: "mix-5 Tg 演示验证值" }), { target: { value: "1000" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "mix-5 Tg 验证值" }), { target: { value: "1000" } });
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "进入 S6 最终解释" }).disabled).toBe(true);
     click("确认本步 4 项验证值");
     click("进入 S6 最终解释"); tick(900);
@@ -122,7 +121,7 @@ describe("S6 最终解释工作台", () => {
     expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Tg 目标值" }).value).toBe("250");
     click("确认场景设置，进入 S1"); tick(5000);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "确认先验，进入 S2" }).disabled).toBe(true);
-    for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`上传样例（${target.shortLabel}）`); }
+    for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`载入数据（${target.shortLabel}）`); }
     tick(1000); click("确认先验，进入 S2"); tick(900);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "进入 S3" }).disabled).toBe(true);
     click("确认本批 8 项验证值"); click("进入 S3"); tick();
@@ -132,7 +131,7 @@ describe("S6 最终解释工作台", () => {
     expect(document.querySelector(".ht-s5-step-nav [aria-pressed=true]")?.getAttribute("data-step")).toBe("0");
     click("开始邻域搜索"); tick(700);
     for (let step = 1; step < 4; step++) { click("确认本步 4 项验证值"); fireEvent.click(document.querySelector<HTMLButtonElement>(".ht-s5-footer .ht-s1-primary-button")!); tick(700); }
-    expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "mix-5 Tg 演示验证值" }).value).toBe("292");
+    expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "mix-5 Tg 验证值" }).value).toBe("292");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "进入 S6 最终解释" }).disabled).toBe(true);
   }, 30000); // Walk the full workflow twice to verify reset, including under parallel CI load.
 

@@ -9,6 +9,7 @@ const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
 const {playbackFrame,POSTER_TIME}=require('./research-workflows/visual-language.cjs');
+const previewNames=require('../shared/research-preview-names.json');
 const workflows=[require('./research-workflows/discovery.cjs'),require('./research-workflows/design.cjs'),require('./research-workflows/optimization.cjs')];
 const entries=workflows.flatMap(workflow=>workflow.ids.map(id=>({id,render:workflow.render})));
 const only=process.argv.find(arg=>arg.startsWith('--only='))?.slice(7).split(',');
@@ -45,17 +46,21 @@ function python(args) {
       await page.setContent('<style>body{margin:0;overflow:hidden}svg{display:block}</style><main></main>');
       while(next<selected.length){
         const {id,render}=selected[next++];
+        const fileName=previewNames[id]??id;
         const poster=svg(render,id,POSTER_TIME);
         const xmlError=await page.evaluate(markup=>new DOMParser().parseFromString(markup,'image/svg+xml').querySelector('parsererror')?.textContent||null,poster);
         assert.equal(xmlError,null,`${id}: poster must be valid standalone SVG XML`);
-        await fs.writeFile(path.join(destination,`${id}.svg`),poster);
+        await fs.writeFile(path.join(destination,`${fileName}.svg`),poster);
         if(postersOnly){results.push({id,posterValid:true});continue}
         const frames=path.join(temporary,id);await fs.mkdir(frames);
         for(let frame=0;frame<frameCount;frame++){
           await page.locator('main').evaluate((node,markup)=>{node.innerHTML=markup},svg(render,id,frame*frameDuration));
           await page.screenshot({path:path.join(frames,`${String(frame).padStart(3,'0')}.png`)});
         }
-        const result=JSON.parse((await python([path.join(__dirname,'research-workflows/encode_gif.py'),frames,path.join(destination,`${id}.gif`),artifactDirectory])).trim());
+        // The encoder uses the file stem as the module ID in its reports.
+        const encoded=path.join(temporary,`${id}.gif`);
+        const result=JSON.parse((await python([path.join(__dirname,'research-workflows/encode_gif.py'),frames,encoded,artifactDirectory])).trim());
+        await fs.copyFile(encoded,path.join(destination,`${fileName}.gif`));
         results.push(result);process.stdout.write(JSON.stringify(result)+'\n');
         await fs.rm(frames,{recursive:true,force:true});
       }

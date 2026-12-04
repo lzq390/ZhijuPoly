@@ -46,7 +46,7 @@ def test_groups_match_real_sidebar_order_labels_and_never_invent_unclassified_me
     assert next(row for row in groups if row["id"] == "mdSimulationDemo") == {
         "id": "mdSimulationDemo", "label": "MD 模拟", "modules": ["polymer_md", "md_demo"],
     }
-    assert groups[-1] == {"id": "highThroughputWorkflowDemo", "label": "高通量优化演示", "modules": []}
+    assert groups[-1] == {"id": "highThroughputWorkflowDemo", "label": "高通量实验优化", "modules": []}
     assert module_groups(include_external=False) == groups
     legacy = next(item for item in catalog_modules() if item["id"] == "database_browser")
     assert legacy["label"] == "历史数据库操作（未细分）" and "未保存页面来源" in legacy["note"]

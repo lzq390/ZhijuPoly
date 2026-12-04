@@ -19,7 +19,7 @@ export function RatioSearchMap({ summary }: { summary: RatioSearchSummary }) {
     return mixId === summary.proposed.id && !summary.decisionVisible ? "pending"
       : summary.rejectedIds.has(mixId) ? "rejected" : mixId === summary.best.id ? "best" : "accepted";
   }
-  const states = { pending: "待确认", rejected: "预设拒绝", best: "路径最优", accepted: "已接受" };
+  const states = { pending: "待确认", rejected: "已拒绝", best: "路径最优", accepted: "已接受" };
 
   return <div className="ht-s5-map-block">
     <div className="ht-s5-ratio-map" role="img" aria-label={`T${summary.index} 配比搜索投影：${summary.visibleMixes.map((mix) => `${mix.id} ${states[stateFor(mix.id)]}`).join("；")}`}>
@@ -55,7 +55,7 @@ export function RatioSearchMap({ summary }: { summary: RatioSearchSummary }) {
       })}
     </div>
     <div className="ht-s5-map-legend"><span><i />比例候选</span><span><Circle aria-hidden="true" />待验证</span><span><Check aria-hidden="true" />接受</span><span><X aria-hidden="true" />拒绝</span><span><Star aria-hidden="true" />路径最优</span><span><Square aria-hidden="true" />固定组分</span></div>
-    <p className="ht-s5-map-note">固定配比二维投影 · 不同配比可能重叠。地形仅为预设区域示意，非预测值或置信概率。</p>
-    <dl className="ht-s5-map-metrics"><div><dt>已展示决策</dt><dd>{summary.evaluatedCount}<small> / <b>{highThroughputDemoScenario.formulation.searchSteps.length}</b></small></dd></div><div><dt>当前路径解</dt><dd>{summary.current.id}</dd></div><div><dt>预设路径最优</dt><dd>{summary.best.id}<small><b>{summary.best.score}</b> 分</small></dd></div></dl>
+    <p className="ht-s5-map-note">固定配比二维投影 · 不同配比可能重叠。地形仅为区域示意，非预测值或置信概率。</p>
+    <dl className="ht-s5-map-metrics"><div><dt>已评估配比</dt><dd>{summary.evaluatedCount}<small> / <b>{highThroughputDemoScenario.formulation.searchSteps.length}</b></small></dd></div><div><dt>当前路径解</dt><dd>{summary.current.id}</dd></div><div><dt>路径最优</dt><dd>{summary.best.id}<small><b>{summary.best.score}</b> 分</small></dd></div></dl>
   </div>;
 }

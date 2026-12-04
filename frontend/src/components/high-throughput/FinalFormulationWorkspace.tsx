@@ -1,4 +1,4 @@
-import { ArrowLeft, BadgeInfo, CheckCircle2, Circle, FlaskConical, LockKeyhole, RotateCcw } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Circle, FlaskConical, LockKeyhole, RotateCcw } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { highThroughputDemoScenario as scenario, type HighThroughputTarget, type HighThroughputTargetKey } from "../../constants/highThroughputDemoScenario";
 import { cn } from "../../lib/utils";
@@ -45,14 +45,12 @@ export function FinalFormulationWorkspace({ targets, onBack, onRestart }: Props)
 
   return <div className="ht-s1-stage ht-s6-stage">
     <div className="ht-s1-content">
-      <div className="ht-workbench-demo-note"><BadgeInfo aria-hidden="true" /><span><strong>演示说明：</strong>固定场景演示，结果为预设模拟数据；修改验证记录不改变最终配方，仍需真实实验验证。</span></div>
-
       <section className="ht-s1-preview" aria-labelledby={`${id}-formulation`}>
         <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">01</span><div><h3 id={`${id}-formulation`}>最终推荐配方</h3><p>四组分配比与推荐理由</p></div></div></header>
         <div className="ht-s6-final-layout">
           <div className="ht-s6-recipe">
             <div className="ht-s6-recipe-heading"><div className="ht-s6-recipe-id"><span>推荐配方</span><strong>{mix.id}</strong></div>
-              <div className="ht-s6-recipe-metrics"><div className="ht-s6-score"><span>预设综合分</span><p><b>{mix.score}</b><span> / <b>100</b></span></p></div>
+              <div className="ht-s6-recipe-metrics"><div className="ht-s6-score"><span>综合分</span><p><b>{mix.score}</b><span> / <b>100</b></span></p></div>
                 <div className={cn("ht-s6-result-status", passedCount < outcomes.length && "partial")}><span>达到目标阈值</span><p>{passedCount === outcomes.length ? <CheckCircle2 aria-hidden="true" /> : <Circle aria-hidden="true" />}<b>{passedCount}/{outcomes.length}</b></p></div>
               </div>
             </div>
@@ -84,7 +82,7 @@ export function FinalFormulationWorkspace({ targets, onBack, onRestart }: Props)
       </section>
 
       <section className="ht-s1-preview" aria-labelledby={`${id}-sources`}>
-        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">03</span><div><h3 id={`${id}-sources`}>组分来源与结构追踪</h3><p>查看各组分的候选来源与分子结构</p></div></div><span className="ht-s6-caption ht-s6-source-caption" role="status" aria-live="polite" aria-atomic="true"><LockKeyhole aria-hidden="true" /><b>{source.component.id}</b> · 预设输出组分</span></header>
+        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">03</span><div><h3 id={`${id}-sources`}>组分来源与结构追踪</h3><p>查看各组分的候选来源与分子结构</p></div></div><span className="ht-s6-caption ht-s6-source-caption" role="status" aria-live="polite" aria-atomic="true"><LockKeyhole aria-hidden="true" /><b>{source.component.id}</b> · 输出组分</span></header>
         <div className="ht-s6-source-body">
           <div className="ht-s6-source-tabs"><TargetTabs targets={targets} activeTargetKey={source.target.key} onSelectTarget={setActiveTargetKey} disabled={false}
             tabId={id} panelId={`${id}-source-detail`} label="选择最终配方组分"
@@ -96,7 +94,7 @@ export function FinalFormulationWorkspace({ targets, onBack, onRestart }: Props)
               <span className="ht-s6-source-ratio">配方占比 <span><b>{Math.round(item.ratio * 100)}</b><span>%</span></span></span>
             </>; }} /></div>
           <div className="ht-validation-workspace ht-s6-source-detail" id={`${id}-source-detail`} role="tabpanel" aria-labelledby={`${id}-${source.target.key}`} tabIndex={0} style={{ "--target-color": source.target.color } as CSSProperties}>
-            <CandidateStructureDetails candidate={source.candidate} sourceLabel={`${source.trace.agentLabel} · ${source.trace.sourceStage}预设输出 · 组分 ${source.component.id}`} disabled={false} />
+            <CandidateStructureDetails candidate={source.candidate} sourceLabel={`${source.trace.agentLabel} · ${source.trace.sourceStage}输出 · 组分 ${source.component.id}`} disabled={false} />
           </div>
         </div>
       </section>

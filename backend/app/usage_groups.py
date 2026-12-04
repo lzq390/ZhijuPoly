@@ -22,7 +22,7 @@ MODULE_GROUPS = (
     ("monomerDft", "单体 DFT", ("monomer_dft",)),
     ("conditionalGeneration", "条件聚合物生成", ("conditional_generation",)),
     ("reverseDesign", "Tg 逆向设计", ("reverse_design", "tg_assistant")),
-    ("highThroughputWorkflowDemo", "高通量优化演示", ()),
+    ("highThroughputWorkflowDemo", "高通量实验优化", ()),
 )
 
 

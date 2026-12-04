@@ -38,7 +38,7 @@ function createGroups(): AppShellModuleGroup[] {
       ["monomerMdSimulation", "单体 MD 模拟"], ["monomerDft", "单体 DFT"], ["conditionalGeneration", "条件聚合物生成"]
     ] },
     { id: "optimize", label: "实验优化", secondaryLabel: "Optimize", items: [
-      ["reverseDesign", "Tg 逆向设计"], ["highThroughputWorkflowDemo", "高通量优化演示"]
+      ["reverseDesign", "Tg 逆向设计"], ["highThroughputWorkflowDemo", "高通量实验优化"]
     ] }
   ].map((group) => ({
     ...group,

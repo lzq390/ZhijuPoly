@@ -8,7 +8,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const tick = (ms = 1400) => act(() => vi.advanceTimersByTime(ms));
-const input = (id = "PI-2326", label = "Tg") => screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${label} 演示验证值` });
+const input = (id = "PI-2326", label = "Tg") => screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${label} 验证值` });
 const change = (id: string, value: string, label = "Tg") => fireEvent.change(input(id, label), { target: { value } });
 const target = (label: string) => fireEvent.click(screen.getByRole("tab", { name: label }));
 const state = () => document.querySelector<HTMLElement>(".ht-s3-stage")!.dataset;
@@ -16,7 +16,7 @@ function loadPrior(key: HighThroughputTargetKey) {
   const label = scenario.targets.find((item) => item.key === key)!.shortLabel;
   const toggle = screen.queryByRole("button", { name: `展开 ${label} Agent` });
   if (toggle) fireEvent.click(toggle);
-  click(`上传样例（${label}）`);
+  click(`载入数据（${label}）`);
 }
 function enterS3(configure?: () => void) {
   vi.useFakeTimers();
@@ -42,13 +42,13 @@ function fromS2() {
 // Every case enters from S0 and renders the full candidate SVG across stages.
 // CI needs a workflow budget; business timers remain fake and assertions unchanged.
 describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
-  it("继承外框与披露，R1 不重复 S2 输入，四个 Agent 默认独立收起", () => {
+  it("继承工作台外框，R1 不重复 S2 输入，四个 Agent 默认独立收起", () => {
     const view = enterS3();
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "单性质迭代与验证回流" }));
     expect(view.container.querySelector(".ht-s3-board.np-sw-accented-surface")).not.toBeNull();
     expect(view.container.querySelectorAll(".ht-scroll-region")).toHaveLength(1);
     expect(view.container.querySelectorAll(".ht-agent-orbit, .ht-next-step-control, .ht-prior-workflow-grid")).toHaveLength(0);
-    expect(screen.getByText(/不重训模型，不改变预设热点/)).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     expect(view.container.querySelectorAll(".ht-s1-agent-flyout[hidden]")).toHaveLength(4);
     expect(screen.getAllByRole("button", { name: /^展开 .* Agent$/ })).toHaveLength(4);
     expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
@@ -90,7 +90,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     expect(view.container.querySelectorAll(".ht-s3-comparison-card")).toHaveLength(2);
     expect(view.container.querySelectorAll(".ht-tested-sample")).toHaveLength(5);
     expect(button("进入 S4 候选输出").disabled).toBe(false);
-    expect(button("重演 S3")).not.toBeNull();
+    expect(button("重置 S3")).not.toBeNull();
   });
 
   it("收敛使用独立对照图标与标题，不将中文名称放进轮次编号框", () => {
@@ -114,7 +114,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     expect(document.activeElement).toBe(convergence);
   });
 
-  it("证据摘要仅对数字使用等宽标识，四个预设输出 ID 使用独立技术文本样式", () => {
+  it("证据摘要仅对数字使用等宽标识，四个输出 ID 使用独立技术文本样式", () => {
     const view = enterS3();
     const counters = () => Array.from(view.container.querySelectorAll(".ht-s3-summary-status b"), (element) => element.textContent);
     expect(counters()).toEqual(["12", "2"]);
@@ -126,7 +126,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
       const component = scenario.formulation.components.find((component) => component.sourceTargetKey === item.key)!;
       const outputId = view.container.querySelector(".ht-s3-output-id");
       expect(outputId?.textContent).toBe(component.id);
-      expect(outputId?.closest("button")?.textContent).toContain("预设输出候选");
+      expect(outputId?.closest("button")?.textContent).toContain("输出候选");
     }
   });
 
@@ -145,6 +145,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     expect(view.container.querySelector(".ht-current-best-marker")?.getAttribute("data-candidate-id")).toBe(initialStar);
     expect(view.container.querySelector("[data-surface-snapshot]")?.getAttribute("data-surface-snapshot")).toBe("round1");
     expect(view.container.querySelectorAll(".ht-tested-sample")).toHaveLength(2);
+    expect(screen.getByText(/初值取自候选的性质预测值。这里显示本轮确认时的数值/)).not.toBeNull();
     expect(view.container.querySelector(".ht-validation-readonly-value")?.textContent).toContain("9999");
     fireEvent.keyDown(button("查看 PI-2842 推荐点及结构详情"), { key: " " });
     expect(button("查看 PI-2842 推荐详情").getAttribute("aria-pressed")).toBe("true");
@@ -200,7 +201,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     const card = view.container.querySelectorAll(".ht-s2-validation-candidate")[1];
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ top: 800, bottom: 1000 } as DOMRect);
     const outerScroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-    fireEvent.keyDown(button("查看 PI-2842 推荐点并编辑 Tg 演示验证值"), { key: "Enter" });
+    fireEvent.keyDown(button("查看 PI-2842 推荐点并编辑 Tg 验证值"), { key: "Enter" });
     expect(scroll.scrollTo).toHaveBeenCalled(); expect(outerScroll).not.toHaveBeenCalled();
     expect(button("查看 PI-2842 推荐详情").getAttribute("aria-pressed")).toBe("true");
     click("展开 Tg Agent"); target("CTE");
@@ -230,7 +231,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     expect(button("本批已确认").disabled).toBe(true);
     expect(button("展开 CTE Agent").disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("tab", { name: "CTE" }).disabled).toBe(true);
-    expect(screen.getByText(/正在演示验证回流，切换到 R2/)).not.toBeNull();
+    expect(screen.getByText(/正在回流验证记录，切换到 R2/)).not.toBeNull();
     expect(button("收起 Tg Agent").disabled).toBe(false); click("收起 Tg Agent");
     expect(button("展开 Tg Agent").disabled).toBe(true);
     view.unmount(); expect(cleared).toHaveBeenCalledWith(transitionTimer);
@@ -256,7 +257,7 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     expect(scroll.style.getPropertyValue("--ht-s3-footer-height")).toBe("");
   });
 
-  it.each(["S2 编辑", "S2 重置", "S1 上传成功", "S1 上传失败", "S1 重置", "S0 参数变化", "S0 重置", "S0 参数不变"])("%s 的上游衔接正确保留值并管理下游确认", (action) => {
+  it.each(["S2 编辑", "S2 重置", "S1 上传成功", "S1 上传失败", "S1 重置", "S0 参数变化", "S0 重置", "S0 参数不变", "S0 仅折叠阈值"])("%s 的上游衔接正确保留值并管理下游确认", (action) => {
     enterS3(); change("PI-2326", "777"); toR2(); change("PI-1013", "888"); click("确认本批 4 项验证值");
     click("返回 S2 推荐验证");
     if (action === "S2 编辑") change("PI-1973", "555");
@@ -268,22 +269,28 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
         click("展开 Tg Agent");
         const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
         fireEvent.change(fileInput, { target: { files: [new File(["invalid"], "invalid.csv")] } });
-        expect(screen.getByRole("alert").textContent).toContain("上传失败：文件不匹配");
+        expect(screen.getByRole("alert").textContent).toContain("上传失败：文件名不匹配");
         expect(button("确认先验，进入 S2").disabled).toBe(true);
         loadPrior("tg"); tick(1000);
       }
-      if (action === "S1 重置") { click("重置 S1 上传数据"); scenario.targets.forEach((item) => loadPrior(item.key)); tick(1000); }
+      if (action === "S1 重置") { click("重置 S1 先验数据"); scenario.targets.forEach((item) => loadPrior(item.key)); tick(1000); }
       if (action.startsWith("S0")) {
         click("返回 S0 场景设置");
         if (action === "S0 参数变化") fireEvent.change(screen.getByLabelText("Tg 目标值"), { target: { value: "400" } });
+        if (action === "S0 仅折叠阈值") {
+          click("Tg");
+          expect(screen.queryByLabelText("Tg 目标值")).toBeNull();
+        }
         if (action === "S0 重置") click("恢复默认场景参数");
         click("确认场景设置，进入 S1");
       }
       click("确认先验，进入 S2"); tick(900);
     }
+    const preservesProgress = action === "S0 参数不变" || action === "S0 仅折叠阈值";
+    if (preservesProgress) expect(button("进入 S3").disabled).toBe(false);
     fromS2();
     target("Tg");
-    if (action === "S0 参数不变") {
+    if (preservesProgress) {
       expect(state().progressRound).toBe("1"); expect(button("进入收敛").disabled).toBe(false);
     } else {
       expect(state().progressRound).toBe("0"); expect(state().viewRound).toBe("0");
@@ -327,8 +334,8 @@ describe("S3 单性质迭代工作台", { timeout: 30000 }, () => {
     click("R1 已完成"); expect(view.container.querySelector(".ht-validation-readonly-value")?.textContent).toContain("777");
     click("返回当前轮次"); click("确认本批 4 项验证值"); click("进入收敛"); tick();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    click("重演 S3"); expect(state().progressRound).toBe("2");
-    confirm.mockReturnValue(true); click("重演 S3");
+    click("重置 S3"); expect(state().progressRound).toBe("2");
+    confirm.mockReturnValue(true); click("重置 S3");
     expect(confirm).toHaveBeenCalledTimes(2); expect(state().progressRound).toBe("0"); expect(input().value).toBe(r1Default);
     expect(button("进入 R2").disabled).toBe(true);
     toR2(); expect(input("PI-1013").value).toBe(r2Default); expect(button("进入收敛").disabled).toBe(true);

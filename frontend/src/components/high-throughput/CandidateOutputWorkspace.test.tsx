@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { highThroughputDemoScenario as scenario } from "../../constants/highThroughputDemoScenario";
 import { HighThroughputWorkflowDemoPage } from "../HighThroughputWorkflowDemoPage";
-import { fallbackCandidateSmiles, getDemoCandidate } from "./prior-hotspot-model";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
@@ -17,7 +16,7 @@ function enterS4(configure?: () => void, editR1?: () => void) {
   const view = render(<HighThroughputWorkflowDemoPage onBackHome={() => undefined} />);
   configure?.();
   click("确认场景设置，进入 S1");
-  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`上传样例（${target.shortLabel}）`); }
+  for (const target of scenario.targets) { click(`展开 ${target.shortLabel} Agent`); click(`载入数据（${target.shortLabel}）`); }
   tick(1000);
   fireEvent.click(tab("Tg"));
   click("确认先验，进入 S2"); tick(900);
@@ -33,19 +32,19 @@ function enterS4(configure?: () => void, editR1?: () => void) {
 
 // Every case replays S0–S3 with the real candidate SVG before testing S4.
 describe("S4 候选输出工作台", { timeout: 30000 }, () => {
-  it("继承统一外框、固定披露和七阶段导航，无输入、确认门禁或无效重置", () => {
+  it("继承统一外框、七阶段导航，无输入、确认门禁或无效重置", () => {
     const view = enterS4();
     expect(view.container.querySelector(".ht-s4-board.np-sw-accented-surface")).not.toBeNull();
     expect(view.container.querySelectorAll(".ht-scroll-region")).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "单性质候选输出" }));
-    expect(screen.getByRole("heading", { level: 1, name: "高通量优化演示" })).not.toBeNull();
-    expect(screen.getByText(/S3 验证值仅用于回流记录对照/)).not.toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "高通量实验优化" })).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     expect(view.container.querySelectorAll(".ht-agent-orbit, .ht-next-step-control, .ht-candidate-output-panel, input")).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: /重置|重演|确认本批/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /重置|确认本批/ })).toBeNull();
     expect(screen.getAllByRole("tab")).toHaveLength(4);
     for (const component of scenario.formulation.components) {
       const label = scenario.targets.find((target) => target.key === component.sourceTargetKey)!.shortLabel;
-      expect(within(tab(`${component.id} ${label} 预设输出`)).getByText(component.candidateId)).not.toBeNull();
+      expect(within(tab(`${component.id} ${label} 输出`)).getByText(component.candidateId)).not.toBeNull();
     }
     expect(view.container.querySelectorAll(".ht-s4-property")).toHaveLength(4);
     expect(view.container.querySelectorAll(".ht-s4-map-point")).toHaveLength(3);
@@ -56,18 +55,18 @@ describe("S4 候选输出工作台", { timeout: 30000 }, () => {
 
   it("组分切换支持方向键、Home/End，详情、备选及位置图同步目标", () => {
     enterS4();
-    fireEvent.keyDown(tab("p1 Tg 预设输出"), { key: "ArrowRight" });
-    expect(document.activeElement).toBe(tab("p2 CTE 预设输出"));
+    fireEvent.keyDown(tab("p1 Tg 输出"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tab("p2 CTE 输出"));
     expect(activeId()).toBe("PI-1219");
     expect(screen.getByRole("group", { name: "CTE 固定输出与备选位置图" })).not.toBeNull();
     expect(button("查看 PI-1121 备选")).not.toBeNull();
-    fireEvent.keyDown(tab("p2 CTE 预设输出"), { key: "End" });
-    expect(tab("p4 Modulus 预设输出").getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tab("p2 CTE 输出"), { key: "End" });
+    expect(tab("p4 Modulus 输出").getAttribute("aria-selected")).toBe("true");
     expect(activeId()).toBe("PI-356");
-    fireEvent.keyDown(tab("p4 Modulus 预设输出"), { key: "ArrowRight" });
+    fireEvent.keyDown(tab("p4 Modulus 输出"), { key: "ArrowRight" });
     expect(activeId()).toBe("PI-1013");
-    fireEvent.keyDown(tab("p1 Tg 预设输出"), { key: "ArrowLeft" });
-    fireEvent.keyDown(tab("p4 Modulus 预设输出"), { key: "Home" });
+    fireEvent.keyDown(tab("p1 Tg 输出"), { key: "ArrowLeft" });
+    fireEvent.keyDown(tab("p4 Modulus 输出"), { key: "Home" });
     expect(activeId()).toBe("PI-1013");
   });
 
@@ -97,7 +96,7 @@ describe("S4 候选输出工作台", { timeout: 30000 }, () => {
     click("查看 PI-2842 备选");
     expect(activeId()).toBe("PI-2842");
     expect(fields.hidden).toBe(false);
-    expect(fields.textContent).toContain(fallbackCandidateSmiles(getDemoCandidate("PI-2842")).polymerSmiles);
+    expect(within(fields).getAllByText("暂无数据")).toHaveLength(3);
     expect(button("在位置图查看 PI-2842 备选").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector(".ht-current-best-marker")?.getAttribute("data-candidate-id")).toBe("PI-1013");
     fireEvent.keyDown(button("在位置图查看 PI-2326 备选"), { key: " " });
@@ -106,10 +105,10 @@ describe("S4 候选输出工作台", { timeout: 30000 }, () => {
     fireEvent.keyDown(button("在位置图查看 PI-1013 固定输出"), { key: "Enter" });
     expect(activeId()).toBe("PI-1013");
     click("查看 PI-2842 备选");
-    fireEvent.click(tab("p2 CTE 预设输出"));
+    fireEvent.click(tab("p2 CTE 输出"));
     expect(fields.hidden).toBe(false);
     expect(activeId()).toBe("PI-1219");
-    fireEvent.click(tab("p1 Tg 预设输出"));
+    fireEvent.click(tab("p1 Tg 输出"));
     expect(activeId()).toBe("PI-2842");
     expect(fields.hidden).toBe(false);
   });
@@ -123,14 +122,14 @@ describe("S4 候选输出工作台", { timeout: 30000 }, () => {
     expect(screen.getAllByRole("tab")).toHaveLength(4);
     expect(view.container.querySelector('[data-property="tg"] .ht-s4-property-threshold')?.textContent).toBe("目标 ≥ 300.25 °C");
     expect(view.container.querySelector('[data-property="tg"] .ht-s4-attainment')?.textContent).toBe("尚未达到场景阈值");
-    fireEvent.click(tab("p2 CTE 预设输出"));
+    fireEvent.click(tab("p2 CTE 输出"));
     expect(view.container.querySelector('[data-property="cte"] .ht-s4-property-threshold')?.textContent).toBe("目标 ≤ 24.5 ppm/K");
     expect(view.container.querySelector('[data-property="cte"] .ht-s4-attainment')?.textContent).toBe("尚未达到场景阈值");
     expect(view.container.querySelector(".ht-s4-stage")?.textContent).not.toContain("degC");
   });
 
   it("回流极值仅在来源对照中生效，返回 S3 保留收敛进度、批次值和确认", () => {
-    const view = enterS4(undefined, () => fireEvent.change(screen.getByRole("spinbutton", { name: "PI-2326 Tg 演示验证值" }), { target: { value: "999.25" } }));
+    const view = enterS4(undefined, () => fireEvent.change(screen.getByRole("spinbutton", { name: "PI-2326 Tg 验证值" }), { target: { value: "999.25" } }));
     expect(view.container.querySelector(".ht-s4-provenance")?.textContent).toContain("999.25");
     expect(activeId()).toBe("PI-1013");
     expect(view.container.querySelector('[data-property="tg"] .ht-s4-property-value')?.textContent).toContain("296");
@@ -138,7 +137,7 @@ describe("S4 候选输出工作台", { timeout: 30000 }, () => {
     expect(view.container.querySelector<HTMLElement>(".ht-s3-stage")?.dataset.progressRound).toBe("2");
     expect(view.container.querySelector<HTMLElement>(".ht-s3-stage")?.dataset.viewRound).toBe("2");
     click("R1 已完成");
-    expect(screen.getByLabelText("PI-2326 Tg 已确认演示验证值").textContent).toContain("999.25");
+    expect(screen.getByLabelText("PI-2326 Tg 已确认验证值").textContent).toContain("999.25");
     click("返回当前轮次");
     click("进入 S4 候选输出"); tick(900);
     expect(activeId()).toBe("PI-1013");

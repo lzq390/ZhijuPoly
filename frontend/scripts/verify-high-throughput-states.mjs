@@ -22,7 +22,7 @@ const browser = await chromium.launch({
 
 async function verifyUploadStates(page, viewport) {
   const [width, height] = viewport;
-  await page.goto(new URL("/high-throughput-workflow-demo", base).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("/high-throughput-experiment-optimization", base).href, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "确认场景设置，进入 S1", exact: true }).click();
   await page.getByRole("button", { name: "展开 Tg Agent", exact: true }).click();
   // S1 only compares the filename with its bundled demo samples. No API upload occurs.
@@ -63,7 +63,7 @@ async function verifyUploadStates(page, viewport) {
   });
   await page.screenshot({ path: resolve(output, `high-throughput-error-${width}-${height}.png`) });
 
-  await page.getByRole("button", { name: "上传样例（Tg）", exact: true }).click();
+  await page.getByRole("button", { name: "载入数据（Tg）", exact: true }).click();
   await page.waitForFunction(() => {
     const status = document.querySelector(".ht-s1-agent-status.loading");
     return status && getComputedStyle(status).color === "rgb(29, 78, 216)";
