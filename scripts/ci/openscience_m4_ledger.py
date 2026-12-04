@@ -75,7 +75,7 @@ def check_plain_tool_activity(before, after):
     return {"session_tool_operations": 0, **deltas}
 
 
-def match_provider_receipts(state_dir, rows):
+def match_provider_receipts(state_dir, rows, *, upstream_ids=None):
     db = (Path(state_dir) / "m4-model-receipts" / "receipts.sqlite").resolve(strict=True)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
@@ -88,10 +88,26 @@ def match_provider_receipts(state_dir, rows):
                 observed == [(row["input_tokens"], row["output_tokens"])],
                 "The model worker's durable token receipt differs from the same request in PostgreSQL",
             )
+            if row.get("model") == "deepseek-v4-flash-agent":
+                upstream = conn.execute(
+                    """SELECT p.upstream_request_id, p.model,
+                              (SELECT count(*) FROM deepseek_provider_receipts s WHERE s.upstream_request_id=p.upstream_request_id)
+                       FROM receipts r JOIN deepseek_provider_receipts p USING(request_id) WHERE r.request_id=?""",
+                    (row["request_id"],),
+                ).fetchall()
+                require(len(upstream) == 1, "Missing or duplicated DeepSeek receipt for this model request")
+                upstream_id, model, references = upstream[0]
+                require(
+                    model == row["model"] and isinstance(upstream_id, str) and bool(upstream_id.strip())
+                    and references == 1,
+                    "Missing, reused or mismatched DeepSeek upstream receipt",
+                )
+                if upstream_ids is not None:
+                    upstream_ids[row["request_id"]] = upstream_id
     return len(rows)
 
 
-def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev"):
+def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev", model_id="qwen2.5-7b"):
     users, baseline = spec["users"], spec["baseline"]
     require(
         baseline["deployment"] == spec["deployment"] and set(users) == set(owners), "Wrong candidate deployment"
@@ -117,6 +133,7 @@ def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev"):
     for tag, uid in owners.items():
         user = users[tag]
         require(user["id"] == uid, "Web login differs from the enrolled candidate account")
+        require(user["model"] == model_id, "Web model differs from the configured candidate model")
         (doc,) = [r for r in docs if r["doc"] == user["document_id"]]
         require(
             doc
@@ -157,15 +174,20 @@ def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev"):
             table: after[table].get(uid, 0) - baseline["counts"][table].get(uid, 0) for table in TABLES
         }
         require(counts == expected_counts, "Unexpected records during the browser test: " + str(counts))
+        upstream_ids = {}
+        matched = match_provider_receipts(spec["state_dir"], model_rows, upstream_ids=upstream_ids)
         report["users"][tag] = {
             "owner": uid if database == "nexpoly_deploy_m6" else "test-user-" + tag,
             "new_rows": counts,
             "upload_and_citation_match": True,
             "original_workspace_and_login": True,
-            "matching_provider_receipts": match_provider_receipts(spec["state_dir"], model_rows),
+            "model": model_id,
+            "matching_provider_receipts": matched,
             "actual_input_tokens": sum(row["input_tokens"] for row in model_rows),
             "actual_output_tokens": sum(row["output_tokens"] for row in model_rows),
         }
+        if upstream_ids:
+            report["users"][tag]["upstream_request_ids"] = upstream_ids
     return report
 
 
@@ -184,7 +206,7 @@ def main():
         owners = {tag: member["user_id"] for tag, member in zip("ab", stack["members"], strict=True)}
     counts = snapshot(pg, database)
     result = (
-        reconcile(spec, pg, counts, owners, database)
+        reconcile(spec, pg, counts, owners, database, stack.get("model_id", "qwen2.5-7b"))
         if "users" in spec
         else {"deployment": spec["deployment"], "counts": counts, "plain_tool_activity": plain_tool_activity(pg, database)}
     )

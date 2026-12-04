@@ -80,26 +80,27 @@ def reviewed_image(image):
         raise ValueError("The scoped workspace requires an explicitly reviewed runtime image")
 
 
-def model_settings(fixture=None):
+def model_settings(fixture=None, model_id="qwen2.5-7b"):
+    model_name = {"qwen2.5-7b": "Qwen2.5-7B", "deepseek-v4-flash-agent": "DeepSeek V4 Flash"}[model_id]
     protocols = {"m4local": "@ai-sdk/openai-compatible", "m4local-responses": "@ai-sdk/openai"}
     providers = {
         name: {
             "npm": sdk,
-            "name": "Qwen2.5-7B · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
+            "name": model_name + " · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
             "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 300000},
-            "models": {"qwen2.5-7b": {"name": "Qwen2.5-7B", "limit": {"context": 16384, "output": 128}}},
+            "models": {model_id: {"name": model_name, "limit": {"context": 16384, "output": 128 if model_id == "qwen2.5-7b" else 1024}}},
         } for name, sdk in protocols.items()
     }
     if fixture is not None:
         providers["m0fixture"] = fixture
     # The November runtime titles each turn via the global small_model, including
     # deterministic M3 tool calls. Only the explicit verification stack uses a local title model.
-    main = "m4local/qwen2.5-7b"
+    main = "m4local/" + model_id
     return dict(model=main, small_model="m0fixture/m0" if fixture is not None else main,
                 enabled_providers=list(providers), provider=providers)
 
 
-def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
+def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b"):
     image = json.loads((registry / "registry.json").read_text())["image"]
     reviewed_image(image)
     root.mkdir()
@@ -271,7 +272,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
                 "import asyncio, runpy\nasyncio.run(runpy.run_path('/m2-loopback.py')['main']())\n"
             )
         fixture = config["provider"]["m0fixture"] if verify_retries else None
-        config.update(model_settings(fixture))
+        config.update(model_settings(fixture, model_id))
         for tool in [
             "knowledge_service_kb_search",
             "knowledge_service_kb_read_citation",

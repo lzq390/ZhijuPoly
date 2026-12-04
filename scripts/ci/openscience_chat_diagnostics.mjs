@@ -2,6 +2,15 @@
 const chatPath = path => path.replace(/\b(?:ses|msg|prt)_[\w-]+\b/g, ":id");
 const endpoints = new Set(["/provider", "/config", "/config/providers", "/agent", "/global/health", "/session",
   "/session/:id/message", "/session/:id/prompt_async", "/api/resolve-folder/validate"]);
+export function isSingleTestPrompt(body, prompt, modelID) {
+  if (!body || !Array.isArray(body.parts) || body.parts.length !== 1 || body.system !== undefined ||
+      body.model?.modelID !== modelID || !["m4local", "m4local-responses"].includes(body.model.providerID)) return false;
+  const [part] = body.parts;
+  return part?.type === "text" && part.text === prompt &&
+    Object.keys(part).every(key => ["type", "text", "id"].includes(key)) &&
+    (part.id === undefined || (typeof part.id === "string" && /^prt_[a-zA-Z0-9_-]+$/.test(part.id)));
+}
+
 export function observeChat(page, agent) {
   const events = [];
   const keep = entry => {

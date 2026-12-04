@@ -9,10 +9,10 @@ export function checkColourAnswer(text, tag) {
   assert.doesNotMatch(text, tag === "a" ? /\bgreen\b/i : /\bwhite\b/i, "The answer contains the other question's colour");
 }
 
-export function plainReply(assistants, tag, provider) {
+export function plainReply(assistants, tag, provider, model = "qwen2.5-7b") {
   assert.ok(assistants.length, "Expected a persisted assistant reply");
   for (const { info, parts } of assistants) {
-    assert.ok(!info.error && info.modelID === "qwen2.5-7b" && info.providerID === provider,
+    assert.ok(!info.error && info.modelID === model && info.providerID === provider,
       "Unexpected provider or failed ordinary model turn");
     assert.ok(!parts.some(p => p.type === "tool"), "The ordinary model turn attempted a tool call");
   }

@@ -14,22 +14,39 @@ function decimalKey(token) {
   return (sign === "-" ? "-" : "") + significant + "e" + power;
 }
 
+function precisionOf(value, nativeValue) {
+  if (decimalKey(value) === decimalKey(String(nativeValue))) return "exact";
+  if (/^[+-]?\d+\.\d{2}$/.test(value) && decimalKey(value) === decimalKey(twoPlaces.format(String(nativeValue)))) return "rounded_2dp";
+  assert.fail("Temperature differs from both the native value and its two-decimal rounding");
+}
+
 export function readPredictionAnswer(source, nativeValue, finish) {
   assert.equal(finish, "stop", "Prediction answer did not finish normally");
   assert.ok(Number.isFinite(nativeValue), "Missing numeric native prediction");
   const text = source.normalize("NFKC").replaceAll("−", "-").replace(/\*\*|__/g, "");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");
-  const numbers = [...text.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/gi)];
+  // An explicitly labelled parenthetical can give the source precision of the same reading.
+  const annotation = /\s*\(\s*(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)\s*\)\s*[.。]?\s*$/iu.exec(text);
+  const primary = annotation ? text.slice(0, annotation.index) : text;
+  if (annotation) {
+    const actualPrecision = precisionOf(annotation[2], nativeValue);
+    if (/^rounded/i.test(annotation[1])) {
+      assert.match(annotation[2], /^[+-]?\d+\.\d{2}$/, "The rounded annotation requires two decimal places");
+    } else {
+      assert.equal(actualPrecision, "exact", "The stated source value must equal the native reading");
+    }
+  }
+  const numbers = [...primary.matchAll(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/gi)];
   assert.equal(numbers.length, 1, "Expected a single temperature reading");
   const [{ 0: value, index }] = numbers;
-  const prefix = text.slice(0, index);
+  const prefix = primary.slice(0, index);
   const clause = prefix.split(/[.!?;。！？；]/u).at(-1);
   assert.match(clause, /\bglass[\s-]+transition[\s-]+temperature\b|\bTg\b|玻璃化转变温度/iu, "Missing glass transition temperature label on the reading");
   assert.doesNotMatch(clause, /\bnot\b|不是|并非|并不/iu, "Temperature is negated");
   assert.doesNotMatch(prefix, /[A-Za-z0-9_.+-]$/, "Temperature is embedded in another token");
-  assert.match(text.slice(index + value.length), /^\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)/iu, "Expected degrees Celsius after the temperature");
-  const exact = decimalKey(value) === decimalKey(String(nativeValue));
-  const rounded = /^[+-]?\d+\.\d{2}$/.test(value) && decimalKey(value) === decimalKey(twoPlaces.format(String(nativeValue)));
-  assert.ok(exact || rounded, "Temperature differs from both the native value and its two-decimal rounding");
-  return { value, precision: exact ? "exact" : "rounded_2dp" };
+  const after = primary.slice(index + value.length);
+  const unit = /^\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)/iu.exec(after);
+  assert.ok(unit, "Expected degrees Celsius after the temperature");
+  if (annotation) assert.equal(after.slice(unit[0].length).trim(), "", "The annotation must directly follow the temperature");
+  return { value, precision: precisionOf(value, nativeValue) };
 }

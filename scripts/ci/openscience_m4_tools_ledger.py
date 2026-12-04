@@ -13,6 +13,12 @@ def main():
     pg = pg_target(spec)
     env = spec["environment"]
     require(env in {"dev-m1", "deploy-m6"}, "Unknown prediction candidate")
+    state = Path(spec["state"])
+    stack = json.loads((state / "running.json").read_bytes())
+    require(stack["pg"] == pg and stack["deployment"] == spec["deployment"]
+            and stack.get("environment", "dev-m1") == env, "Wrong model receipt store or authority")
+    model_id = stack.get("model_id", "qwen2.5-7b")
+    require(model_id in {"qwen2.5-7b", "deepseek-v4-flash-agent"}, "Unknown prediction model")
     database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
     members = spec["members"]
     require(len(members) == 2, "Expected two enrolled test users")
@@ -66,16 +72,20 @@ def main():
                 "Prediction result, native task, idempotency key or settlement mismatch")
         (model,) = query(pg, MODEL, {"workspace_session": session}, database)
         require(model and all(x["owner_id"] == owner and x["login_id"] == login and x["turn_id"] == turn
-                              and x["model"] == "qwen2.5-7b" and x["settlement"] == "actual"
+                              and x["model"] == model_id and x["settlement"] == "actual"
                               and x["input_tokens"] > 0 and x["output_tokens"] > 0 for x in model),
                 "Real model request owner, turn, or settlement mismatch")
+        upstream_ids = {}
+        matched = match_provider_receipts(state, model, upstream_ids=upstream_ids)
         report[owner] = {
             "operation": op["operation_id"], "usage_operation": r["usage_operation_id"], "workspace_user": bindings[owner],
             "owner_and_login_verified": True, "native_http": r["native_status"], "browser_result_matches": r["browser_result_matches"],
             "quota_operations": op["linked_quota_rows"], "settlements": r["settlements"],
-            "model_receipts": match_provider_receipts(Path(spec["state"]), model),
+            "model": model_id, "model_receipts": matched,
             "model_input_tokens": sum(x["input_tokens"] for x in model), "model_output_tokens": sum(x["output_tokens"] for x in model),
         }
+        if upstream_ids:
+            report[owner]["upstream_request_ids"] = upstream_ids
     require(len({r["usage_operation"] for r in report.values()}) == 2, "Duplicate native operation across accounts")
     print(json.dumps(report))
 

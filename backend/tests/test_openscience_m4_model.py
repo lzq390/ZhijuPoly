@@ -44,6 +44,13 @@ def ledger():
                 migration = Path(__file__).resolve().parents[1] / "migrations/openscience-dev" / filename
                 conn.execute(migration.read_text())
 
+        if not conn.execute(
+            "SELECT 1 FROM pg_constraint WHERE conrelid='openscience_m4.model_requests'::regclass "
+            "AND conname='model_requests_usage_check'"
+        ).fetchone():
+            migration = Path(__file__).resolve().parents[1] / "migrations/openscience-dev/0012_m4_external_input.sql"
+            conn.execute(migration.read_text())
+
     @contextmanager
     def connect():
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
@@ -738,3 +745,192 @@ def test_provider_refusal_or_unknown_delivery(ledger, failure, code, state):
         assert usage["estimated_tokens"] == (12 if state == "estimated" else 0)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("protocol", ["chat.completions", "responses"])
+def test_external_provider_stream_ownership_tool_scope_and_receipt(ledger, monkeypatch, tmp_path, protocol):
+    import sqlite3
+    from contextlib import closing
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    from app.auth.openscience_m4_provider_deepseek import create_app
+
+    key = tmp_path / "credential"
+    key.write_text("test-provider-cred")
+    database = tmp_path / "receipts.sqlite"
+    monkeypatch.setenv("M4_EXTERNAL_MODEL", DEEPSEEK_MODEL)
+    monkeypatch.setenv("M4_MODEL_RECEIPTS", str(database))
+    monkeypatch.setenv("M4_DEEPSEEK_KEY_FILE", str(key))
+    separate_ledger = ModelLedger(ledger.connect)
+    current = actor()
+    upstream_id = "chatcmpl-" + uuid4().hex
+    target = "*CCC*"
+
+    def upstream(req):
+        data = json.loads(req.content)
+        assert req.url.path == "/v1/chat/completions" and data["model"] == DEEPSEEK_MODEL
+        assert req.headers["Authorization"] == "Bearer test-provider-cred"
+        args = {"smiles": target, "properties": ["Glass transition temperature"]}
+        delta = {"tool_calls": [{"index": 0, "function": {"name": PREDICT, "arguments": json.dumps(args)}}]}
+        frame = {"id": upstream_id, "model": DEEPSEEK_MODEL}
+        packets = [
+            {**frame, "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]},
+            {**frame, "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+             "usage": {"prompt_tokens": 10, "completion_tokens": 20}},
+        ]
+        return httpx.Response(200, text="".join("data: " + json.dumps(p) + "\n\n" for p in packets) + "data: [DONE]\n\n")
+
+    # Seed the actual historical worker format, then exercise its exact old INSERT
+    # again after the DeepSeek initialization, as on a rollback.
+    before, after = str(uuid4()), str(uuid4())
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE receipts(request_id TEXT PRIMARY KEY,input_tokens INTEGER NOT NULL,output_tokens INTEGER NOT NULL)")
+        db.execute("INSERT INTO receipts VALUES (?,?,?)", (before, 7, 2))
+    gateway = FastAPI()
+
+    def principal(request: Request):
+        return current
+
+    worker = create_app(transport=httpx.MockTransport(upstream))
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO receipts VALUES (?,?,?)", (after, 8, 3))
+    install_model(gateway, principal, request_key=b"test", transport=httpx.ASGITransport(app=worker), ledger=separate_ledger)
+    definition = {"name": PREDICT, "parameters": {"type": "object"}}
+    messages = [{"role": "user", "content": "Predict the glass transition temperature for *CCC*."}]
+    responses = protocol == "responses"
+    body = {"model": DEEPSEEK_MODEL, "input" if responses else "messages": messages,
+            "tools": [{"type": "function", **(definition if responses else {"function": definition})}]}
+
+    async def exercise():
+        nonlocal target, upstream_id
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://test") as client:
+            for matches in (True, False):
+                current["turn_id"] = "msg_" + uuid4().hex
+                current["request_id"] = str(uuid4())
+                upstream_id = "chatcmpl-" + uuid4().hex
+                target = "*CCC*" if matches else "*CO*"
+                result = await client.post(BASE + ("/v1/responses" if responses else "/v1/chat/completions"), json=body)
+                assert result.status_code == 200
+                answer = result.json()
+                assert answer["model"] == DEEPSEEK_MODEL
+                if responses:
+                    assert answer["output"][0]["type"] == ("function_call" if matches else "message")
+                else:
+                    assert answer["choices"][0]["finish_reason"] == ("tool_calls" if matches else "stop")
+                with closing(sqlite3.connect(database)) as db:
+                    assert db.execute("SELECT upstream_request_id,model,input_tokens,output_tokens FROM receipts JOIN deepseek_provider_receipts USING(request_id) WHERE request_id=?",
+                                      (current["request_id"],)).fetchone() == (upstream_id, DEEPSEEK_MODEL, 10, 20)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=worker), base_url="http://worker") as client:
+            history = (await client.post("/receipts", json={"requests": [before, after]})).json()
+            assert history == {before: {"input_tokens": 7, "output_tokens": 2}, after: {"input_tokens": 8, "output_tokens": 3}}
+        own = separate_ledger.summary(current["user_id"])
+        assert own["used_tokens"] == 60 and own["estimated_tokens"] == own["reserved_tokens"] == 0
+        assert all(row["model"] == DEEPSEEK_MODEL and row["reserved_tokens"] > 30 for row in own["records"])
+        assert not separate_ledger.summary(actor()["user_id"])["records"]
+
+    asyncio.run(exercise())
+
+
+def test_external_post_tool_request_keeps_wire_ids():
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    definition = {"name": PREDICT, "parameters": {"type": "object"}}
+    call = {"type": "function_call", "name": PREDICT, "arguments": '{"smiles":"CO"}', "call_id": "call_123"}
+    result = {"type": "function_call_output", "call_id": "call_123", "output": "done"}
+    work, _ = prepare_model_request({
+        "model": DEEPSEEK_MODEL, "input": [{"role": "user", "content": "predict CO Tg"}, call, result],
+        "tools": [{"type": "function", **definition}],
+    }, "responses", DEEPSEEK_MODEL)
+    assert not work["tools"]
+    assert work["messages"][1]["tool_calls"][0]["id"] == work["messages"][2]["tool_call_id"] == "call_123"
+    assert work["messages"][1]["tool_calls"][0]["function"]["arguments"] == '{"smiles":"CO"}'
+
+
+@pytest.mark.parametrize("bad_receipt", ["missing", "different_model", "different_id", "bad_total", "late_content", "late_call", "second_finish", "second_choice"])
+def test_external_unverifiable_upstream_cannot_issue_a_tool(tmp_path, monkeypatch, bad_receipt):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    from app.auth.openscience_m4_provider_deepseek import create_app
+    key = tmp_path / "credential"
+    key.write_text("test-provider-cred")
+    database = tmp_path / "provider.sqlite"
+    monkeypatch.setenv("M4_DEEPSEEK_KEY_FILE", str(key))
+    monkeypatch.setenv("M4_MODEL_RECEIPTS", str(database))
+
+    def upstream(req):
+        ident = {"model": DEEPSEEK_MODEL, "id": "upstream-id"}
+        fragment = {"index": 0, "function": {"name": PREDICT, "arguments": '{"smiles":"CC","properties":["Tg"]}'}}
+        first = {**ident, "choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {"tool_calls": [fragment]}}]}
+        last = {**ident, "choices": [], "usage": {"prompt_tokens": 13, "completion_tokens": 12, "total_tokens": 25}}
+        if bad_receipt == "different_model":
+            last["model"] = "other"
+        if bad_receipt == "different_id":
+            last["id"] = "other"
+        if bad_receipt == "bad_total":
+            last["usage"]["total_tokens"] = 555
+        if bad_receipt in {"late_content", "late_call", "second_finish", "second_choice"}:
+            tail = {"index": 0, "delta": {}, "finish_reason": None}
+            last["choices"] = [tail]
+            if bad_receipt == "late_content":
+                tail["delta"] = {"content": "late"}
+            elif bad_receipt == "late_call":
+                tail["delta"] = {"tool_calls": [fragment]}
+            elif bad_receipt == "second_finish":
+                tail["finish_reason"] = "stop"
+            else:
+                last["choices"].append({"index": 1, "delta": {}})
+        packets = [first] if bad_receipt == "missing" else [first, last]
+        return httpx.Response(200, text="".join("data: " + json.dumps(p) + "\n\n" for p in packets) + "data: [DONE]\n\n")
+
+    app = create_app(transport=httpx.MockTransport(upstream))
+    body = {"request_id": str(uuid4()), "turn_expires_ms": time.time_ns() // 1_000_000 + 30000,
+            "messages": [{"role": "user", "content": "Predict Tg for CC"}], "max_output": 100,
+            "force_function": False, "tools": [{"type": "function", "function": {"name": PREDICT}}]}
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+            with pytest.raises((ValueError, BaseExceptionGroup)):
+                await client.post("/generate", json=body)
+            assert (await client.post("/receipts", json={"requests": [body["request_id"]]})).json() == {}
+    asyncio.run(exercise())
+
+
+def test_external_ambiguous_dispatch_cannot_retry_even_with_fresh_id(ledger, monkeypatch):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    monkeypatch.setenv("M4_EXTERNAL_MODEL", DEEPSEEK_MODEL)
+    current = actor()
+    opened = []
+    own = ModelLedger(ledger.connect, budget=3000)
+
+    def worker(req):
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 120})
+        data = json.loads(req.content)
+        opened.append(data["request_id"])
+        if len(opened) == 1:
+            raise httpx.RemoteProtocolError("Response headers were lost after dispatch")
+        return httpx.Response(200, text='{"text":"OK"}\n{"usage":{"input_tokens":12,"output_tokens":2},"finish":"stop"}\n')
+
+    def principal(request: Request):
+        return current
+
+    gateway = FastAPI()
+    install_model(gateway, principal, request_key=b"test-secret", transport=httpx.MockTransport(worker), ledger=own)
+    body = {"model": DEEPSEEK_MODEL, "max_tokens": 18, "input": "What colour is grass?"}
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://test") as client:
+            call = lambda b: client.post(BASE + "/v1/responses", json=b)
+            first = current["request_id"]
+            assert (await call(body)).status_code == 422
+            current.update(request_id=str(uuid4()), turn_expires_ms=current["turn_expires_ms"]+10000)
+            assert (await call(body)).status_code == 422
+            assert opened == [first]
+            # Different auxiliary work and a new, explicit user message remain admissible.
+            current["request_id"] = str(uuid4())
+            assert (await call({**body, "input": "Title for this conversation?"})).status_code == 200
+            current.update(request_id=str(uuid4()), turn_id="msg_next")
+            assert (await call(body)).status_code == 200
+            current["request_id"] = str(uuid4())
+            assert (await call(body)).status_code == 422  # prior request succeeded, its reply can also be lost
+            summary = own.summary(current["user_id"])
+            assert sorted(r["state"] for r in summary["records"]) == ["actual","actual","estimated"]
+            assert len(opened) == 3 and summary["estimated_tokens"] == 138 and summary["used_tokens"] == 28
+    asyncio.run(exercise())

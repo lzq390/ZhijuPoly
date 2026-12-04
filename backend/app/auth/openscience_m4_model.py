@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 from psycopg import OperationalError
 
-from app.auth.openscience_m4_provider import MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
+from app.auth.openscience_m4_provider import DEEPSEEK_INPUT_CEILING, DEEPSEEK_MAX_OUTPUT, DEEPSEEK_MODEL, MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
 from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, auto_prediction_scope, messages_for_model, prediction_call, prediction_offer
 
 BASE = "/internal/openscience/m4/model"
@@ -84,6 +84,20 @@ class ModelLedger:
             ):
                 raise HTTPException(409, "Model request already admitted")
             owner = actor["user_id"]
+            if actor.get("model") == DEEPSEEK_MODEL:
+                # The workspace may recreate a processor after an ambiguous provider
+                # failure. Its new UUID cannot authorize another paid request for
+                # identical work in the same authenticated turn.
+                duplicate = conn.execute(
+                    f"""SELECT 1 FROM {TABLE} WHERE owner_id=%s AND login_id=%s
+                            AND workspace_session=%s AND turn_id=%s AND protocol=%s AND model=%s
+                            AND request_tag=%s AND request_id<>%s
+                            AND state IN ('reserved','estimated','actual') LIMIT 1""",
+                    (owner, actor["session_id"], actor["workspace_session"], actor["turn_id"],
+                     protocol, DEEPSEEK_MODEL, request_tag, actor["request_id"]),
+                ).fetchone()
+                if duplicate:
+                    raise HTTPException(422, "This model request was already dispatched")
             limits = conn.execute(
                 f"""
                 SELECT count(*) AS active, count(*) FILTER (WHERE owner_id=%s) AS owner_active
@@ -126,7 +140,7 @@ class ModelLedger:
                     actor["workspace_generation_fingerprint"],
                     actor["workspace_session"],
                     actor["turn_id"],
-                    MODEL,
+                    actor.get("model", MODEL),
                     protocol,
                     input_tokens,
                     max_output,
@@ -161,12 +175,15 @@ class ModelLedger:
                 UPDATE {TABLE} SET state='actual', input_tokens=%s, output_tokens=%s,
                        estimated_tokens=NULL,reason=NULL,settled_at=clock_timestamp()
                  WHERE request_id=%s AND state IN ('reserved','estimated')
-                   AND reserved_input=%s AND max_output>=%s
+                   AND (reserved_input=%s OR (model=%s AND %s BETWEEN 1 AND reserved_input))
+                   AND max_output>=%s
             """,
                 (
                     usage["input_tokens"],
                     usage["output_tokens"],
                     request_id,
+                    usage["input_tokens"],
+                    DEEPSEEK_MODEL,
                     usage["input_tokens"],
                     usage["output_tokens"],
                 ),
@@ -213,8 +230,8 @@ def provider_input(body, protocol):
     return prepare_model_request(body, protocol)[0]
 
 
-def prepare_model_request(body, protocol):
-    if not isinstance(body, dict) or body.get("model") != MODEL:
+def prepare_model_request(body, protocol, model=MODEL):
+    if not isinstance(body, dict) or body.get("model") != model:
         raise HTTPException(422, "Unknown development model")
     offered, forced = prediction_offer(body, protocol)
     workspace_catalog = bool(offered)
@@ -225,6 +242,7 @@ def prepare_model_request(body, protocol):
         raise HTTPException(422, "Text model input required")
     if isinstance(body.get("instructions"), str):
         messages = [{"role": "system", "content": body["instructions"]}, *messages]
+    original = messages
     messages = messages_for_model(messages, protocol)
     # The post-tool continuation can describe the result. A new user turn can
     # request another prediction, even in a conversation with tool history.
@@ -243,9 +261,30 @@ def prepare_model_request(body, protocol):
             offered = []
     # A result with a decimal, unit and property name needs more than 12 tokens.
     cap = MAX_TOOL_OUTPUT if offered else (48 if answered_prediction or workspace_catalog else MAX_OUTPUT)
+    if model == DEEPSEEK_MODEL:
+        cap = DEEPSEEK_MAX_OUTPUT
     max_out = body.get("max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", cap)))
     if type(max_out) is not int or max_out < 1:
         raise HTTPException(422, "Invalid output token limit")
+    if model == DEEPSEEK_MODEL:
+        # Preserve the API's call IDs across an assistant call and its tool result.
+        for row, wire in zip(messages, original, strict=True):
+            if row["role"] == "developer":
+                row["role"] = "system"
+            if row["role"] == "tool":
+                row["tool_call_id"] = wire.get("call_id") or wire.get("tool_call_id")
+                if not isinstance(row["tool_call_id"], str) or not row["tool_call_id"]:
+                    raise HTTPException(422, "Missing historical tool call ID")
+            if row.get("tool_calls"):
+                calls = [wire] if wire.get("type") == "function_call" else wire["tool_calls"]
+                for call, source in zip(row["tool_calls"], calls, strict=True):
+                    call["id"] = source.get("call_id") or source.get("id")
+                    if not isinstance(call["id"], str) or not call["id"]:
+                        raise HTTPException(422, "Missing historical function ID")
+                    call["type"] = "function"
+                    func = call["function"]
+                    func["arguments"] = json.dumps(func["arguments"], ensure_ascii=False, separators=(",", ":"))
+        return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}, scope
     if workspace_catalog or has_history:
         # The pinned tokenizer knows Qwen's function signatures, assistant call and
         # tool response delimiters. Render at the worker, where the assets live.
@@ -274,7 +313,8 @@ def sse(data, event=None):
 
 
 class Output:
-    def __init__(self, protocol, request_id):
+    def __init__(self, protocol, request_id, model=MODEL):
+        self.model = model
         self.chat = protocol == "chat.completions"
         self.id = ("chatcmpl-" if self.chat else "resp_") + UUID(str(request_id)).hex
         self.item = "msg_" + UUID(str(request_id)).hex
@@ -287,7 +327,7 @@ class Output:
     def chunk(self, delta, finish=None):
         return {
             "id": self.id,
-            "model": MODEL,
+            "model": self.model,
             "created": self.created,
             "object": "chat.completion.chunk",
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
@@ -333,7 +373,7 @@ class Output:
             return {
                 "id": self.id,
                 "created": self.created,
-                "model": MODEL,
+                "model": self.model,
                 "object": "chat.completion",
                 "choices": [
                     {
@@ -355,7 +395,7 @@ class Output:
             "id": self.id,
             "object": "response",
             "created_at": self.created,
-            "model": MODEL,
+            "model": self.model,
             "status": status,
             "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
             "output": [self.message(status)],
@@ -429,6 +469,11 @@ class Output:
 
 
 def install_model(app, principal, *, request_key, transport=None, ledger=None, environment="dev-m1"):
+    model = os.environ.get("M4_EXTERNAL_MODEL") or MODEL
+    if model not in {MODEL, DEEPSEEK_MODEL}:
+        raise ValueError("Unknown fixed M4 model")
+    external = model == DEEPSEEK_MODEL
+    input_limit = DEEPSEEK_INPUT_CEILING if external else 16384
     ledger = ledger or ModelLedger(app.state.auth.connection)
     socket_path = os.environ.get("M4_MODEL_SOCKET", "/m4provider/model.sock")
 
@@ -458,7 +503,7 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                         not isinstance(receipt, dict)
                         or set(receipt) != {"input_tokens", "output_tokens"}
                         or any(
-                            type(value) is not int or not 0 <= value <= 16384 for value in receipt.values()
+                            type(value) is not int or not 0 <= value <= input_limit for value in receipt.values()
                         )
                     ):
                         raise ValueError("Invalid provider token count")
@@ -508,29 +553,37 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             body = json.loads(raw)
         except ValueError:
             raise HTTPException(422, "Invalid model JSON") from None
-        work, prediction_scope = prepare_model_request(body, protocol)
+        work, prediction_scope = prepare_model_request(body, protocol, model)
+        actor = {**actor, "model": model}
         request_id = actor["request_id"]
-        output = Output(protocol, request_id)
+        output = Output(protocol, request_id, model)
         client = httpx.AsyncClient(
             base_url="http://local-worker",
             timeout=httpx.Timeout(275, connect=3),
             transport=transport or httpx.AsyncHTTPTransport(uds=socket_path),
             trust_env=False,
         )
-        # Count with the exact tokenizer before locking or holding a stream slot.
+        # Qwen counts with its tokenizer. DeepSeek reserves a conservative upper
+        # bound until the upstream reports its actual usage.
         try:
             tokenized = await client.post("/tokenize", json=work)
             if tokenized.status_code == 413:
                 raise HTTPException(413, "Development model context exceeded")
             tokenized.raise_for_status()
             inputs = tokenized.json()["input_tokens"]
-            if type(inputs) is not int or not 0 < inputs <= 16384:
+            if type(inputs) is not int or not 0 < inputs <= input_limit:
                 raise ValueError("Invalid token count")
             # Bind an unstarted retry to its verified actor, generation, turn, and exact inference input
             # without keeping a copy of the prompt or a publicly guessable hash.
-            binding = [actor[field] for field in REQUEST_BINDING]
+            fields = REQUEST_BINDING
+            if external:
+                # Stay stable across transport retries. Request UUID and lease expiry
+                # can change while the owner, workspace generation, turn and work do not.
+                fields = [field for field in fields if field not in ("request_id", "turn_expires_ms")]
+            binding = [actor[field] for field in fields]
             message = json.dumps(
-                [binding, MODEL, protocol, inputs, work], separators=(",", ":"), ensure_ascii=False
+                [binding, model, protocol, inputs, work], sort_keys=external,
+                separators=(",", ":"), ensure_ascii=False,
             )
             tag = hmac.digest(request_key, message.encode("utf-8"), "sha256")
             await anyio.to_thread.run_sync(ledger.reserve, actor, protocol, inputs, work["max_output"], tag)
@@ -542,7 +595,7 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             raise HTTPException(503, "Local model admission unavailable") from None
 
         # Tokenization and budget admission can both wait. Check the original
-        # handoff and generation again before handing new work to the CPU worker.
+        # handoff and generation again before handing new work to the worker.
         try:
             current = await anyio.to_thread.run_sync(principal, request)
             scope(current, "model.invoke")
@@ -578,6 +631,11 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                     elif isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                         await anyio.to_thread.run_sync(ledger.release, request_id, "worker_not_connected")
                     else:
+                        # A remote worker may have sent the prompt before the HTTP
+                        # response was lost. Preserve the estimate and prevent the
+                        # workspace or provider SDK from starting an automatic retry.
+                        if external:
+                            code = 422
                         await anyio.to_thread.run_sync(ledger.settle, request_id, None, "upstream_unavailable")
                 finally:
                     await client.aclose()
@@ -585,6 +643,8 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                 raise
             if code == 401:
                 raise HTTPException(401, "Workspace model turn expired") from None
+            if code == 422:
+                raise HTTPException(422, "Provider dispatch is unconfirmed; automatic retry is disabled") from None
             raise HTTPException(code, "Local model worker unavailable") from None
 
         actual = None
@@ -597,7 +657,8 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             try:
                 deadline = anyio.current_time() + 285
                 deferred = bool(work.get("tools"))
-                generated = TOOL_PREFIX if work.get("force_function") else ""
+                generated = TOOL_PREFIX if work.get("force_function") and not external else ""
+                native_call = None
                 for packet in output.start(defer_item=deferred):
                     yield packet
                 lines = upstream.aiter_lines()
@@ -609,7 +670,15 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                     item = json.loads(line)
                     if actual is not None or not isinstance(item, dict):
                         raise ValueError("Unexpected worker event")
+                    if external and set(item) == {"function"}:
+                        if not deferred or native_call is not None or not isinstance(item["function"], dict):
+                            raise ValueError("Unexpected provider function")
+                        native_call = item["function"]
+                        continue
                     if set(item) == {"text"} and isinstance(item["text"], str):
+                        if deferred and external:
+                            generated += item["text"]
+                            continue
                         if deferred:
                             generated += item["text"]
                             prefix = generated.lstrip()
@@ -627,21 +696,32 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                         not isinstance(usage, dict)
                         or set(usage) != {"input_tokens", "output_tokens"}
                         or type(usage["input_tokens"]) is not int
-                        or usage["input_tokens"] != inputs
+                        or not 0 < usage["input_tokens"] <= inputs
+                        or (not external and usage["input_tokens"] != inputs)
                         or type(usage["output_tokens"]) is not int
                         or not 0 <= usage["output_tokens"] <= work["max_output"]
                     ):
                         raise ValueError("Invalid worker receipt")
-                    actual = usage
                     finish_reason = "length" if usage["output_tokens"] == work["max_output"] else "stop"
+                    if external:
+                        finish_reason = item.get("finish")
+                        if finish_reason not in {"stop", "length", "tool_calls"} or ((native_call is not None) != (finish_reason == "tool_calls")):
+                            raise ValueError("Invalid provider completion")
                     if item.get("text_limit") is True:
                         finish_reason = "length"
+                    actual = usage
                 # Commit the provider receipt before reporting completion to the caller.
                 await anyio.to_thread.run_sync(ledger.settle, request_id, actual, uncertainty)
                 settled = True
                 if deferred:
                     # Never dispatch a truncated, unreceipted or out-of-catalog function.
-                    if actual:
+                    if external:
+                        if actual and native_call:
+                            output.function = prediction_call(json.dumps(native_call), scope=prediction_scope)
+                            if output.function is None:
+                                generated = "No prediction was run. The proposed tool inputs did not match your request."
+                                finish_reason = "stop"
+                    elif actual:
                         output.function = prediction_call(generated, forced=work["force_function"], scope=prediction_scope)
                         if prediction_scope and output.function is None and prediction_call(generated) is not None:
                             generated = ("No prediction was run. The proposed structure or properties "

@@ -1,0 +1,187 @@
+"""Fixed DeepSeek Chat upstream for the development M4 socket. Keeps provider receipts, never prompts."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.auth.openscience_m4_provider import DEEPSEEK_INPUT_CEILING, DEEPSEEK_MAX_OUTPUT, DEEPSEEK_MODEL, ReceiptQuery
+from app.auth.openscience_m4_tools import PREDICT
+
+ORIGIN = "http://183.162.245.47:11888/v1/"
+SOCKET = "/m4egress/upstream.sock"
+
+
+class ExternalPrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    messages: list[dict] = Field(min_length=1)
+    tools: list[dict]
+    force_function: bool
+    max_output: int = Field(ge=1, le=DEEPSEEK_MAX_OUTPUT, strict=True)
+
+
+class ExternalGenerate(ExternalPrompt):
+    request_id: UUID
+    turn_expires_ms: int = Field(gt=0, le=2**53 - 1, strict=True)
+
+
+def payload_and_reservation(body):
+    payload = {"model": DEEPSEEK_MODEL, "messages": body.messages, "max_tokens": body.max_output,
+               "stream": True, "stream_options": {"include_usage": True}}
+    if body.tools:
+        if len(body.tools) != 1 or body.tools[0].get("function", {}).get("name") != PREDICT:
+            raise HTTPException(422, "Unknown upstream tool")
+        payload["tools"] = body.tools
+        if body.force_function:
+            payload["tool_choice"] = {"type": "function", "function": {"name": PREDICT}}
+    # Byte-level BPE cannot exceed one token per input byte. Include per-message
+    # template overhead and a base margin; settle only from the upstream receipt.
+    bound = len(json.dumps(payload, ensure_ascii=False).encode()) + 32 * len(body.messages) + 1024
+    if bound > DEEPSEEK_INPUT_CEILING:
+        raise HTTPException(413, "External model input exceeds its development reservation ceiling")
+    return payload, bound
+
+
+def create_app(*, transport=None):
+    key = Path(os.environ["M4_DEEPSEEK_KEY_FILE"]).read_text().strip()
+    if not key or any(not 33 <= ord(ch) <= 126 for ch in key):
+        raise ValueError("Invalid DeepSeek worker credential")
+    database = os.environ.get("M4_MODEL_RECEIPTS", "/m4receipts/receipts.sqlite")
+    # A dedicated worker may use a retained receipt directory containing Qwen rows.
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS receipts(request_id TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL)")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(receipts)")}
+        if columns != {"request_id", "input_tokens", "output_tokens"}:
+            raise ValueError("Unexpected worker receipt schema; rollback requires the original three columns")
+        # The pinned previous worker uses INSERT INTO receipts VALUES (?,?,?).
+        # Its table and historical rows must remain usable after switching back.
+        db.execute("""CREATE TABLE IF NOT EXISTS deepseek_provider_receipts(
+            request_id TEXT PRIMARY KEY REFERENCES receipts(request_id),
+            upstream_request_id TEXT NOT NULL UNIQUE, model TEXT NOT NULL)""")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.post("/receipts")
+    def receipts(query: ReceiptQuery):
+        ids = [str(rid) for rid in query.requests]
+        with closing(sqlite3.connect(database)) as db:
+            rows = db.execute("SELECT request_id,input_tokens,output_tokens FROM receipts WHERE request_id IN (" +
+                              ",".join("?" for _ in ids) + ")", ids)
+            return {rid: {"input_tokens": i, "output_tokens": o} for rid, i, o in rows}
+
+    @app.post("/tokenize")
+    def reserve_input(body: ExternalPrompt):
+        return {"input_tokens": payload_and_reservation(body)[1]}
+
+    @app.post("/generate")
+    async def generate(body: ExternalGenerate):
+        payload, ceiling = payload_and_reservation(body)
+        if body.turn_expires_ms <= time.time_ns() // 1_000_000:
+            raise HTTPException(412, "Model turn expired before worker admission")
+        client = httpx.AsyncClient(
+            base_url=ORIGIN, headers={"Authorization": "Bearer " + key},
+            transport=transport or httpx.AsyncHTTPTransport(uds=SOCKET, retries=0),
+            timeout=httpx.Timeout(265, connect=5), trust_env=False, follow_redirects=False,
+        )
+        try:
+            upstream = await client.send(client.build_request("POST", "chat/completions", json=payload), stream=True)
+            if upstream.status_code != 200:
+                await upstream.aclose()
+                if upstream.status_code == 429:
+                    raise HTTPException(429, "DeepSeek upstream rate limit reached")
+                raise HTTPException(502, "DeepSeek upstream rejected inference")
+        except httpx.ConnectError:
+            await client.aclose()
+            raise HTTPException(503, "DeepSeek upstream unavailable") from None
+        except BaseException:
+            await client.aclose()
+            raise
+
+        async def events():
+            usage = None
+            rid = None
+            finish = None
+            tool = {"name": "", "arguments": ""}
+            done = False
+            size = 0
+            try:
+                async for line in upstream.aiter_lines():
+                    size += len(line)
+                    if size > 2 * 1024 * 1024:
+                        raise ValueError("Oversize provider stream")
+                    if not line.startswith("data:"):
+                        continue
+                    value = line[5:].strip()
+                    if value == "[DONE]":
+                        done = True
+                        break
+                    packet = json.loads(value)
+                    upstream_id = packet.get("id")
+                    if (packet.get("model") != DEEPSEEK_MODEL or not isinstance(upstream_id, str)
+                            or not 0 < len(upstream_id) <= 256 or (rid is not None and rid != upstream_id)):
+                        raise ValueError("Unexpected model or upstream request ID")
+                    rid = upstream_id
+                    if packet.get("usage") is not None:
+                        if usage is not None:
+                            raise ValueError("Duplicate upstream receipt")
+                        original = packet["usage"]
+                        inputs, outputs = original["prompt_tokens"], original["completion_tokens"]
+                        if type(inputs) is not int or type(outputs) is not int or not (0 < inputs <= ceiling and 0 <= outputs <= body.max_output):
+                            raise ValueError("Invalid upstream receipt")
+                        if original.get("total_tokens") is not None and (
+                            type(original["total_tokens"]) is not int or original["total_tokens"] != inputs + outputs
+                        ):
+                            raise ValueError("Inconsistent upstream receipt total")
+                        usage = {"input_tokens": inputs, "output_tokens": outputs}
+                    choices = packet["choices"]
+                    if not isinstance(choices, list) or len(choices) > 1:
+                        raise ValueError("Unexpected completion choices")
+                    for choice in choices:
+                        # DeepSeek puts a final empty choice on its usage-only packet.
+                        if choice.get("index") != 0:
+                            raise ValueError("Unexpected completion index")
+                        delta = choice.get("delta") or {}
+                        if finish is not None:
+                            if packet.get("usage") is None or choice.get("finish_reason") is not None or delta:
+                                raise ValueError("Unexpected completion continuation")
+                            continue
+                        if delta.get("content"):
+                            if not isinstance(delta["content"], str):
+                                raise ValueError("Invalid text delta")
+                            yield json.dumps({"text": delta["content"]}) + "\n"
+                        for chunk in delta.get("tool_calls") or []:
+                            if chunk.get("index") != 0 or not body.tools:
+                                raise ValueError("Unexpected tool call")
+                            func = chunk["function"]
+                            for field in tool:
+                                tool[field] += func.get(field) or ""
+                        if choice.get("finish_reason") is not None:
+                            finish = choice["finish_reason"]
+                if not done or usage is None or rid is None or finish not in {"stop", "length", "tool_calls"}:
+                    raise ValueError("Incomplete upstream receipt")
+                # Keep the audited provider usage even when tool arguments are invalid.
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute("INSERT INTO receipts(request_id,input_tokens,output_tokens) VALUES (?,?,?)",
+                               (str(body.request_id), usage["input_tokens"], usage["output_tokens"]))
+                    db.execute("INSERT INTO deepseek_provider_receipts(request_id,upstream_request_id,model) VALUES (?,?,?)",
+                               (str(body.request_id), rid, DEEPSEEK_MODEL))
+                if finish == "tool_calls":
+                    try:
+                        args = json.loads(tool["arguments"])
+                    except ValueError:
+                        args = None
+                    yield json.dumps({"function": {"name": tool["name"], "arguments": args}}) + "\n"
+                yield json.dumps({"usage": usage, "finish": finish}) + "\n"
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+        return StreamingResponse(events(), media_type="application/x-ndjson")
+
+    return app

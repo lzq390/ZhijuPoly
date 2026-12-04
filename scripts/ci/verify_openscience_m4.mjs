@@ -15,9 +15,12 @@ const { values } = parseArgs({ options: {
 const state = resolve(values.state);
 const output = resolve(values.output);
 const stack = JSON.parse(await readFile(resolve(state, "running.json"), "utf8"));
+const modelID = stack.model_id ?? "qwen2.5-7b";
+assert.ok(["qwen2.5-7b", "deepseek-v4-flash-agent"].includes(modelID), "Unknown candidate model");
 assert.equal(stack.m4, true, "Start the dedicated M4 development stack");
 assert.match(stack.model_image, /^sha256:[0-9a-f]{64}$/);
-assert.match(stack.model_manifest_sha256, /^[0-9a-f]{64}$/);
+const modelPin = modelID === "qwen2.5-7b" ? "model_manifest_sha256" : "model_route_sha256";
+assert.match(stack[modelPin], /^[0-9a-f]{64}$/);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json"), "utf8"));
 const bindings = retainedBindings(stack, registry);
 const members = enrolledMembers(stack);
@@ -26,7 +29,8 @@ const report = {
   environment: stack.environment ?? "dev-m1",
   workspace_image: registry.image,
   model_image: stack.model_image,
-  model_manifest_sha256: stack.model_manifest_sha256,
+  model_id: modelID,
+  [modelPin]: stack[modelPin],
   workspace_bindings: bindings,
   browser: browser.version(),
   start: new Date().toISOString(),
@@ -411,7 +415,7 @@ async function infer(user) {
   await user.frame.getByRole("tab", { name: "M4 private notebook " + run, exact: true }).click();
   const path = "/session/" + user.conversation + "/message";
   const response = await workspace(user, path, {
-    model: { providerID: provider, modelID: "qwen2.5-7b" },
+    model: { providerID: provider, modelID },
     parts: [{ type: "text", text: prompt }],
   });
   assert.equal(response.status, 200);
@@ -424,14 +428,14 @@ async function infer(user) {
   const assistants = history.value.filter(
     (m) => m.info.role === "assistant" && m.info.parentID === sent[0].info.id,
   );
-  const answer = plainReply(assistants, user.tag, provider);
+  const answer = plainReply(assistants, user.tag, provider, modelID);
   user.turn = sent[0].info.id;
   const rendered = user.frame.locator('[data-message-id="' + user.turn + '"] [data-slot="session-turn-markdown"]').last();
   await rendered.waitFor({ state: "visible", timeout: 20000 });
   const visible = await rendered.innerText();
   checkColourAnswer(visible, user.tag);
   return {
-    model: "qwen2.5-7b",
+    model: modelID,
     provider,
     protocol: user.tag === "a" ? "chat.completions" : "responses",
     workspace_session: user.conversation,
@@ -466,7 +470,7 @@ async function usage(user, other) {
         row.login_id === user.session_id &&
         row.workspace_generation_fingerprint === generationFingerprint &&
         row.state === "actual" &&
-        row.model === "qwen2.5-7b" &&
+        row.model === modelID &&
         Number.isInteger(row.input_tokens) &&
         row.input_tokens > 0 &&
         Number.isInteger(row.output_tokens) &&
@@ -531,6 +535,7 @@ async function reopened() {
   const prior = JSON.parse(bytes);
   assert.equal(stack.environment, "deploy-m6");
   assert.equal(prior.status, "passed");
+  assert.equal(prior.model_id ?? "qwen2.5-7b", modelID);
   assert.equal(prior.site_deployment, stack.deployment);
   assert.deepEqual(prior.workspace_bindings, bindings);
   const projects = prior.same_name_projects;

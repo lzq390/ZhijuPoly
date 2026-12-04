@@ -26,6 +26,8 @@ from openscience_per_user_dev import (
     pilot_module, validate_quota_binding, write_atomic,
 )
 from openscience_per_user_service import ensure_timeout_seconds
+from openscience_mcp_dev import read_private_path
+from openscience_m4_deepseek_egress import MODEL_ID as DEEPSEEK_ID, ORIGIN as DEEPSEEK_ORIGIN
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,8 +118,10 @@ def workspace_overlay(args, state, transport):
     cache.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         code = Path(tmp) / "code"
+        model_options = {"model_id": DEEPSEEK_ID} if getattr(args, "m4_deepseek_config", None) else {}
         runpy.run_path(str(ROOT / "ops/openscience-m3-dev/workspace.py"))["prepare"](
-            code, args.registry, args.m3_adapters, args.m4, args.verify_retries
+            code, args.registry, args.m3_adapters, args.m4, args.verify_retries,
+            **model_options,
         )
         signature = hashlib.sha256(json.dumps([args.m3_gateway_image, args.m3_adapters, args.m4]).encode())
         sources = {path.name: hashlib.sha256(path.read_bytes()).digest() for path in sorted(code.iterdir())}
@@ -133,6 +137,29 @@ def workspace_overlay(args, state, transport):
     # Host AF_UNIX paths are length-limited. Docker mounts the persistent real paths.
     (transport / "m3").symlink_to(overlay, target_is_directory=True)
     return overlay
+
+
+def start_deepseek_egress(stack, logs, transport, source):
+    config = json.loads(read_private_path(source))
+    provider = config.get("provider", {}).get("deepseek-api", {})
+    options = provider.get("options", {})
+    key = options.get("apiKey")
+    if (options.get("baseURL") != DEEPSEEK_ORIGIN or DEEPSEEK_ID not in provider.get("models", {})
+            or provider.get("npm") not in {"@ai-sdk/openai", "@ai-sdk/openai-compatible"}
+            or not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1024}", key)
+            or any(c in key for c in "{}")):
+        raise ValueError("Expected the approved DeepSeek development provider")
+    key_file = transport / "deepseek-key"
+    file(key_file, key)
+    egress = transport / "deepseek-egress"
+    egress.mkdir(mode=0o700)
+    endpoint = egress / "upstream.sock"
+    process = launch(stack, logs, "deepseek-egress", [
+        sys.executable, str(ROOT / "scripts/openscience_m4_deepseek_egress.py"), str(endpoint),
+    ])
+    wait(lambda: process.poll() is None and endpoint.is_socket(), "private DeepSeek egress socket", 5)
+    return [*mount(egress, "/m4egress"), *mount(key_file, "/m4-upstream-key"),
+            "-e", "M4_DEEPSEEK_KEY_FILE=/m4-upstream-key"]
 
 
 def attachment_matches(row, overlay):
@@ -714,6 +741,14 @@ def run_stack(args, stack):
             m4_config[service + "_key_file"] = str(path)
         env.update(OPENSCIENCE_M4_ENABLED="1", M4_MODEL_SOCKET="/m4provider/model.sock")
         m3_api += mount(worker_ipc, "/m4provider")
+        remote = getattr(args, "m4_deepseek_config", None)
+        if remote:
+            env["M4_EXTERNAL_MODEL"] = DEEPSEEK_ID
+            worker_args = start_deepseek_egress(stack, logs, transport, remote)
+            worker_module = "app.auth.openscience_m4_provider_deepseek:create_app"
+        else:
+            worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
+            worker_module = "app.auth.openscience_m4_provider:create_app"
         worker = container(
             stack,
             "--label",
@@ -724,9 +759,9 @@ def run_stack(args, stack):
             "--tmpfs",
             "/tmp:rw,nosuid,size=64m",
             "--memory",
-            "22g",
+            "512m" if remote else "22g",
             "--memory-swap",
-            "22g",
+            "512m" if remote else "22g",
             "--cpus",
             "4",
             "--pids-limit",
@@ -734,7 +769,7 @@ def run_stack(args, stack):
             "--user",
             f"{os.getuid()}:{os.getgid()}",
             *mount(ROOT / "backend", "/app/backend"),
-            *mount(args.m4_weights.resolve(strict=True), "/model"),
+            *worker_args,
             *mount(worker_ipc, "/m4provider", True),
             *mount(model_receipts, "/m4receipts", True),
             "-e",
@@ -759,7 +794,7 @@ def run_stack(args, stack):
             "python",
             "-m",
             "uvicorn",
-            "app.auth.openscience_m4_provider:create_app",
+            worker_module,
             "--factory",
             "--uds",
             "/m4provider/model.sock",
@@ -1092,14 +1127,17 @@ http {{
                 raise RuntimeError("Private M4 model worker exited")
             return (worker_ipc / "model.sock").is_socket()
 
-        wait(model_ready, "verified Qwen CPU worker", 180)
-        ready.update(
-            m4=True,
-            model_image=API_IMAGE,
-            model_manifest_sha256=hashlib.sha256(
+        wait(model_ready, "private M4 model worker", 180)
+        ready.update(m4=True, model_image=API_IMAGE, model_id=DEEPSEEK_ID if remote else "qwen2.5-7b")
+        if remote:
+            route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
+            ready["model_route_sha256"] = hashlib.sha256(
+                json.dumps(route, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+        else:
+            ready["model_manifest_sha256"] = hashlib.sha256(
                 (args.m4_weights / "asset_manifest.json").read_bytes()
-            ).hexdigest(),
-        )
+            ).hexdigest()
     info = state / "running.json"
     file(info, json.dumps(ready))
     stack.callback(info.unlink, missing_ok=True)
@@ -1177,7 +1215,11 @@ def main():
         help="Local immutable Qwen2.5-7B release verified by the development worker",
     )
     parser.add_argument("--recovery-authority-vm", type=Path, help="Private loopback guest directory for the deploy-m6 recovery login API")
+    parser.add_argument("--m4-deepseek-config", type=Path,
+                        help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
     args = parser.parse_args()
+    if args.m4_deepseek_config and not args.m4:
+        parser.error("--m4-deepseek-config requires --m4")
     if args.recovery_authority_vm and (args.environment != "deploy-m6" or args.m4 or args.m3_gateway_image):
         parser.error("The split recovery authority supports only the deploy-m6 workspace recovery site")
     args.candidate_browser = args.environment is not None or args.m6_operator_id is not None

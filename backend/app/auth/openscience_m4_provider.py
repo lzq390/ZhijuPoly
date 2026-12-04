@@ -20,6 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.auth.openscience_m4_tools import TOOL_CLOSE, TOOL_OPEN, TOOL_PREFIX, prediction_call
 
 MODEL = "qwen2.5-7b"
+DEEPSEEK_MODEL = "deepseek-v4-flash-agent"
+DEEPSEEK_INPUT_CEILING = 65536
+DEEPSEEK_MAX_OUTPUT = 1024
 MANIFEST = "2cdb0c3afafb408c85ae429636bfb4e19f2f0342fbd8d6fa0491b6db92f8d04a"
 CONTEXT = 16384
 MAX_OUTPUT = 12

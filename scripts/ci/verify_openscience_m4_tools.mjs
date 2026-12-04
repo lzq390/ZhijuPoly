@@ -8,18 +8,24 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
-import { composerState, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
+import { composerState, isSingleTestPrompt, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
 import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
 
 const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
+const modelID = stack.model_id ?? "qwen2.5-7b";
+assert.ok(["qwen2.5-7b", "deepseek-v4-flash-agent"].includes(modelID), "Unknown candidate model");
 const environment = stack.environment ?? "dev-m1";
 assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
 const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
 const report = { environment, site: stack.deployment, registry: registry.deployment, started: new Date().toISOString(),
-  model_image: stack.model_image, gateway_image: stack.gateway_image, accounts: {}, status: "failed" };
+  model_id: modelID, model_image: stack.model_image, gateway_image: stack.gateway_image, accounts: {}, status: "failed" };
+if (modelID === "deepseek-v4-flash-agent") {
+  assert.match(stack.model_route_sha256, /^[0-9a-f]{64}$/);
+  report.model_route_sha256 = stack.model_route_sha256;
+}
 const directory = "/openscience/files/general";
 const property = "Glass transition temperature";
 const tool = "capability_gateway_predict_polymer_properties";
@@ -99,7 +105,10 @@ async function predict(actor) {
     const request = route.request();
     if (!chat(request)) return route.fallback();
     const target = new URL(request.url()).pathname.split("/").at(-2);
-    if (target !== expectedSession || forwarded) return route.abort("blockedbyclient");
+    let body;
+    try { body = request.postDataJSON(); } catch { return route.abort("blockedbyclient"); }
+    if (target !== expectedSession || before.has(target) || forwarded || !isSingleTestPrompt(body, prompt, modelID))
+      return route.abort("blockedbyclient");
     if (values["check-composer"]) {
       await route.abort("blockedbyclient");
       confirmInterception();
@@ -121,8 +130,8 @@ async function predict(actor) {
   await save();
   assert.equal(session, expectedSession, "The form submitted to another session");
   assert.ok(!before.has(session), "Expected a fresh conversation");
-  assert.ok(body.parts.some(p => p.type === "text" && p.text.trim() === prompt));
-  assert.equal(body.model?.modelID, "qwen2.5-7b");
+  assert.ok(isSingleTestPrompt(body, prompt, modelID), "The composer did not submit only the authorized test prompt");
+  assert.equal(body.model?.modelID, modelID);
   assert.ok(["m4local", "m4local-responses"].includes(body.model.providerID));
   if (values["check-composer"]) {
     await intercepted;
@@ -138,7 +147,8 @@ async function predict(actor) {
     turn = messages.find(m => m.info.role === "user" && m.parts.some(p => p.type === "text" && p.text.trim() === prompt));
     if (turn) {
       const assistants = messages.filter(m => m.info.role === "assistant" && m.info.parentID === turn.info.id);
-      assert.ok(assistants.every(m => !m.info.error), "Real model returned a workspace error");
+      assert.ok(assistants.every(m => !m.info.error && m.info.modelID === modelID && m.info.providerID === body.model.providerID),
+        "Prediction used an unexpected model, provider or failed model request");
       const tools = assistants.flatMap(m => m.parts.filter(p => p.type === "tool"));
       assert.ok(tools.length <= 1 && tools.every(p => p.tool === tool && p.state.status !== "error"),
         "Expected at most one successful polymer property prediction");
