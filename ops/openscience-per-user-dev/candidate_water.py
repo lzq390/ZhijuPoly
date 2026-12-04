@@ -1,0 +1,360 @@
+"""Sample the deploy-m6 host backing filesystem and lease both guest quota gates."""
+
+import fcntl
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+OPS = Path(__file__).resolve().parent
+sys.path.insert(0, str(OPS))
+from candidate_gate import LEASE_SECONDS  # noqa: E402
+import quota_nfs  # noqa: E402
+import water_monitor  # noqa: E402
+import water_pool  # noqa: E402
+from openscience_per_user_dev import log_diagnostic  # noqa: E402
+
+GUEST = "/opt/nexpoly/ops/openscience-per-user-dev/candidate_gate.py"
+
+
+class CandidatePool:
+    def __init__(self, registry, policy):
+        self.registry = registry
+        self.policy = policy
+        self.keys = registry.quota_keys()
+        self.claim = registry.data["native_claim"]
+        self.control = registry.root / "host-watermark"
+
+    @property
+    def monitor_policy(self):
+        return dict(self.policy, claim=self.claim, environment="deploy-m6")
+
+    def space(self):
+        # The kernel's mount ID, the by-UUID block device and *both* open image
+        # inodes must agree. Never substitute the registry/guest/Docker free space.
+        media = [self.registry.data["host_media"][key] for key in self.keys]
+        if (
+            media[0]["device"] != media[1]["device"]
+            or media[0]["inode"] == media[1]["inode"]
+            or any(
+                self.registry.data["nfs_endpoints"][key]["slot"] != "src-" + role
+                for role, key in zip("ab", self.keys)
+            )
+        ):
+            raise ValueError(
+                "Expected two distinct source images on the same measured filesystem"
+            )
+        device = (Path("/dev/disk/by-uuid") / self.policy["filesystem_uuid"]).stat()
+        dev = media[0]["device"]
+        types = {
+            line.split(" - ", 1)[1].split()[0]
+            for line in Path("/proc/self/mountinfo").read_text().splitlines()
+            if line.split()[2] == dev
+        }
+        if (
+            not stat.S_ISBLK(device.st_mode)
+            or types != {"ext4"}
+            or dev != f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}"
+            or self.registry.root.stat().st_dev == device.st_rdev
+        ):
+            raise ValueError("Unexpected host filesystem UUID, type or control volume")
+        samples = [quota_nfs.host_space(pin) for pin in media]
+        if (
+            samples[0][1] != samples[1][1]
+            or self.policy["recover_bytes"] >= samples[0][1]
+        ):
+            raise ValueError("Invalid target size or recovery threshold")
+        return dict(
+            filesystem_uuid=self.policy["filesystem_uuid"],
+            filesystem_type="ext4",
+            available_bytes=min(value[0] for value in samples),
+            total_bytes=samples[0][1],
+        )
+
+    def guest(self, action):
+        endpoint = self.registry.data["nfs_endpoints"][self.keys[0]]
+        result = quota_nfs.guest_client(endpoint).run(
+            "python3",
+            "-IB",
+            GUEST,
+            action,
+            self.claim["deployment"],
+            self.claim["registry_sha256"],
+            self.policy["filesystem_uuid"],
+            capture_output=True,
+            timeout=100 if action == "install" else 18,
+        )
+        return json.loads(result.stdout)
+
+    def gate(self, mode, policy=None):
+        # A failed host stat must still disallow allocation independently on each guest disk.
+        if mode == "open":
+            self.space()
+        reply = self.guest(mode)
+        sample = {**self.space(), "workspaces": reply["workspaces"]}
+        if reply["errors"]:
+            raise water_pool.IncompleteBlock(sample, reply["errors"])
+        for role, row in reply["workspaces"].items():
+            if (
+                row["uid"] != self.registry.data["candidate_owners"][role]["uid"]
+                or row["user_hard_bytes"] != 2_000_000_000
+            ):
+                raise ValueError("Different source UID or hard quota")
+        return sample
+
+    def sample(self):
+        return self.gate("inspect")
+
+
+def prepare_root(pool):
+    root = pool.control
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise PermissionError("Expected a private candidate monitor directory")
+    if info.st_dev != pool.registry.root.stat().st_dev:
+        raise ValueError(
+            "Monitor state and operator registry must share the control volume"
+        )
+
+
+def polling(root):
+    # The updated supervisor owns this lock for the sampling thread's lifetime.
+    # A stale file or a stopped/older supervisor must never renew a write lease.
+    with (root / "host-watermark-poller.lock").open("a") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def configure(registry, policy, alert_socket):
+    current = registry.data.get("disk_watermark")
+    if current and current["filesystem_uuid"] != policy["filesystem_uuid"]:
+        raise ValueError("Different host filesystem is already registered")
+    pool = CandidatePool(registry, policy)
+    if not polling(registry.root):
+        raise ValueError(
+            "Start the updated candidate supervisor before registering the host monitor"
+        )
+    pool.space()
+    prepare_root(pool)
+    with water_monitor.locked(pool.control):
+        if alert_socket is not None:
+            water_monitor.water_alerts.register(
+                pool.control,
+                alert_socket,
+                policy["filesystem_uuid"],
+                deployment=pool.claim["deployment"],
+            )
+        ready = pool.control / "installed.json"
+        initial = not current or not ready.exists()
+        if initial:
+            # Commit fail-closed host admission before enabling the guest watchdog.
+            registry.data.update(format=5, disk_watermark=policy)
+            registry.save()
+            result = pool.guest("install")
+            if result["errors"] or set(result["workspaces"]) != {"a", "b"}:
+                raise ValueError("Both candidate watchdog gates must be available")
+            water_monitor.publish(
+                ready, dict(claim=pool.claim, filesystem_uuid=policy["filesystem_uuid"])
+            )
+        elif policy != current:
+            registry.data["disk_watermark"] = policy
+            registry.save()
+        return installation_failure(pool) or observe(pool)
+
+
+def observe(pool):
+    return water_monitor.observe(
+        pool.control,
+        pool.monitor_policy,
+        pool,
+        refresh=True,
+        stopped=not polling(pool.registry.root),
+    )
+
+
+def installation_matches(pool):
+    try:
+        return water_monitor.read(pool.control / "installed.json") == dict(
+            claim=pool.claim, filesystem_uuid=pool.policy["filesystem_uuid"]
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def installation_failure(pool):
+    if installation_matches(pool):
+        return None
+    # The candidate registry pins the event identity. Never contact a guest whose
+    # installation cannot be verified; its last kernel allocation lease will expire.
+    previous = water_monitor.previous_observation(pool.control, pool.monitor_policy)
+    return water_monitor.record_observation(
+        pool.control, pool.monitor_policy, previous, "unavailable", "installation_unverified"
+    )
+
+
+def command(registry, action, policy, *, on_normal=None):
+    pool = CandidatePool(registry, policy)
+    with water_monitor.locked(pool.control):
+        if action in ("alerts", "observed"):
+            state = water_monitor.previous_observation(pool.control, pool.monitor_policy, replay=False)
+            if not state:
+                raise ValueError("The candidate has no recorded disk observation")
+            if action == "alerts":
+                return water_monitor.alerts_status(pool.control)
+            if state["write_allowed"] and not installation_matches(pool):
+                raise ValueError("Missing candidate kernel watchdog binding")
+            return state
+        if action != "sample":
+            raise ValueError("Unsupported host monitor operation")
+        result = installation_failure(pool) or observe(pool)
+        if on_normal is not None and result["write_allowed"]:
+            # Nonblocking handoff while the just-verified kernel decision is
+            # still protected against another observer publishing low water.
+            on_normal()
+        return result
+
+
+def poll(registry_root, stop, ready=None):
+    from openscience_per_user_dev import locked_registry
+
+    with (registry_root / "host-watermark-poller.lock").open("a") as lock:
+        while not stop.is_set():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                stop.wait(0.05)
+                continue
+            if ready is not None:
+                ready.set()
+            _poll(registry_root, stop, locked_registry)
+            return
+
+
+def report_stale(control):
+    # The relay must still send queued events during a slow foreground or background
+    # sample. Retry the health check next tick if an observer owns the monitor lock.
+    with water_monitor.locked(control, blocking=False) as held:
+        if not held:
+            return
+        # The subscription pins the last enrolled disk even when the registry is
+        # unreadable. Replay a committed transition whose spool write failed, even
+        # if the monitor is already unavailable or its last reading is still fresh.
+        receiver = water_monitor.read(control / "receiver.json")
+        policy = dict(environment="deploy-m6", claim={"deployment": receiver["deployment"]},
+                      filesystem_uuid=receiver["filesystem_uuid"])
+        state = water_monitor.previous_observation(control, policy)
+        if not state or state["state"] == "unavailable":
+            return
+        try:
+            stamp = datetime.fromisoformat(state["sampled_at"])
+            age = time.time() - stamp.timestamp() if stamp.tzinfo is not None else None
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            age = None
+        if age is not None and 0 <= age < LEASE_SECONDS:
+            return
+        policy.update(low_bytes=state["low_bytes"], recover_bytes=state["recover_bytes"])
+        water_monitor.record_observation(control, policy, state, "unavailable", "sample_expired")
+
+
+def relay(registry_root, stop):
+    water_monitor.water_alerts.serve(
+        registry_root / "host-watermark", water_monitor.HISTORY,
+        water_monitor.CADENCE_SECONDS, stop=stop, check_health=report_stale,
+    )
+
+
+def state_version(path):
+    try:
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_mtime_ns
+    except OSError:
+        return None
+
+
+def next_poll_after_confirmation(pool, path, entered, clock):
+    """Remaining cadence for a newly published normal sample, or None for a full poll."""
+    try:
+        current = water_monitor.read(path)
+        stamp = datetime.fromisoformat(current["sampled_at"])
+        if stamp.tzinfo is None:
+            return None
+        published = stamp.timestamp()
+        now = time.time()
+        # Estimate publication on the monotonic clock using the offset before and after the wait.
+        # The earlier estimate avoids extending a tick across a wall-clock adjustment.
+        at_entry = clock + (published - entered)
+        at_readback = time.monotonic() - (now - published)
+        deadline = min(at_entry, at_readback) + water_monitor.CADENCE_SECONDS
+        if not (
+            entered <= published <= now and time.monotonic() < deadline
+            and current["configured"] is True and current["reason"] is None
+            and current["state"] == "normal" and current["write_allowed"] is True
+            and current["environment"] == "deploy-m6" and current["deployment"] == pool.claim["deployment"]
+            and all(current[key] == value for key, value in pool.policy.items())
+        ):
+            return None
+        space = pool.space()
+        rows = current["workspaces"]
+        water_monitor.checked_sample({**pool.policy, "claim": pool.claim}, {**space, "workspaces": rows})
+        if space["available_bytes"] <= pool.policy["low_bytes"] or not all(
+            row["group_gate"] == "open" and row["group_hard_kib"] == row["group_hard_inodes"] == 0
+            and row["user_hard_bytes"] == 2_000_000_000
+            and row["uid"] == pool.registry.data["candidate_owners"][role]["uid"]
+            for role, row in rows.items()
+        ):
+            return None
+        water_monitor.deliver(pool.control, current["last_transition"])
+        remaining = deadline - time.monotonic()
+        return remaining if remaining > 0 else None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None  # Recheck both disks and publish the usual state/alert on failure.
+
+
+def poll_sample(registry):
+    registry.check_format()
+    pool = CandidatePool(registry, registry.data["disk_watermark"])
+    path = pool.control / "state.json"
+    entered, clock = time.time(), time.monotonic()
+    before = state_version(path)
+    with water_monitor.locked(pool.control):
+        if installation_failure(pool) is not None:
+            return water_monitor.CADENCE_SECONDS
+        if before is not None and before != state_version(path) and polling(registry.root):
+            delay = next_poll_after_confirmation(pool, path, entered, clock)
+            if delay is not None:
+                return delay
+        observe(pool)
+        return water_monitor.CADENCE_SECONDS
+
+
+def _poll(registry_root, stop, locked_registry):
+    last_error = None
+    while not stop.is_set():
+        delay = water_monitor.CADENCE_SECONDS
+        try:
+            with locked_registry(
+                registry_root, False, operation="check-write"
+            ) as registry:
+                if registry.data.get("disk_watermark"):
+                    delay = poll_sample(registry)
+            last_error = None
+        except Exception as exc:
+            # This thread holds the poller lock and renews the guest write leases.
+            # If it ended, every later sample would report the monitor inactive and
+            # writes would stay refused until a restart. Report and retry instead.
+            message = f"{type(exc).__name__}: {exc}"
+            if message != last_error:
+                log_diagnostic(f"Candidate host watermark poll failed: {message}")
+            last_error = message
+        stop.wait(delay)
