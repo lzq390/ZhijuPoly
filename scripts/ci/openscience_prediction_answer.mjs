@@ -25,14 +25,14 @@ export function readPredictionAnswer(source, nativeValue, finish) {
   assert.ok(Number.isFinite(nativeValue), "Missing numeric native prediction");
   const text = source.normalize("NFKC").replaceAll("−", "-").replace(/\*\*|__/g, "");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");
-  // An explicitly labelled parenthetical can give the source precision of the same reading.
-  const annotation = /\s*\(\s*(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)\s*\)\s*[.。]?\s*$/iu.exec(text);
+  // An adjacent parenthetical can give another precision of the same reading.
+  const annotation = /\s*\(\s*(?:(tool value|raw(?: value)?|exact(?: value)?|unrounded(?: value)?|rounded(?: value| to two decimal places)?)\s*[:=]?\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(?:°\s*C\b|degrees?\s+Celsius\b|摄氏度)\s*\)\s*[.。]?\s*$/iu.exec(text);
   const primary = annotation ? text.slice(0, annotation.index) : text;
   if (annotation) {
     const actualPrecision = precisionOf(annotation[2], nativeValue);
     if (/^rounded/i.test(annotation[1])) {
       assert.match(annotation[2], /^[+-]?\d+\.\d{2}$/, "The rounded annotation requires two decimal places");
-    } else {
+    } else if (annotation[1]) {
       assert.equal(actualPrecision, "exact", "The stated source value must equal the native reading");
     }
   }

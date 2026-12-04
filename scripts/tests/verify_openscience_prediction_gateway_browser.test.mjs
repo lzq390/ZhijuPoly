@@ -20,11 +20,14 @@ test("checks both source and display precision when the same temperature is anno
   const text = "Glass transition temperature for *CC*: 70.43 °C (tool value 70.4328 °C).";
   assert.deepEqual(readPredictionAnswer(text, 70.4328, "stop"), { value: "70.43", precision: "rounded_2dp" });
   assert.equal(readPredictionAnswer("Tg: 74.6038 °C (rounded: 74.60 °C)", 74.6038, "stop").value, "74.6038");
+  assert.deepEqual(readPredictionAnswer("Glass transition temperature for *CCC*: 74.60 °C (74.6038 °C).", 74.6038, "stop"),
+    { value: "74.60", precision: "rounded_2dp" });
   for (const invalid of [
     text.replace("70.4328", "70.4300"), text.replace("70.43 °C", "70.44 °C"),
     text.replace("70.4328 °C", "70.4328 K"), text.replace("tool value", "boiling point"),
     text.replace("tool value", "rounded"), text.replace("70.4328", "70.43"),
     text.replace("(tool", "or another property (tool"),
+    text.replace("tool value 70.4328", "71.4328"), text.replace("tool value 70.4328 °C", "70.4328 K"),
   ]) assert.throws(() => readPredictionAnswer(invalid, 70.4328, "stop"), assert.AssertionError);
 });
 
