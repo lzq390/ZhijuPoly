@@ -84,3 +84,34 @@ test("checks each Celsius measurement independently of a trailing material or pr
     "Tg: 70.43 °C is the boiling point", "Tg: <70.43 °C",
   ]) assert.throws(() => readPredictionAnswer(invalid, 70.4328, "stop", "*CC*"), assert.AssertionError);
 });
+
+test("accepts equivalent Tg readings with free-form attribution in either language", () => {
+  const expected = { value: "74.60", precision: "rounded_2dp" };
+  const check = text => assert.deepEqual(readPredictionAnswer(text, 74.6038, "stop", "*CCC*"), expected);
+  for (const source of [
+    "tool output:", "the inference service reported", "according to the entry in the run log,",
+    "copied from the instrument record shared with the reader:", "供核对，预测记录中的数值为",
+  ]) check(`Glass transition temperature for polymer SMILES \`*CCC*\`: **74.60 °C** (${source} 74.6038 °C).`);
+  check("Tg: 74.60 °C. The service returned 74.6038 degrees Celsius; the reader sees 74.60 ℃.");
+  check("玻璃化转变温度为 74.60 ℃（预测记录显示 7.46038e1 摄氏度）。");
+  check("*CCC* has a Tg of 74.60 °C according to the raw data source (the recorded reading is 74.6038 °C).");
+});
+
+test("rejects conflicting claims even when both displayed numbers agree with the native result", () => {
+  const invalid = [
+    "tool output: 74.6039 °C", "tool output: 74.6038 K", "Kelvin reading: 74.6038 °C",
+    "the flash point was 74.6038 °C", "its Tm was 74.6038 °C", "the viscosity was 74.6038 °C",
+    "for polymer SMILES \`*CO*\`, 74.6038 °C", "the value for another material is 74.6038 °C",
+    "instead of 74.6038 °C", "alternatively 74.6038 °C", "the lower bound is 74.6038 °C",
+    "through 74.6038 °C", "to approximately 74.6038 °C", "/ 74.6038 °C", "区间至 74.6038 ℃", "或 74.6038 ℃",
+    "the measured value was not 74.6038 °C", "the rounded value was 74.6038 °C",
+    "原始值为 74.60 ℃", "the result was 74.6038 °C, queried multiple times",
+  ];
+  for (const claim of invalid) {
+    const text = `Tg: 74.60 °C (${claim}).`;
+    assert.throws(() => readPredictionAnswer(text, 74.6038, "stop", "*CCC*"), assert.AssertionError, text);
+  }
+  for (const text of ["*CO* has a Tg of 74.60 °C.", "Tg: 74.60 °C / °F.", "Tg: 74.60 °C (not the actual reading)."]) {
+    assert.throws(() => readPredictionAnswer(text, 74.6038, "stop", "*CCC*"), assert.AssertionError, text);
+  }
+});
