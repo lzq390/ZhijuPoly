@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+
+export const loadRoles = [..."abcde"];
+
+// The control account is enrolled so that it reaches capacity admission.
+// It must never get a workspace while the five measured users are online.
+function residentBackends(registry) {
+  const args = ["ps", "-q", "--no-trunc", "--filter", "label=org.nexpoly.m1.deployment=" + registry.deployment,
+    "--filter", "label=org.nexpoly.m1.role=backend", "--format", '{{.ID}} {{.Label "org.nexpoly.m1.workspace"}}'];
+  return execFileSync("docker", args, {encoding:"utf8", timeout:10000}).trim().split("\n").sort();
+}
+
+export async function verifyFullSite(suite, stack, registry, control, actors) {
+  const before = residentBackends(registry);
+  assert.deepEqual(before.map(row => row.split(" ")[1]).sort(),
+    actors.map(a => registry.candidate_owners[a.tag].workspace).sort());
+  const ctx = await suite.device();
+  try {
+    const page = await suite.app(ctx);
+    await page.evaluate(origin => {
+      window.addEventListener("message", event => {
+        if (event.origin === origin && event.data?.type === "nexpoly:openscience:error")
+          window.capacityRefusal = event.data.reason;
+      });
+    }, stack.agent);
+    const id = await suite.login(page, control.username, "f");
+    assert.equal(id.user_id, control.user_id);
+    await page.waitForFunction(() => typeof window.capacityRefusal === "string", null, {timeout: 90000});
+    const reason = await page.evaluate(() => window.capacityRefusal);
+    assert.equal(reason, "workspace_capacity");
+    assert.deepEqual(residentBackends(registry), before, "A running account was replaced on overflow");
+
+    // All accounts write the same path with different content through their own
+    // authenticated workspace frames. Verify after all writes have finished.
+    const name = "five-active-" + crypto.randomUUID() + ".txt";
+    async function file(actor, method) {
+      const content = name + "-" + actor.tag;
+      const response = await actor.frame.evaluate(async ({method, name, content}) => {
+        const directory = "/openscience/files/general";
+        const query = new URLSearchParams({directory});
+        const headers = {"x-openscience-directory": directory};
+        const options = {method, headers};
+        if (method === "GET") query.set("path", name);
+        else {
+          headers["Content-Type"] = "application/json";
+          options.body = JSON.stringify({path: name, content});
+        }
+        const r = await fetch("/openscience-api/file/content?" + query, options);
+        return {status:r.status, value:await r.json()};
+      }, {method, name, content});
+      assert.equal(response.status, 200);
+      if (method === "GET") assert.equal(response.value.content, content);
+    }
+    await Promise.all(actors.map(a => file(a, "PUT")));
+    await Promise.all(actors.map(a => file(a, "GET")));
+    await suite.logout(page, control.username);
+    assert.deepEqual(residentBackends(registry), before);
+    return {control:control.user_id, reason, retained_residents:before.length, simultaneous_private_read_writes:actors.length};
+  } finally {
+    await ctx.close();
+  }
+}

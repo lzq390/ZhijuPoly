@@ -10,8 +10,9 @@ import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
 import { composerState, isSingleTestPrompt, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
 import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
+import { loadRoles, verifyFullSite } from "./openscience_m6_five_browser.mjs";
 
-const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" } } });
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const modelID = stack.model_id ?? "qwen2.5-7b";
@@ -20,6 +21,14 @@ const environment = stack.environment ?? "dev-m1";
 assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
 const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
+const five = Boolean(values["five-round"]);
+assert.equal(five, stack.capacity_five === true, "Five-user tests require their own dedicated site");
+if (five) {
+  assert.ok(["1", "2"].includes(values["five-round"]) && values.cold && !values["check-composer"]);
+  assert.equal(stack.parent, "https://app.capacity5-m6.test:19060");
+  assert.equal(registry.max_active, 5);
+  assert.equal(modelID, "deepseek-v4-flash-agent");
+}
 const report = { environment, site: stack.deployment, registry: registry.deployment, started: new Date().toISOString(),
   model_id: modelID, model_image: stack.model_image, gateway_image: stack.gateway_image, accounts: {}, status: "failed" };
 if (modelID === "deepseek-v4-flash-agent") {
@@ -30,18 +39,22 @@ const directory = "/openscience/files/general";
 const property = "Glass transition temperature";
 const tool = "capability_gateway_predict_polymer_properties";
 const output = await open(resolve(values.output), "wx", 0o600);
-const actors = ["a", "b"].map(tag => {
+const actors = (five ? loadRoles : ["a", "b"]).map((tag, index) => {
   const username = (environment === "deploy-m6" ? "deploy-user-" : "test-user-") + tag;
-  const member = members.find(m => m.username === username);
+  const member = five ? members.find(m => m.user_id === registry.candidate_owners[tag].user_id) : members.find(m => m.username === username);
   assert.ok(member, "Missing enrolled test account " + username);
-  return { member, tag, smiles: tag === "a" ? "*CC*" : "*CCC*" };
+  return { member, tag, smiles: "*" + "C".repeat(index + 2) + "*" };
 });
 let suite;
-async function save() {
+let pendingSave = Promise.resolve();
+function save() {
   const bytes = Buffer.from(JSON.stringify(report, null, 2) + "\n");
-  await output.truncate(0);
-  await output.write(bytes, 0, bytes.length, 0);
-  await output.sync();
+  pendingSave = pendingSave.then(async () => {
+    await output.truncate(0);
+    await output.write(bytes, 0, bytes.length, 0);
+    await output.sync();
+  });
+  return pendingSave;
 }
 function ledger(input = {}) {
   return JSON.parse(execFileSync("python3", [fileURLToPath(new URL("openscience_m4_tools_ledger.py", import.meta.url))], {
@@ -84,6 +97,7 @@ async function login(actor) {
   actor.ready = performance.now();
   assert.ok(actor.ticket && actor.ticket <= actor.ready);
   report.accounts[actor.tag] = { owner: actor.identity.user_id, login_sha256: createHash("sha256").update(actor.identity.session_id).digest("hex"), ticket_to_health_ms: Math.round(actor.ready - actor.ticket) };
+  if (five) Object.assign(report.accounts[actor.tag], {ticket_epoch_ms: Math.round(performance.timeOrigin + actor.ticket), healthy_epoch_ms: Math.round(performance.timeOrigin + actor.ready)});
 }
 
 async function predict(actor) {
@@ -121,6 +135,10 @@ async function predict(actor) {
   page.on("request", request => { if (chat(request)) submissions++; });
   const evidence = report.accounts[actor.tag];
   evidence.before_submit = await composerState(frame);
+  if (five) {
+    evidence.submit_intent_epoch_ms = Date.now();
+    await save();
+  }
   const [request] = await Promise.all([
     page.waitForRequest(chat, { timeout: 30000 }),
     submit.click(),
@@ -150,12 +168,19 @@ async function predict(actor) {
       assert.ok(assistants.every(m => !m.info.error && m.info.modelID === modelID && m.info.providerID === body.model.providerID),
         "Prediction used an unexpected model, provider or failed model request");
       const tools = assistants.flatMap(m => m.parts.filter(p => p.type === "tool"));
+      if (five && assistants.some(m => m.parts.some(p => p.type === "tool" || (p.type === "text" && p.text?.trim()))))
+        evidence.first_observed_assistant_part_ms ??= Date.now() - evidence.submit_intent_epoch_ms;
       assert.ok(tools.length <= 1 && tools.every(p => p.tool === tool && p.state.status !== "error"),
         "Expected at most one successful polymer property prediction");
       part = tools[0];
       const last = assistants.at(-1);
       finish = last?.info.finish;
       finalText = last?.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim();
+      if (five && finalText) evidence.first_observed_text_ms ??= Date.now() - evidence.submit_intent_epoch_ms;
+      if (five && part?.state.time?.end) {
+        evidence.tool_start_epoch_ms = part.state.time.start;
+        evidence.tool_end_epoch_ms = part.state.time.end;
+      }
       const status = (await read(actor, "/session/status"))[session];
       if (last?.info.time?.completed && (!status || status.type === "idle")) {
         if (part?.state.status === "completed" && finalText) break;
@@ -176,10 +201,15 @@ async function predict(actor) {
   assert.equal(result.units[property], "°C", "Unexpected native prediction unit");
   Object.assign(evidence, { turn: turn.info.id, call: part.callID, tg_c: value, finish_reason: finish, submissions });
   await save();
-  const answer = readPredictionAnswer(finalText, value, finish, smiles);
   const rendered = frame.locator('[data-message-id="' + turn.info.id + '"] [data-slot="session-turn-markdown"]').last();
   await rendered.waitFor({ state: "visible", timeout: 20000 });
-  const visible = readPredictionAnswer(await rendered.innerText(), value, finish, smiles);
+  const visibleText = await rendered.innerText();
+  if (five) {
+    Object.assign(evidence, {stored_answer:finalText, visible_answer:visibleText, completed_epoch_ms:Date.now()});
+    await save();
+  }
+  const answer = readPredictionAnswer(finalText, value, finish, smiles);
+  const visible = readPredictionAnswer(visibleText, value, finish, smiles);
   assert.equal(visible.value, answer.value, "The visible temperature differs from the assistant answer");
   Object.assign(evidence, { rendered_value: visible.value, assistant_value: answer.value,
     answer_precision: answer.precision, rendered_result: true });
@@ -191,7 +221,7 @@ try {
   const baseline = ledger();
   report.baseline = baseline;
   if (values.cold) {
-    assert.equal(registry.capacity.workspace_memory_mib, 4288);
+    assert.equal(registry.capacity.workspace_memory_mib, five ? 10720 : 4288);
     for (const binding of Object.values(bindings)) {
       const holders = execFileSync("docker", ["ps", "-aq", "--filter", "volume=" + binding.volume], { encoding: "utf8" }).trim();
       assert.equal(holders, "", "Expected zero existing workspace containers");
@@ -204,20 +234,50 @@ try {
   for (const result of logins) if (result.status === "rejected") throw result.reason;
   if (values.cold) {
     const pair = Math.max(...actors.map(a => a.ready)) - Math.min(...actors.map(a => a.ticket));
-    report.first_ticket_to_both_healthy_ms = Math.round(pair);
+    if (five) report.first_ticket_to_all_healthy_ms = Math.round(pair);
+    else report.first_ticket_to_both_healthy_ms = Math.round(pair);
     report.cold_handoffs_overlapped = Math.max(...actors.map(a => a.ticket)) < Math.min(...actors.map(a => a.ready));
-    assert.ok(report.cold_handoffs_overlapped && pair <= 30000, "Dual cold handoff missed its 30-second budget");
+    assert.ok(report.cold_handoffs_overlapped, "The cold handoffs did not overlap");
+    if (!five) assert.ok(pair <= 30000, "Dual cold handoff missed its 30-second budget");
   }
   await save();
   const calls = [];
-  for (const actor of actors) calls.push(await predict(actor));
-  for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1 - i].session, 404);
+  if (five) {
+    const control = members.find(m => m.user_id === registry.candidate_owners.f.user_id);
+    report.saturation = await verifyFullSite(suite, stack, registry, control, actors);
+    await save();
+    // Keep all five workspaces online. Exercise paced and simultaneous submissions
+    // separately against the same, unchanged model service concurrency limit.
+    const groups = values["five-round"] === "1" ? [actors.slice(0, 3), actors.slice(3)] : [actors];
+    const failures = [];
+    for (const group of groups) {
+      const outcomes = await Promise.allSettled(group.map(predict));
+      outcomes.forEach((outcome, i) => {
+        if (outcome.status === "fulfilled") calls.push(outcome.value);
+        else {
+          const failure = String(outcome.reason.message).slice(0, 400);
+          report.accounts[group[i].tag].prediction_error = failure;
+          failures.push(group[i].tag);
+        }
+      });
+    }
+    report.ledger = ledger({baseline, calls});
+    for (const actor of actors) {
+      for (const call of calls) if (call.owner !== actor.identity.user_id)
+        await read(actor, "/session/" + call.session, 404);
+    }
+    report.verified_foreign_reads = calls.length * (actors.length - 1);
+    assert.equal(failures.length, 0, "Prediction acceptance failed for " + failures.join(", "));
+  } else {
+    for (const actor of actors) calls.push(await predict(actor));
+    for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1 - i].session, 404);
+  }
   if (values["check-composer"]) {
     report.interception = ledger({ baseline, empty_sessions: calls.map(call => call.session) });
     report.status = "composer_checked";
   } else {
     assert.notEqual(calls[0].tg_c, calls[1].tg_c);
-    report.ledger = ledger({ baseline, calls });
+    if (!five) report.ledger = ledger({ baseline, calls });
     report.status = "passed";
   }
 } catch (error) {

@@ -21,7 +21,11 @@ def main():
     require(model_id in {"qwen2.5-7b", "deepseek-v4-flash-agent"}, "Unknown prediction model")
     database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
     members = spec["members"]
-    require(len(members) == 2, "Expected two enrolled test users")
+    five = stack.get("capacity_five") is True
+    if five:
+        require(env == "deploy-m6" and stack["parent"] == "https://app.capacity5-m6.test:19060"
+                and members == stack["members"], "Wrong five-active site or roster")
+    require(len(members) == (6 if five else 2), "Unexpected number of enrolled test users")
     owners = {m["username"]: m["user_id"] for m in members}
     bindings, counts = query(pg, """
         SELECT jsonb_object_agg(user_id::text, workspace_user_id)
@@ -47,12 +51,17 @@ def main():
     baseline, calls = spec["baseline"], spec["calls"]
     require(baseline["deployment"] == spec["deployment"] and counts["other_owners"] == baseline["other_owners"],
             "Unrelated account activity since the initial sample")
-    require(len(calls) == 2 and {c["owner"] for c in calls} == set(bindings), "Missing an enrolled account")
+    actors = {c["owner"] for c in calls}
+    if five:
+        require(len(actors) == len(calls) and actors.issubset({m["user_id"] for m in members[:5]}),
+                "Unexpected or duplicate five-active participant")
+    else:
+        require(len(calls) == 2 and actors == set(bindings), "Missing an enrolled account")
     (operations,) = query(pg, CALLS_SQL, {
         "since": baseline["at"], "sessions": [c["session"] for c in calls],
         "observed": {c["owner"]: {"tg_c": c["tg_c"]} for c in calls},
     }, database)
-    require(len(operations) == 2, "Expected precisely two workspace tool operations across the two chats")
+    require(len(operations) == len(calls), "Unexpected workspace tool operation count in the submitted chats")
     report = {}
     for c in calls:
         owner, login, session, turn = (c[k] for k in ("owner", "login", "session", "turn"))
@@ -86,7 +95,31 @@ def main():
         }
         if upstream_ids:
             report[owner]["upstream_request_ids"] = upstream_ids
-    require(len({r["usage_operation"] for r in report.values()}) == 2, "Duplicate native operation across accounts")
+    require(len({r["usage_operation"] for r in report.values()}) == len(calls), "Duplicate native operation across accounts")
+    if five:
+        seen_upstream = [uid for row in report.values() for uid in row["upstream_request_ids"].values()]
+        require(len(seen_upstream) == len(set(seen_upstream)), "Duplicate model provider receipt across accounts")
+        # Include the whole dedicated site so orphaned tasks and estimated requests
+        # remain visible, including when an individual browser did not finish.
+        (activity,) = query(pg, """
+            SELECT jsonb_build_object(
+                'model_requests',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]') FROM
+                  (SELECT owner_id, state, count(*) AS requests, sum(input_tokens) AS input_tokens,
+                    sum(output_tokens) AS output_tokens FROM openscience_m4.model_requests
+                    WHERE created_at >= (:'spec'::jsonb->>'since')::timestamptz GROUP BY owner_id,state) q),
+                'native_operations',(SELECT count(*) FROM openscience_m3.operations
+                    WHERE created_at >= (:'spec'::jsonb->>'since')::timestamptz),
+                'quota_operations',(SELECT count(*) FROM usage_entitlements.operations
+                    WHERE created_at >= (:'spec'::jsonb->>'since')::timestamptz));
+        """, {"since": baseline["at"]}, database)
+        if len(calls) == 5:
+            require(activity["native_operations"] == activity["quota_operations"] == 5,
+                    "Additional native/usage operation outside the five submitted calls")
+            require({r["owner_id"]:r["requests"] for r in activity["model_requests"] if r["state"] == "actual"}
+                    == {owner:r["model_receipts"] for owner,r in report.items()}
+                    and all(r["state"] == "actual" for r in activity["model_requests"]),
+                    "Misattributed, duplicate or unsettled model request")
+        report = {"accounts":report, "site_activity":activity}
     print(json.dumps(report))
 
 
