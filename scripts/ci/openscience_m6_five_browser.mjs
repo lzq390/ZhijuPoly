@@ -36,6 +36,7 @@ export async function verifyFullSite(suite, stack, registry, control, actors) {
     const name = "five-active-" + crypto.randomUUID() + ".txt";
     async function file(actor, method) {
       const content = name + "-" + actor.tag;
+      const started = performance.now();
       const response = await actor.frame.evaluate(async ({method, name, content}) => {
         const directory = "/openscience/files/general";
         const query = new URLSearchParams({directory});
@@ -52,7 +53,8 @@ export async function verifyFullSite(suite, stack, registry, control, actors) {
       const reason = response.value?.error;
       if (method === "GET" && response.status === 200)
         assert.equal(response.value.content, content, "Unexpected content at the private file path");
-      return {status:response.status, ...(typeof reason === "string" && {reason:reason.slice(0,100)})};
+      return {status:response.status, elapsed_ms:Math.round(performance.now() - started),
+        ...(typeof reason === "string" && {reason:reason.slice(0,100)})};
     }
     const writes = await Promise.all(actors.map(a => file(a, "PUT")));
     const checks = {};

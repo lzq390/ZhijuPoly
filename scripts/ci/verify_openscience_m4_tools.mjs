@@ -330,6 +330,12 @@ try {
     report.logout_error = error.message;
     throw error;
   } finally {
+    if (five) {
+      for (const actor of actors) {
+        const account = report.accounts[actor.tag];
+        if (account && actor.network) account.network = actor.network;
+      }
+    }
     if (suite) await suite.browser.close();
     report.ended = new Date().toISOString();
     await save();
