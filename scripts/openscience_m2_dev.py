@@ -407,7 +407,8 @@ def run_stack(args, stack):
         media = registry.get("host_media", {})
         if set(media) != {f"{environment}/{user}" for user in users}:
             raise ValueError("Missing ten-owner host media or overflow binding")
-        if registry.get("format") != 5 or set(registry.get("nfs_endpoints", {})) != set(media):
+        # A fresh NFS claim is format 4 until its supervisor registers the disk watermark.
+        if registry.get("format") not in (4, 5) or set(registry.get("nfs_endpoints", {})) != set(media):
             raise ValueError("Ten-owner rollout requires registered quota NFS media")
         check_ten_host_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
                                 media_devices={pin["device"] for pin in media.values()})

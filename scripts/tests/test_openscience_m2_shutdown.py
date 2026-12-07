@@ -215,6 +215,34 @@ class CandidateSiteRestartTest(TestCase):
             self.assertEqual(self.b.state()["quota"]["uid"], self.b.row["uid"])
             remove.assert_not_called()
 
+    def test_ten_site_can_start_supervisor_before_watermark_registration(self):
+        roles = "abcdefghijk"
+        members = [dict(user_id=user, workspace_user_id=user, username="capacity-ten-" + role)
+                   for role, user in zip(roles, (str(uuid4()) for _ in roles))]
+        members_file = self.root / "members.json"
+        members_file.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+        keys = {"deploy-m6/" + m["user_id"] for m in members}
+        media = {key: {"device": "259:0"} for key in keys}
+        data = dict(max_active=10, candidate_owners=dict.fromkeys(roles), capacity=manager.TEN_CAPACITY,
+                    host_media=media, nfs_endpoints=dict.fromkeys(keys))
+        args = SimpleNamespace(environment="deploy-m6", capacity_ten=True, candidate_members=members_file,
+                               registry=self.root, verify_retries=False, verify=None)
+        with (patch.object(stack, "local_engine"), patch.object(stack.shutil, "which", return_value="node"),
+              patch.object(stack, "run", return_value="22.12.0"),
+              patch.object(stack.pilot_module("quota_nfs"), "host_free_mib", return_value=60000) as pin,
+              patch.object(stack, "check_ten_host_headroom", side_effect=RuntimeError("host preflight reached"))):
+            for fmt in (4, 5):
+                with self.subTest(fmt=fmt):
+                    self.registry.file.write_text(json.dumps(dict(data, format=fmt)))
+                    with self.assertRaisesRegex(RuntimeError, "host preflight reached"):
+                        stack.run_stack(args, None)
+            self.assertEqual(pin.call_count, 22)
+            for invalid in (dict(data, format=6), dict(data, format=4, nfs_endpoints={})):
+                self.registry.file.write_text(json.dumps(invalid))
+                with self.assertRaisesRegex(ValueError, "registered quota NFS media"):
+                    stack.run_stack(args, None)
+            self.assertEqual(pin.call_count, 22)
+
     def test_first_setup_and_verify_remain_strict_after_identity_check(self):
         site = self.root / "site"
         site.mkdir(mode=0o700)
