@@ -100,7 +100,31 @@ def check_source_mount(source, mount):
             raise ValueError("Unexpected nested mount inside the workspace")
 
 
-def _filesystem(mount, owner, role=None):
+def probe_devices(devices):
+    """Probe the current signatures of a fixed set of block nodes in one blkid process."""
+    pins = {}
+    for device in devices:
+        info = device.stat()
+        if device in pins or not stat.S_ISBLK(info.st_mode):
+            raise QuotaError("Expected distinct live block devices for the quota probe")
+        pins[device] = (info.st_dev, info.st_ino, info.st_rdev)
+    if not pins or len({pin[2] for pin in pins.values()}) != len(pins):
+        raise QuotaError("Expected distinct device numbers for the quota probe")
+    result = subprocess.run(["blkid", "-p", "-o", "export", *map(str, pins)], check=True,
+                            capture_output=True, text=True, timeout=5)
+    observed = {}
+    for record in result.stdout.strip().split("\n\n"):
+        fields = dict(line.split("=", 1) for line in record.splitlines())
+        node = Path(fields["DEVNAME"])
+        if node not in pins or pins[node] in observed:
+            raise QuotaError("Unexpected or duplicate quota device signature")
+        observed[pins[node]] = fields
+    if len(observed) != len(pins):
+        raise QuotaError("Missing quota device signature")
+    return observed
+
+
+def _filesystem(mount, owner, role=None, *, probed=None):
     root = Path(mount).resolve(strict=True)
     if root == Path("/") or not root.is_dir():
         raise QuotaError("Expected a dedicated ext4 test volume mountpoint")
@@ -123,9 +147,14 @@ def _filesystem(mount, owner, role=None):
     info = device.stat()
     if not stat.S_ISBLK(info.st_mode) or info.st_rdev != st_dev:
         raise QuotaError("Mounted filesystem and local block device differ")
-    result = subprocess.run(["blkid", "-p", "-o", "export", str(device)], check=True,
-                            capture_output=True, text=True, timeout=5)
-    metadata = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    if probed is None:
+        result = subprocess.run(["blkid", "-p", "-o", "export", str(device)], check=True,
+                                capture_output=True, text=True, timeout=5)
+        metadata = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    else:
+        # Only the block device still mounted by this owner can consume a row
+        # from the same operation. A replaced node fails the inode/rdev lookup.
+        metadata = probed[(info.st_dev, info.st_ino, info.st_rdev)]
     labels = {volume_label(owner, stage) for stage in ([role] if role else ["src", "dst"])}
     if metadata.get("TYPE") != "ext4" or metadata.get("LABEL") not in labels:
         raise QuotaError("Device label does not identify this owner's independent volume")

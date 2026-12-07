@@ -3,8 +3,10 @@
 import fcntl
 import os
 from pathlib import Path
+import stat
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -106,6 +108,45 @@ class CandidateGuard(unittest.TestCase):
                     self.registry, {**changed, "filesystem_uuid": str(uuid4())}, None
                 )
             self.assertEqual(self.registry.data["disk_watermark"], changed)
+
+    def test_bulk_probe_maps_each_signature_to_its_device_and_refuses_wrong_or_missing_rows(self):
+        devices = [Path("/dev/vdb"), Path("/dev/vdc")]
+        def device_stat(device):
+            index = devices.index(device)
+            return SimpleNamespace(st_mode=stat.S_IFBLK, st_dev=5, st_ino=index + 100, st_rdev=index + 200)
+        a = "DEVNAME=/dev/vdb\nLABEL=src-a\nUUID=a-uuid\nTYPE=ext4"
+        b = "DEVNAME=/dev/vdc\nLABEL=src-b\nUUID=b-uuid\nTYPE=ext4"
+        with patch.object(Path, "stat", device_stat), patch.object(guest.quota.subprocess, "run") as probe:
+            probe.return_value.stdout = b + "\n\n" + a
+            rows = guest.quota.probe_devices(devices)
+            self.assertEqual(rows[(5, 100, 200)]["UUID"], "a-uuid")
+            self.assertEqual(rows[(5, 101, 201)]["LABEL"], "src-b")
+            self.assertEqual(probe.call_args.args[0], ["blkid", "-p", "-o", "export", "/dev/vdb", "/dev/vdc"])
+            for malformed in (a, a + "\n\n" + a, a + "\n\n" + b.replace("/dev/vdc", "/dev/vdd")):
+                with self.subTest(malformed=malformed), self.assertRaises(guest.quota.QuotaError):
+                    probe.return_value.stdout = malformed
+                    guest.quota.probe_devices(devices)
+
+    def test_six_owner_open_shares_one_live_probe_and_bulk_failure_blocks_each_disk_independently(self):
+        roles = list("abcdef")
+        claim = dict(self.claim, filesystem_uuids={role: "disk-" + role for role in roles})
+        snapshots = {"example": "one operation"}
+        with (
+            patch.object(guest, "owners", return_value=dict.fromkeys(roles)),
+            patch.object(Path, "resolve", lambda path, strict: path),
+            patch.object(guest.quota, "probe_devices", return_value=snapshots) as probe,
+            patch.object(guest, "volume", side_effect=lambda role, *args: (role, {})) as volume,
+            patch.object(guest.kernel, "set_group_gate") as gate,
+        ):
+            self.assertEqual(set(guest.apply(claim, "open")["workspaces"]), set(roles))
+            probe.assert_called_once()
+            self.assertTrue(all(c.args[-1] is snapshots for c in volume.call_args_list))
+            gate.reset_mock()
+            volume.reset_mock()
+            probe.side_effect = OSError("one disk disappeared")
+            self.assertEqual(set(guest.apply(claim, "open")["errors"]), set(roles))
+            self.assertEqual([(c.args[0], c.args[-1]) for c in gate.call_args_list], [(r, "block") for r in roles])
+            self.assertEqual([(c.args[0], c.args[-1]) for c in volume.call_args_list], [(r, None) for r in roles])
 
     def test_guest_lease_expiry_and_partial_open(self):
         ok = {"errors": {}, "workspaces": {}}
