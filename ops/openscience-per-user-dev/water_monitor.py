@@ -55,7 +55,7 @@ def policy_for(claim, filesystem_uuid, low_bytes, recover_bytes):
     )
 
 
-def checked_sample(policy, sample):
+def checked_space(policy, sample):
     if (
         sample["filesystem_uuid"] != policy["filesystem_uuid"]
         or sample["filesystem_type"] != "ext4"
@@ -63,7 +63,15 @@ def checked_sample(policy, sample):
         or type(sample["total_bytes"]) is not int
         or not 0 <= sample["available_bytes"] <= sample["total_bytes"]
         or policy["recover_bytes"] >= sample["total_bytes"]
-        or set(sample["workspaces"]) != set(policy["claim"]["filesystem_uuids"])
+    ):
+        raise ValueError("Live pool differs from the registered policy")
+    return sample
+
+
+def checked_sample(policy, sample):
+    checked_space(policy, sample)
+    if (
+        set(sample["workspaces"]) != set(policy["claim"]["filesystem_uuids"])
         or any(
             sample["workspaces"][r]["filesystem_uuid"] != u
             for r, u in policy["claim"]["filesystem_uuids"].items()
@@ -145,10 +153,19 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
     try:
         # A failed block can leave a readable but still-open quota. Confirm
         # that both gates can actually close before allowing recovery.
-        raw = pool.gate("block", policy) if old == "unavailable" else pool.sample()
-        sample = checked_sample(policy, raw)
         if stopped:
             raise ValueError("Disk monitor is inactive")
+        if old == "unavailable":
+            sample = checked_sample(policy, pool.gate("block", policy))
+            if any(row["group_gate"] != "block" for row in sample["workspaces"].values()):
+                raise ValueError("Could not confirm every kernel gate closed after a fault")
+        elif refresh:
+            # The candidate must renew every gate even when it is already open.
+            # Choose the required operation from live pinned host space. The
+            # operation itself inspects all UID limits and reads back every gate.
+            sample = checked_space(policy, pool.space())
+        else:
+            sample = checked_sample(policy, pool.sample())
         low = low_water(policy, old, sample["available_bytes"])
         state = "low" if low else "normal"
         target = "block" if low else "open"

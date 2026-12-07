@@ -207,6 +207,10 @@ def installation_failure(pool):
 
 def command(registry, action, policy, *, on_normal=None):
     pool = CandidatePool(registry, policy)
+    if action == "sample":
+        path = pool.control / "state.json"
+        entered, clock = time.time(), time.monotonic()
+        before = state_version(path)
     with water_monitor.locked(pool.control):
         if action in ("alerts", "observed"):
             state = water_monitor.previous_observation(pool.control, pool.monitor_policy, replay=False)
@@ -219,7 +223,10 @@ def command(registry, action, policy, *, on_normal=None):
             return state
         if action != "sample":
             raise ValueError("Unsupported host monitor operation")
-        result = installation_failure(pool) or observe(pool)
+        result = installation_failure(pool)
+        if result is None:
+            confirmation = overlapping_confirmation(pool, path, before, entered, clock)
+            result = confirmation[0] if confirmation else observe(pool)
         if on_normal is not None and result["write_allowed"]:
             # Nonblocking handoff while the just-verified kernel decision is
             # still protected against another observer publishing low water.
@@ -284,8 +291,10 @@ def state_version(path):
         return None
 
 
-def next_poll_after_confirmation(pool, path, entered, clock):
-    """Remaining cadence for a newly published normal sample, or None for a full poll."""
+def overlapping_confirmation(pool, path, before, entered, clock):
+    """Share a completed, overlapping kernel check, with a fresh host check per caller."""
+    if before == state_version(path) or not polling(pool.registry.root):
+        return None
     try:
         current = water_monitor.read(path)
         stamp = datetime.fromisoformat(current["sampled_at"])
@@ -318,7 +327,10 @@ def next_poll_after_confirmation(pool, path, entered, clock):
             return None
         water_monitor.deliver(pool.control, current["last_transition"])
         remaining = deadline - time.monotonic()
-        return remaining if remaining > 0 else None
+        if remaining > 0:
+            # Keep sampled_at tied to the actual kernel lease. Reuse neither
+            # republishes state nor moves the next background tick or its deadline.
+            return {**current, "available_bytes": space["available_bytes"], "total_bytes": space["total_bytes"]}, remaining
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None  # Recheck both disks and publish the usual state/alert on failure.
 
@@ -332,10 +344,9 @@ def poll_sample(registry):
     with water_monitor.locked(pool.control):
         if installation_failure(pool) is not None:
             return water_monitor.CADENCE_SECONDS
-        if before is not None and before != state_version(path) and polling(registry.root):
-            delay = next_poll_after_confirmation(pool, path, entered, clock)
-            if delay is not None:
-                return delay
+        confirmation = overlapping_confirmation(pool, path, before, entered, clock)
+        if confirmation:
+            return confirmation[1]
         observe(pool)
         return water_monitor.CADENCE_SECONDS
 

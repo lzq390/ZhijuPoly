@@ -28,12 +28,17 @@ class Pool:
         self.free = 400
         self.modes = {"a": "open", "b": "open"}
 
-    def sample(self):
+    def space(self):
         return {
             "filesystem_uuid": self.policy["filesystem_uuid"],
             "filesystem_type": "ext4",
             "total_bytes": 500,
             "available_bytes": self.free,
+        }
+
+    def sample(self):
+        return {
+            **self.space(),
             "workspaces": {
                 r: {
                     "group_gate": mode,
