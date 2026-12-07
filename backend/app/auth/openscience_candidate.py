@@ -10,6 +10,15 @@ from uuid import UUID
 PROFILES = json.loads(Path(__file__).with_name("openscience_candidates.json").read_bytes())
 
 
+def candidate_profile(environment, capacity_five=None):
+    if capacity_five is None:
+        capacity_five = os.environ.get("OPENSCIENCE_M6_CAPACITY_FIVE") == "1"
+    if capacity_five and environment != "deploy-m6":
+        raise ValueError("The five-active capacity profile requires a deployment candidate")
+    profile = PROFILES[environment]
+    return profile["capacity_five"] if capacity_five else profile
+
+
 def authority_environment():
     name = os.environ.get("OPENSCIENCE_M2_ENVIRONMENT", "dev-m1")
     if name not in PROFILES:
@@ -38,10 +47,12 @@ def validate_candidate_dsn(environment, dsn, role):
         raise ValueError("Use the candidate's private PostgreSQL socket and scoped role")
 
 
-def candidate_members(environment, path=None):
-    """Load the administrator's two bindings. Order selects the private A/B seed credentials."""
+def candidate_members(environment, path=None, *, capacity_five=None):
+    """Load enrolled owners in the same slot order as their private seed credentials."""
     if environment not in PROFILES:
         raise ValueError("Unknown OpenScience candidate")
+    profile = candidate_profile(environment, capacity_five)
+    count = profile.get("member_count", 2)
     if environment != "deploy-m6":
         if path is not None or "OPENSCIENCE_CANDIDATE_MEMBERS_FILE" in os.environ:
             raise ValueError("A deployment member registry requires the deploy-m6 environment")
@@ -62,9 +73,9 @@ def candidate_members(environment, path=None):
         or set(registry) != {"environment", "members"}
         or registry["environment"] != environment
         or not isinstance(registry["members"], list)
-        or len(registry["members"]) != 2
+        or len(registry["members"]) != count
     ):
-        raise ValueError("Expected two owner bindings for the selected candidate")
+        raise ValueError(f"Expected {count} owner bindings for the selected candidate")
     fields = {"user_id", "username", "workspace_user_id"}
     for m in registry["members"]:
         if (
@@ -78,6 +89,6 @@ def candidate_members(environment, path=None):
         user_id = UUID(m["user_id"])
         if str(user_id) != m["user_id"] or user_id.int <= 1:
             raise ValueError("Expected a non-system canonical platform UUID")
-    if any(len({m[k] for m in registry["members"]}) != 2 for k in fields):
+    if any(len({m[k] for m in registry["members"]}) != count for k in fields):
         raise ValueError("Candidate owners, logins and workspace bindings must be distinct")
     return registry["members"]

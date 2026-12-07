@@ -15,6 +15,13 @@
     "parent": "https://app.deploy-m6.test:18860",
     "agent": "https://agent.deploy-m6.test:18861",
     "authority_port": 18862,
-    "frontend_port": 18863
+    "frontend_port": 18863,
+    "capacity_five": {
+      "parent": "https://app.capacity5-m6.test:19060",
+      "agent": "https://agent.capacity5-m6.test:19061",
+      "authority_port": 19062,
+      "frontend_port": 19063,
+      "member_count": 6
+    }
   }
 }

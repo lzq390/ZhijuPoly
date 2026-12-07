@@ -10,9 +10,10 @@ const profiles = JSON.parse(await readFile(new URL("../../backend/app/auth/opens
 
 export function enrolledMembers(stack) {
   if (stack.environment === "deploy-m6") {
-    assert.equal(stack.members?.length, 2);
+    const count = stack.capacity_five ? profiles["deploy-m6"].capacity_five.member_count : 2;
+    assert.equal(stack.members?.length, count);
     for (const member of stack.members) assert.equal(member.workspace_user_id, member.user_id);
-    for (const key of ["user_id", "username"]) assert.equal(new Set(stack.members.map(m => m[key])).size, 2);
+    for (const key of ["user_id", "username"]) assert.equal(new Set(stack.members.map(m => m[key])).size, count);
     return stack.members;
   }
   return ["a", "b"].map((tag, i) => ({
@@ -47,7 +48,7 @@ export function retainedBindings(stack, registry) {
     bindings[user] = { workspace_id: row.id, uid: row.uid, volume };
   }
   for (const field of ["workspace_id", "uid", "volume"])
-    assert.notEqual(bindings[users[0]][field], bindings[users[1]][field]);
+    assert.equal(new Set(users.map(user => bindings[user][field])).size, users.length);
   return bindings;
 }
 
@@ -55,7 +56,8 @@ export async function developmentBrowser(state, stack, additional = []) {
   const candidates = [{ state, stack }, ...additional];
   const origins = [], pins = [];
   for (const site of candidates) {
-    const profile = profiles[site.stack.environment ?? "dev-m1"];
+    const candidate = profiles[site.stack.environment ?? "dev-m1"];
+    const profile = site.stack.capacity_five ? candidate?.capacity_five : candidate;
     assert.ok(profile && site.stack.parent === profile.parent && site.stack.agent === profile.agent);
     origins.push(profile.parent, profile.agent);
     const cert = new X509Certificate(await readFile(resolve(site.state, "tls.crt")));
@@ -95,8 +97,12 @@ function siteControls(state, stack) {
     await p.goto(parent + "/", { waitUntil: "domcontentloaded" });
     return p;
   }
-  async function login(p, user, credential = user === "test-user-a" ? "a" : "b") {
-    assert.ok(credential === "a" || credential === "b");
+  async function login(p, user, credential) {
+    const members = enrolledMembers(stack);
+    const index = members.findIndex(member => member.username === user);
+    assert.notEqual(index, -1, "Login needs a member registered on this station");
+    const slot = "abcdef"[index];
+    if (credential !== undefined) assert.equal(credential, slot);
     const sidebar = p.locator(".np-sidebar-desktop");
     await sidebar.getByRole("button", { name: "游客账号菜单", exact: true }).click({ timeout: 25000 });
     await p.getByRole("menuitem", { name: "登录", exact: true }).click();
@@ -104,7 +110,7 @@ function siteControls(state, stack) {
     await form.getByLabel("用户名", { exact: true }).fill(user);
     await form
       .getByLabel("密码", { exact: true })
-      .fill((await readFile(resolve(state, "credentials", credential), "utf8")).trim());
+      .fill((await readFile(resolve(state, "credentials", slot), "utf8")).trim());
     await Promise.all([
       p.waitForResponse((r) => r.url() === parent + "/api/v1/auth/login" && r.status() === 200),
       form.getByRole("button", { name: "登录", exact: true }).click(),

@@ -134,7 +134,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (c.environment !== "dev-m1") {
     const candidates = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url), "utf8"))
     if (!Object.hasOwn(candidates, c.environment)) throw Error("Invalid isolated router environment")
-    const site = candidates[c.environment]
+    if (c.capacity_five && c.environment !== "deploy-m6") throw Error("Invalid capacity environment")
+    const site = c.capacity_five ? candidates[c.environment].capacity_five : candidates[c.environment]
     if (c.public_origin !== site.agent || parents.length !== 1 || parents[0] !== site.parent ||
         c.authority_url !== "http://127.0.0.1:" + site.authority_port ||
         (c.environment === "dev-m6" && (c.m3 || c.m4 || c.quota_files)) ||

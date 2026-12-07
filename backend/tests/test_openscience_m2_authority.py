@@ -90,6 +90,28 @@ def test_local_deployment_requires_registered_members_and_a_scoped_database(monk
             validate_candidate_dsn("deploy-m6", dsn, "auth")
 
 
+def test_five_active_enrollment_has_six_distinct_owners_and_a_private_browser_profile(monkeypatch, tmp_path):
+    from app.auth.openscience_candidate import candidate_members, candidate_profile
+
+    members = [
+        {"user_id": str(uuid4()), "username": "capacity-five-" + slot, "workspace_user_id": "workspace-" + slot}
+        for slot in "abcdef"
+    ]
+    path = tmp_path / "members.json"
+    path.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+    with pytest.raises(ValueError, match="owner bindings"):
+        candidate_members("deploy-m6", path, capacity_five=False)
+    monkeypatch.setenv("OPENSCIENCE_M6_CAPACITY_FIVE", "1")
+    assert candidate_members("deploy-m6", path) == members
+    assert candidate_profile("deploy-m6")["parent"] != candidate_profile("deploy-m6", False)["parent"]
+    with pytest.raises(ValueError, match="requires a deployment candidate"):
+        candidate_profile("dev-m6")
+    members[-1]["user_id"] = members[0]["user_id"]
+    path.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+    with pytest.raises(ValueError, match="distinct"):
+        candidate_members("deploy-m6", path)
+
+
 def test_candidates_cannot_use_each_others_browser_origins(monkeypatch, tmp_path):
     for key in ("APP_POSTGRES_DSN", "AUTH_POSTGRES_DSN", "APP_SERVICE_POSTGRES_DSN"):
         monkeypatch.setenv(key, "dbname=nexpoly_m2_dev")

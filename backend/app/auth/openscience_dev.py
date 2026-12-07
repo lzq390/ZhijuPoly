@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.context import Identity, user_context
-from app.auth.openscience_candidate import PROFILES, authority_environment, candidate_members, validate_candidate_dsn
+from app.auth.openscience_candidate import PROFILES, authority_environment, candidate_members, candidate_profile, validate_candidate_dsn
 from app.auth import openscience_delegation_dev as m3
 from app.auth.middleware import AuthenticationMiddleware
 from app.auth.policy import capabilities
@@ -99,13 +99,14 @@ def create_app():
     operator = os.environ.get("OPENSCIENCE_M6_OPERATOR_ID")
     operator_id = UUID(operator) if operator is not None else None
     environment = authority_environment()
-    profile = PROFILES[environment]
+    profile = candidate_profile(environment)
     members = candidate_members(environment)
     owner_workspaces = {m["user_id"]: m["workspace_user_id"] for m in members}
     parent = checked_origin("OPENSCIENCE_M2_PARENT_ORIGIN", profile["parent"])
     agent = checked_origin("OPENSCIENCE_M2_AGENT_ORIGIN", profile["agent"])
     other_origins = {
-        site[key] for name, site in PROFILES.items() if name != environment for key in ("parent", "agent")
+        site[key] for site in (*PROFILES.values(), PROFILES["deploy-m6"]["capacity_five"])
+        if site is not profile for key in ("parent", "agent")
     }
     if parent in other_origins or agent in other_origins:
         raise ValueError("Candidate origins belong to a different authority")

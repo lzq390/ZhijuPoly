@@ -22,7 +22,8 @@ def verify_existing(conn, environment, members):
     environments = conn.execute("SELECT environment,enabled FROM openscience_m2.environments").fetchall()
     if len(environments) != 1 or environments[0][0] != environment or type(environments[0][1]) is not bool:
         raise ValueError("Missing or mismatched deployment environment switch")
-    expected = {UUID(member["user_id"]): (label, member) for label, member in zip("ab", members, strict=True)}
+    expected = {UUID(member["user_id"]): (label, member)
+                for label, member in zip("abcdef"[:len(members)], members, strict=True)}
     users = conn.execute("SELECT user_id,username,password_hash FROM auth.users WHERE NOT is_system").fetchall()
     if {user for user, _, _ in users} != expected.keys():
         raise ValueError("Existing deployment accounts differ from the enrolled owners")
@@ -69,7 +70,7 @@ def main(*, verify=False):
             expected = {(UUID(m["user_id"]), m["workspace_user_id"]) for m in members}
             if not set(registered) <= expected:
                 raise ValueError("Existing owner binding differs from the candidate registry")
-        for label, member in zip("ab", members, strict=True):
+        for label, member in zip("abcdef"[:len(members)], members, strict=True):
             owner = UUID(member["user_id"])
             name = member["username"]
             workspace = member["workspace_user_id"]
@@ -102,7 +103,7 @@ def main(*, verify=False):
             ).fetchone()
             if not bound or bound[0] != workspace:
                 raise ValueError("Existing workspace mapping differs from the registered owner")
-    print(f"Provisioned the two {environment} workspace owners.")
+    print(f"Provisioned {len(members)} {environment} workspace owners.")
 
 
 if __name__ == "__main__":

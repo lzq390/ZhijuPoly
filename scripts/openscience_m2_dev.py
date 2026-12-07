@@ -35,7 +35,7 @@ OPS = ROOT / "ops/openscience-per-user-dev"
 DEFAULT = Path.home() / ".local/state"
 REGISTRY = DEFAULT / "nexpoly-openscience-m1-dev"
 sys.path.insert(0, str(ROOT / "backend"))
-from app.auth.openscience_candidate import PROFILES, candidate_database, candidate_members
+from app.auth.openscience_candidate import PROFILES, candidate_database, candidate_members, candidate_profile
 
 SECOND_ROOT = DEFAULT / "nexpoly-m6-ac22"
 DEPLOY_ROOT = DEFAULT / "nexpoly-m6-deploy-01"
@@ -222,7 +222,7 @@ def recycle_workspaces(targets, attempt, grace_seconds=20):
         time.sleep(min(1, remaining))
 
 
-def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *, member_snapshot=None):
+def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *, member_snapshot=None, capacity_five=False):
     endpoints, evidence = {}, {}
     for name, image in ADAPTER_IMAGES.items():
         ipc = transport / ("m3-" + name)
@@ -278,6 +278,7 @@ def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *,
             "PYTHONPATH=/app/backend:/app",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
+            *(["-e", "OPENSCIENCE_M6_CAPACITY_FIVE=1"] if capacity_five else []),
             *([*mount(member_snapshot, "/candidate-members.json"),
                "-e", "OPENSCIENCE_M2_ENVIRONMENT=deploy-m6",
                "-e", "OPENSCIENCE_CANDIDATE_MEMBERS_FILE=/candidate-members.json"]
@@ -308,8 +309,8 @@ def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *,
 
 def require_quota_workspaces(rows, environment="dev-m1", users=("test-user-a", "test-user-b")):
     expected = {(environment, user) for user in users}
-    if len(rows) != 2 or len(expected) != 2 or {(r.get("environment"), r.get("user_id")) for r in rows} != expected:
-        raise RuntimeError("Expected the selected candidate's two registered quota workspaces")
+    if len(expected) < 2 or len(rows) != len(expected) or {(r.get("environment"), r.get("user_id")) for r in rows} != expected:
+        raise RuntimeError("Expected the selected candidate's registered quota workspaces")
     for row in rows:
         # list/status reads the owner, actual filesystem and enforced kernel
         # policy. A requested tier or an unverified Docker volume label cannot
@@ -319,7 +320,7 @@ def require_quota_workspaces(rows, environment="dev-m1", users=("test-user-a", "
                 or type(row.get("uid")) is not int or policy.get("uid") != row["uid"]
                 or policy.get("accounting") is not True or policy.get("enforced") is not True
                 or policy.get("hard_bytes") != 2_000_000_000):
-            raise RuntimeError("Both quota workspaces need a verified owner and enforced 2,000,000,000-byte limit")
+            raise RuntimeError("All quota workspaces need a verified owner and enforced 2,000,000,000-byte limit")
 
 
 def deployment_workspaces(root, deployment, members, *, attest_storage):
@@ -367,9 +368,11 @@ def deployment_workspaces(root, deployment, members, *, attest_storage):
 
 def run_stack(args, stack):
     environment = args.environment
-    profile = PROFILES[environment]
+    capacity_five = getattr(args, "capacity_five", False)
+    profile = candidate_profile(environment, capacity_five)
     database = candidate_database(environment)
-    members = candidate_members(environment, args.candidate_members)
+    members = candidate_members(environment, args.candidate_members, capacity_five=capacity_five)
+    slots = "abcdef"[:len(members)]
     users = {m["workspace_user_id"] for m in members}
     node = shutil.which("node")
     if environment == "deploy-m6":
@@ -388,9 +391,11 @@ def run_stack(args, stack):
             (args.verify and (not (args.m3_gateway_image or args.m4) or args.m3_adapters))):
         raise ValueError("The deployment candidate supports the scoped gateway and model browser checks")
     registry = json.loads((args.registry / "registry.json").read_bytes())
+    if capacity_five and (registry["max_active"] != 5 or len(registry.get("candidate_owners", {})) != 6):
+        raise ValueError("The five-active profile requires its registered five-slot capacity station")
     required = {f"{environment}/{user}" for user in users}
     if not required.issubset(registry["workspaces"]) or (environment != "dev-m1" and set(registry["workspaces"]) != required):
-        raise ValueError("Both workspace bindings must belong to the selected candidate environment")
+        raise ValueError("All workspace bindings must belong to the selected candidate environment")
     if args.m3_adapters and not args.m3_gateway_image:
         raise ValueError("--m3-adapters requires the reviewed --m3-gateway-image")
     if args.verify_retries and not args.m3_gateway_image:
@@ -451,7 +456,7 @@ def run_stack(args, stack):
     api_socket.mkdir(mode=0o700)
     web, cred = state / "ui", state / "credentials"
     cred.mkdir(mode=0o700, exist_ok=True)
-    for name in ("admin", "api", "auth", "service", "router", "a", "b"):
+    for name in ("admin", "api", "auth", "service", "router", *slots):
         secret(cred / name, pg=name == "admin")
     cert, key = state / "tls.crt", state / "tls.key"
     if (
@@ -599,6 +604,8 @@ def run_stack(args, stack):
     }
     if args.m6_operator_id is not None:
         env["OPENSCIENCE_M6_OPERATOR_ID"] = str(args.m6_operator_id)
+    if capacity_five:
+        env["OPENSCIENCE_M6_CAPACITY_FIVE"] = "1"
     common = [
         "--label",
         label + "=" + deploy,
@@ -810,8 +817,7 @@ def run_stack(args, stack):
     admin = {
         **env,
         "OPENSCIENCE_M2_ADMIN_DSN": dsn("admin"),
-        "OPENSCIENCE_M2_PASSWORD_A_FILE": "/m2a",
-        "OPENSCIENCE_M2_PASSWORD_B_FILE": "/m2b",
+        **{f"OPENSCIENCE_M2_PASSWORD_{slot.upper()}_FILE": "/m2" + slot for slot in slots},
     }
     bootstrap = [
         "docker",
@@ -822,8 +828,7 @@ def run_stack(args, stack):
         "none",
         *common,
         *mount(OPS / "m2_database.py", "/bootstrap-m2.py"),
-        *mount(cred / "a", "/m2a"),
-        *mount(cred / "b", "/m2b"),
+        *(item for slot in slots for item in mount(cred / slot, "/m2" + slot)),
         *env_file("bootstrap.env", admin),
         API_IMAGE,
         "python",
@@ -886,7 +891,7 @@ def run_stack(args, stack):
         if args.m3_adapters:
             tool_config["adapters"], adapter_evidence = start_adapters(
                 stack, state, transport, api_socket, cred, deploy, args.verify or args.verify_retries,
-                member_snapshot=member_snapshot,
+                member_snapshot=member_snapshot, capacity_five=capacity_five,
             )
         if args.verify_retries or (args.verify and not args.m3_adapters and not args.m4):
             retry_evidence = transport / "retry.json"
@@ -938,8 +943,8 @@ def run_stack(args, stack):
         for b in before
         if b["environment"] == environment and b["user_id"] in users
     }
-    if len(retained) != 2:
-        raise RuntimeError(f"Both {environment} workspace bindings are required")
+    if set(retained) != users:
+        raise RuntimeError(f"All {environment} workspace bindings are required")
 
     scoped = bool(args.m3_gateway_image or args.m4)
     if not all(attachment_matches(row, overlay if scoped else None) for row in retained.values()):
@@ -1002,6 +1007,8 @@ def run_stack(args, stack):
     }
     if args.m5_quota_files:
         config["quota_files"] = True
+    if capacity_five:
+        config["capacity_five"] = True
     if args.m4:
         config["m4"] = m4_config
     if args.m3_gateway_image:
@@ -1100,6 +1107,8 @@ http {{
     }
     if environment == "deploy-m6":
         ready["members"] = members
+    if capacity_five:
+        ready["capacity_five"] = True
     if authority:
         ready["api_engine"] = "recovery-authority-vm"
     if args.m5_quota_files:
@@ -1177,7 +1186,9 @@ def main():
     parser.add_argument("--environment", choices=PROFILES, help="Use the named candidate and its local-only browser profile")
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--registry", type=Path)
-    parser.add_argument("--candidate-members", type=Path, help="Trusted two-account enrollment file for deploy-m6")
+    parser.add_argument("--candidate-members", type=Path, help="Trusted account enrollment file for deploy-m6")
+    parser.add_argument("--capacity-five", action="store_true",
+                        help="Use the separate loopback capacity profile for five active instances and one overflow owner")
     parser.add_argument("--m5-quota-files", action="store_true",
                         help="Enable quota-aware files on verified dev-m1 NFS volumes, with the selected M3/M4 services")
     parser.add_argument("--m6-operator-id", type=UUID,
@@ -1218,6 +1229,11 @@ def main():
     parser.add_argument("--m4-deepseek-config", type=Path,
                         help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
     args = parser.parse_args()
+    if args.capacity_five and (args.environment != "deploy-m6" or not args.state_dir or not args.registry
+                               or not args.candidate_members or args.recovery_authority_vm or args.m6_operator_id
+                               or any(p.resolve().is_relative_to(DEPLOY_ROOT.resolve())
+                                      for p in (args.state_dir, args.registry, args.candidate_members))):
+        parser.error("The five-active station requires its own explicit state, registry and enrollment outside deploy-m6")
     if args.m4_deepseek_config and not args.m4:
         parser.error("--m4-deepseek-config requires --m4")
     if args.recovery_authority_vm and (args.environment != "deploy-m6" or args.m4 or args.m3_gateway_image):
