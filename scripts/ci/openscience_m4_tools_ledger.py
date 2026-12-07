@@ -32,6 +32,17 @@ def main():
         FROM openscience_m2.workspace_bindings WHERE environment=:'spec'::jsonb->>'env' AND enabled;
     """ + other_counts_sql(owners), {"env": env}, database)
     require(bindings == {m["user_id"]: m["workspace_user_id"] for m in members}, "Unexpected active bindings")
+    if spec.get("cold_file_probe"):
+        require(five, "A cold file probe requires the dedicated capacity site")
+        (activity,) = query(pg, """
+            SELECT jsonb_build_object(
+                'model', (SELECT count(*) FROM openscience_m4.model_requests),
+                'native', (SELECT count(*) FROM openscience_m3.operations),
+                'quota', (SELECT count(*) FROM usage_entitlements.operations),
+                'settles', (SELECT count(*) FROM usage_entitlements.operation_events WHERE action='settle'));
+        """, {}, database)
+        print(json.dumps(activity))
+        return
     if "empty_sessions" in spec:
         sessions = spec["empty_sessions"]
         require(len(sessions) == len(set(sessions)) == 2, "Expected two tested chat composers")

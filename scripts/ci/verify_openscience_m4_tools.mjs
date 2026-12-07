@@ -12,7 +12,7 @@ import { composerState, isSingleTestPrompt, newChatComposer, observeChat } from 
 import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
 import { loadRoles, verifyFullSite } from "./openscience_m6_five_browser.mjs";
 
-const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" } } });
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" }, "five-cold-files": { type: "boolean" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const modelID = stack.model_id ?? "qwen2.5-7b";
@@ -21,10 +21,11 @@ const environment = stack.environment ?? "dev-m1";
 assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
 const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
-const five = Boolean(values["five-round"]);
+const coldFiles = Boolean(values["five-cold-files"]);
+const five = coldFiles || Boolean(values["five-round"]);
 assert.equal(five, stack.capacity_five === true, "Five-user tests require their own dedicated site");
 if (five) {
-  assert.ok(["1", "2"].includes(values["five-round"]) && values.cold && !values["check-composer"]);
+  assert.ok((coldFiles ? !values["five-round"] : ["1", "2"].includes(values["five-round"])) && values.cold && !values["check-composer"]);
   assert.equal(stack.parent, "https://app.capacity5-m6.test:19060");
   assert.equal(registry.max_active, 5);
   assert.equal(modelID, "deepseek-v4-flash-agent");
@@ -228,7 +229,7 @@ async function predict(actor) {
 }
 
 try {
-  const baseline = ledger();
+  const baseline = coldFiles ? ledger({cold_file_probe:true}) : ledger();
   report.baseline = baseline;
   if (values.cold) {
     assert.equal(registry.capacity.workspace_memory_mib, five ? 10720 : 4288);
@@ -281,7 +282,7 @@ try {
     // separately against the same, unchanged model service concurrency limit.
     const groups = values["five-round"] === "1" ? [actors.slice(0, 3), actors.slice(3)] : [actors];
     const failures = [];
-    for (const group of groups) {
+    for (const group of coldFiles ? [] : groups) {
       const outcomes = await Promise.allSettled(group.map(predict));
       outcomes.forEach((outcome, i) => {
         if (outcome.status === "fulfilled") calls.push(outcome.value);
@@ -292,21 +293,27 @@ try {
         }
       });
     }
-    report.ledger = ledger({baseline, calls});
+    if (!coldFiles) report.ledger = ledger({baseline, calls});
     for (const actor of actors) {
       for (const call of calls) if (call.owner !== actor.identity.user_id)
         await read(actor, "/session/" + call.session, 404);
     }
     report.verified_foreign_reads = calls.length * (actors.length - 1);
     assert.equal(failures.length, 0, "Prediction acceptance failed for " + failures.join(", "));
-    assert.ok(actors.every(a => report.accounts[a.tag].rendered_result), "A prediction answer did not match its tool result");
+    if (!coldFiles) assert.ok(actors.every(a => report.accounts[a.tag].rendered_result), "A prediction answer did not match its tool result");
     assert.equal(report.saturation.simultaneous_private_read_writes, 5,
       "One or more admitted accounts could not write and read their private file during overload");
   } else {
     for (const actor of actors) calls.push(await predict(actor));
     for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1 - i].session, 404);
   }
-  if (values["check-composer"]) {
+  if (coldFiles) {
+    report.final_activity = ledger({cold_file_probe:true});
+    assert.deepEqual(report.final_activity, baseline, "A cold file probe produced model, native or quota activity");
+    assert.ok(Object.values(report.accounts).every(a => a.ticket_to_health_ms <= 30000),
+      "Five cold logins exceeded the 30-second readiness objective");
+    report.status = "cold_files_passed";
+  } else if (values["check-composer"]) {
     report.interception = ledger({ baseline, empty_sessions: calls.map(call => call.session) });
     report.status = "composer_checked";
   } else {
