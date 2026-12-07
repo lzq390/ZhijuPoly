@@ -132,6 +132,49 @@ class ManagerTest(TestCase):
                     patch.object(candidate, "volume_free_mib", return_value=m1.VOLUME_RESERVE_MIB + 1):
                 fresh.admit(candidate)
 
+    def test_five_active_candidate_has_six_distinct_registered_owners(self):
+        owners = {}
+        for index, role in enumerate("abcdef"):
+            uid = 220000 + index
+            owners[role] = dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+        members = dict(environment="deploy-m6", members=[
+            dict(user_id=o["user_id"], workspace_user_id=o["user_id"]) for o in owners.values()
+        ])
+        with TemporaryDirectory() as area:
+            root = Path(area) / "registry"
+            root.mkdir()
+            registry = m1.Registry(root)
+            settings = SimpleNamespace(max_active=5, idle_seconds=90, image="reviewed-image")
+            with self.assertRaises(m1.Problem):
+                registry.initialize(settings)
+            for key, content in (("candidate_owners", owners), ("candidate_members", members)):
+                path = Path(area) / key
+                path.write_text(json.dumps(content))
+                path.chmod(0o600)
+                setattr(settings, key, path)
+            with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+                registry.initialize(settings)
+            registry = m1.Registry(root)
+            registry.check_format()
+            self.assertEqual(registry.quota_keys(), ["deploy-m6/" + o["user_id"] for o in owners.values()])
+            limits = registry.set_capacity(10720, 16384, 32768)["capacity"]
+            with patch.object(m1, "host_available_mib", return_value=27104):
+                registry.check_capacity(lambda: 43008, 5, limits)
+                with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                    registry.check_capacity(lambda: 43008, 6, limits)
+                with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                    registry.check_capacity(lambda: 43007, 5, limits)
+            with self.assertRaises(m1.Problem):
+                registry.register_quota_storage([])
+        for field in ("uid", "user_id", "workspace"):
+            changed = {**owners["f"], field: owners["a"][field]}
+            if field == "uid":
+                changed["gid"] = changed["uid"]
+            with self.subTest(field=field), self.assertRaises(m1.Problem):
+                m1.candidate_roster({**owners, "f": changed}, members)
+        with self.assertRaises(m1.Problem):
+            m1.candidate_roster(owners, {**members, "members": members["members"][:-1]})
+
     def test_pair_memory_host_headroom_and_disk_reserve_include_unknown_residents(self):
         other = "f" * 32  # Labeled container whose binding is absent from this copy of the registry.
         output = f"backend|{other}\nfixture|{other}\nvolume-check|{self.a.row['id']}"

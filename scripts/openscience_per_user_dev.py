@@ -43,6 +43,7 @@ QUOTA_BACKEND = "ext4-user-quota"
 NFS_BACKEND = "nfs-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
+CANDIDATE_ROLES = "abcdef"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
                                   "offline-file", "abandon-pending-input"})
@@ -187,8 +188,9 @@ def account_uuid(user):
 
 
 def validate_candidate_owners(owners):
-    if not isinstance(owners, dict) or set(owners) != {"a", "b"}:
-        raise Problem("Expected two deployment storage owners")
+    if (not isinstance(owners, dict) or len(owners) < 2
+            or set(owners) != set(CANDIDATE_ROLES[:len(owners)])):
+        raise Problem("Expected consecutive deployment storage slots beginning with a and b")
     fields = {"environment", "user_id", "workspace", "uid", "gid"}
     for owner in owners.values():
         if (not isinstance(owner, dict) or set(owner) != fields or owner["environment"] != DEPLOY_ENV
@@ -197,7 +199,7 @@ def validate_candidate_owners(owners):
                 or type(owner["uid"]) is not int or not 210000 <= owner["uid"] < 100210000
                 or type(owner["gid"]) is not int or owner["uid"] != owner["gid"]):
             raise Problem("Invalid deployment storage owner")
-    if any(len({owner[field] for owner in owners.values()}) != 2 for field in ("user_id", "uid", "workspace")):
+    if any(len({owner[field] for owner in owners.values()}) != len(owners) for field in ("user_id", "uid", "workspace")):
         raise Problem("Deployment owners must have distinct accounts, UIDs and workspaces")
     return owners
 
@@ -206,10 +208,10 @@ def candidate_roster(owners, members):
     # The platform authority and the quota provisioner must agree before any volume is claimed.
     validate_candidate_owners(owners)
     if (not isinstance(members, dict) or members.get("environment") != DEPLOY_ENV
-            or not isinstance(members.get("members"), list) or len(members["members"]) != 2
+            or not isinstance(members.get("members"), list)
             or any(not isinstance(m, dict) or not account_uuid(m.get("user_id"))
                    or m["user_id"] != m.get("workspace_user_id") for m in members["members"])
-            or [m["user_id"] for m in members["members"]] != [owners[role]["user_id"] for role in "ab"]):
+            or [m["user_id"] for m in members["members"]] != [owners[role]["user_id"] for role in sorted(owners)]):
         raise Problem("Deployment membership does not match the registered storage accounts")
     return owners
 
@@ -342,10 +344,6 @@ class Registry:
         write_atomic(self.file, json.dumps(self.data, sort_keys=True).encode() + b"\n", 0o600)
 
     def initialize(self, args):
-        if not 1 <= args.max_active <= 2 or not 1 <= args.idle_seconds <= 86400:
-            raise Problem("M1 supports 1–2 active instances and 1–86400 idle seconds")
-        software_image(args.image)
-        docker("image", "inspect", "--format", "{{.Id}}", PYTHON)
         settings = dict(image=args.image, template_version=VERSION, max_active=args.max_active,
                         idle_seconds=args.idle_seconds)
         owner_file = getattr(args, "candidate_owners", None)
@@ -356,6 +354,11 @@ class Registry:
             read_private = pilot_module("quota_nfs").private_content
             settings["candidate_owners"] = candidate_roster(json.loads(read_private(owner_file)),
                                                            json.loads(read_private(member_file)))
+        max_slots = len(settings["candidate_owners"]) if owner_file else 2
+        if not 1 <= args.max_active <= max_slots or not 1 <= args.idle_seconds <= 86400:
+            raise Problem(f"Expected 1–{max_slots} active instances and 1–86400 idle seconds")
+        software_image(args.image)
+        docker("image", "inspect", "--format", "{{.Id}}", PYTHON)
         if self.data:
             self.check_format()
             if (any(self.data.get(k) != v for k, v in settings.items())
@@ -400,7 +403,7 @@ class Registry:
         owners = self.data.get("candidate_owners")
         if owners is None:
             return ["dev-m1/test-user-" + role for role in "ab"]
-        return [DEPLOY_ENV + "/" + owners[role]["user_id"] for role in "ab"]
+        return [DEPLOY_ENV + "/" + owners[role]["user_id"] for role in sorted(owners)]
 
     def check_format(self, *, allow_unclaimed=False):
         if not self.data or self.data.get("format") not in (1, 2, 3, 4, 5, 6):
@@ -411,7 +414,7 @@ class Registry:
             if self.data["format"] not in (4, 5, 6):
                 raise Problem("Invalid deployment identity registry")
         if self.data["format"] == 6 and (not owners or self.data["workspaces"] or "nfs_endpoints" in self.data):
-            raise Problem("Unbound deployment registry requires its two owners and no attached workspaces")
+            raise Problem("Unbound deployment registry requires registered owners and no attached workspaces")
         # Older supervisors must refuse quota registries. A missing pin must never select the Docker backend.
         if self.data["format"] in (2, 3, 4, 5):
             ordered = self.quota_keys()
@@ -422,8 +425,8 @@ class Registry:
             if owners:
                 media = self.data.get("host_media")
                 if not isinstance(media, dict) or set(media) != expected:
-                    raise Problem("Deployment registry requires both host storage pins")
-                for role, key in zip("ab", ordered):
+                    raise Problem("Deployment registry requires all host storage pins")
+                for role, key in zip(sorted(owners), ordered):
                     owner, binding, row = owners[role], pins[key], self.data["workspaces"][key]
                     if (any(binding[k] != owner[k] for k in ("environment", "user_id", "workspace", "uid"))
                             or row["uid"] != owner["uid"] or row["id"] != owner["workspace"]):
@@ -437,7 +440,8 @@ class Registry:
                 if self.data["format"] in (4, 5):
                     module = pilot_module("quota_nfs")
                     phase = nfs[ordered[0]]["slot"][:3]
-                    if [nfs[key]["slot"] for key in ordered] != [phase + "-a", phase + "-b"]:
+                    roles = sorted(owners) if owners else "ab"
+                    if [nfs[key]["slot"] for key in ordered] != [phase + "-" + role for role in roles]:
                         raise Problem("NFS endpoint slots differ from the registered owners")
                     uuids = [pins[key]["filesystem_uuid"] for key in ordered]
                     if self.data.get("native_claim") != module.claim_record(phase, *module.ownership(self), *uuids):
@@ -494,7 +498,7 @@ class Registry:
         if self.data["format"] != 5:
             if self.resident_ids() or any(docker("ps", "-aq", "--filter", "volume=" + v["volume"])
                                           for v in self.data["nfs_endpoints"].values()):
-                raise Problem("Recycle and detach both workspaces before first registering the shared pool")
+                raise Problem("Recycle and detach all workspaces before first registering the shared pool")
         if candidate:
             return pilot_module("candidate_water").configure(self, policy, alert_socket)
         if self.data["format"] != 5:
@@ -554,21 +558,21 @@ class Registry:
         else:
             self.bindings()
         seconds = self.readiness_seconds() if readiness_seconds is None else validated_readiness(readiness_seconds)
-        if not isinstance(bindings, list) or len(bindings) != 2:
-            raise Problem("Both retained dev-m1 quota bindings are required")
+        keys = self.quota_keys()
+        if not isinstance(bindings, list) or len(bindings) != len(keys):
+            raise Problem("Quota bindings are required for every registered account")
         for binding in bindings:
             validate_quota_binding(binding, local=manifest is None)
-        if any(len({b[key] for b in bindings}) != 2 for key in ("uid", "user_id", "workspace", "mount", "filesystem_uuid")):
-            raise Problem("Quota pilot requires two distinct users, UIDs, workspaces, mounts and filesystem UUIDs")
+        if any(len({b[key] for b in bindings}) != len(keys) for key in ("uid", "user_id", "workspace", "mount", "filesystem_uuid")):
+            raise Problem("Quota bindings require distinct users, UIDs, workspaces, mounts and filesystem UUIDs")
         pins = {b["environment"] + "/" + b["user_id"]: b for b in bindings}
-        keys = self.quota_keys()
         if set(pins) != set(keys):
             raise Problem("Supplied volumes do not match the registered accounts")
         owners = self.data.get("candidate_owners")
         if owners:
             if manifest is None:
                 raise Problem("The deployment candidate requires claimed NFS quota volumes")
-            for role, key in zip("ab", keys):
+            for role, key in zip(sorted(owners), keys):
                 if (any(pins[key][k] != owners[role][k] for k in ("workspace", "uid"))
                         or pins[key]["mount"] != f"/mnt/openscience-m5-quota/{phase}-{role}"):
                     raise Problem("Supplied volume differs from its registered deployment owner or slot")
@@ -1894,9 +1898,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True, type=Path, help="Persistent local private registry directory")
     commands = parser.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init", help="Initialize the fixed offline two-user development template")
+    init = commands.add_parser("init", help="Initialize the development template or a registered deployment candidate")
     init.add_argument("--image", required=True)
-    init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 A/B storage identity file")
+    init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 storage identity file")
     init.add_argument("--candidate-members", type=Path, help="Matching private platform member registration")
     init.add_argument("--max-active", type=int, default=2)
     init.add_argument("--idle-seconds", type=int, default=1800)
@@ -1909,7 +1913,7 @@ def main():
     quota = commands.add_parser("register-quota-storage", help="Attach both restored dev-m1 ext4 workspaces to a fresh registry")
     quota.add_argument("--bindings", type=Path, required=True)
     quota.add_argument("--readiness-seconds", type=int, help="Quota workspace startup probe deadline (30–180 seconds)")
-    nfs = commands.add_parser("register-quota-nfs", help="Attach both preprovisioned NFS quota clone volumes to a fresh registry")
+    nfs = commands.add_parser("register-quota-nfs", help="Attach the registered users' NFS quota volumes to a fresh registry")
     nfs.add_argument("--manifest", type=Path, required=True)
     nfs.add_argument("--phase", required=True, choices=("src", "dst"))
     nfs.add_argument("--bindings", type=Path, required=True)

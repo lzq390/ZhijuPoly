@@ -1,4 +1,4 @@
-"""Lease kernel allocation gates on the two claimed deploy-m6 source volumes."""
+"""Lease kernel allocation gates on the claimed deploy-m6 source volumes."""
 
 import argparse
 import ctypes
@@ -39,13 +39,13 @@ def owners(claim):
     if (
         spec["environment"] != "deploy-m6"
         or actual != claim
-        or set(rows) != {"a", "b"}
+        or set(rows) != set(claim["filesystem_uuids"])
         or any(
             quota._identity(row)["environment"] != "deploy-m6" for row in rows.values()
         )
-        or len({rows[r]["uid"] for r in rows}) != 2
+        or len({row["uid"] for row in rows.values()}) != len(rows)
     ):
-        raise ValueError("Candidate gate requires the two claimed deploy-m6 owners")
+        raise ValueError("Candidate gate requires every claimed deploy-m6 owner")
     return rows
 
 

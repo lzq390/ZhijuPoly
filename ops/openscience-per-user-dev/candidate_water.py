@@ -1,4 +1,4 @@
-"""Sample the deploy-m6 host backing filesystem and lease both guest quota gates."""
+"""Sample the deploy-m6 host backing filesystem and lease the guest quota gates."""
 
 import fcntl
 from datetime import datetime
@@ -33,19 +33,19 @@ class CandidatePool:
         return dict(self.policy, claim=self.claim, environment="deploy-m6")
 
     def space(self):
-        # The kernel's mount ID, the by-UUID block device and *both* open image
+        # The kernel's mount ID, the by-UUID block device and all open image
         # inodes must agree. Never substitute the registry/guest/Docker free space.
         media = [self.registry.data["host_media"][key] for key in self.keys]
         if (
-            media[0]["device"] != media[1]["device"]
-            or media[0]["inode"] == media[1]["inode"]
+            len({pin["device"] for pin in media}) != 1
+            or len({pin["inode"] for pin in media}) != len(media)
             or any(
                 self.registry.data["nfs_endpoints"][key]["slot"] != "src-" + role
-                for role, key in zip("ab", self.keys)
+                for role, key in zip(sorted(self.claim["filesystem_uuids"]), self.keys, strict=True)
             )
         ):
             raise ValueError(
-                "Expected two distinct source images on the same measured filesystem"
+                "Expected distinct source images on the same measured filesystem"
             )
         device = (Path("/dev/disk/by-uuid") / self.policy["filesystem_uuid"]).stat()
         dev = media[0]["device"]
@@ -63,7 +63,7 @@ class CandidatePool:
             raise ValueError("Unexpected host filesystem UUID, type or control volume")
         samples = [quota_nfs.host_space(pin) for pin in media]
         if (
-            samples[0][1] != samples[1][1]
+            len({total for _, total in samples}) != 1
             or self.policy["recover_bytes"] >= samples[0][1]
         ):
             raise ValueError("Invalid target size or recovery threshold")
@@ -97,6 +97,8 @@ class CandidatePool:
         sample = {**self.space(), "workspaces": reply["workspaces"]}
         if reply["errors"]:
             raise water_pool.IncompleteBlock(sample, reply["errors"])
+        if set(reply["workspaces"]) != set(self.claim["filesystem_uuids"]):
+            raise ValueError("Candidate quota observation omitted or added a claimed workspace")
         for role, row in reply["workspaces"].items():
             if (
                 row["uid"] != self.registry.data["candidate_owners"][role]["uid"]
@@ -162,8 +164,8 @@ def configure(registry, policy, alert_socket):
             registry.data.update(format=5, disk_watermark=policy)
             registry.save()
             result = pool.guest("install")
-            if result["errors"] or set(result["workspaces"]) != {"a", "b"}:
-                raise ValueError("Both candidate watchdog gates must be available")
+            if result["errors"] or set(result["workspaces"]) != set(pool.claim["filesystem_uuids"]):
+                raise ValueError("All candidate watchdog gates must be available")
             water_monitor.publish(
                 ready, dict(claim=pool.claim, filesystem_uuid=policy["filesystem_uuid"])
             )

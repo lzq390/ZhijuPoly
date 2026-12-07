@@ -60,6 +60,27 @@ class CandidateGuard(unittest.TestCase):
             self.assertTrue(host.polling(self.root))
         self.assertFalse(host.polling(self.root))
 
+    def test_six_user_gate_requires_every_image_and_every_guest_quota(self):
+        roles = "abcdef"
+        self.claim["filesystem_uuids"] = {role: str(uuid4()) for role in roles}
+        self.registry.quota_keys.return_value = list(roles)
+        self.registry.data.update(
+            host_media={role: dict(device="1:2", inode=i) for i, role in enumerate(roles)},
+            nfs_endpoints={role: {"slot": "src-" + role} for role in roles},
+            candidate_owners={role: {"uid": 220000 + i} for i, role in enumerate(roles)},
+        )
+        pool = host.CandidatePool(self.registry, self.policy)
+        self.registry.data["host_media"]["f"]["inode"] = self.registry.data["host_media"]["a"]["inode"]
+        with self.assertRaisesRegex(ValueError, "distinct source images"):
+            pool.space()
+        rows = {role: dict(user_hard_bytes=2_000_000_000, uid=self.registry.data["candidate_owners"][role]["uid"])
+                for role in roles}
+        with patch.object(pool, "space", return_value={}), patch.object(pool, "guest", return_value=dict(workspaces=rows, errors={})):
+            self.assertEqual(set(pool.gate("inspect")["workspaces"]), set(roles))
+            del rows["f"]
+            with self.assertRaisesRegex(ValueError, "omitted"):
+                pool.gate("inspect")
+
     def test_failed_install_is_retried_with_pinned_configuration(self):
         failed = {"errors": {"b": "quota"}, "workspaces": {}}
         ok = {"errors": {}, "workspaces": {"a": {}, "b": {}}}
@@ -71,7 +92,7 @@ class CandidateGuard(unittest.TestCase):
             ) as install,
             patch.object(host, "observe", return_value={"state": "normal"}),
         ):
-            with self.assertRaisesRegex(ValueError, "Both candidate watchdog"):
+            with self.assertRaisesRegex(ValueError, "All candidate watchdog"):
                 host.configure(self.registry, self.policy, None)
             self.assertEqual(self.registry.data["format"], 5)
             self.assertFalse((self.root / "host-watermark/installed.json").exists())
