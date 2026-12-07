@@ -888,6 +888,8 @@ class Workspace:
         # A registry and its live containers may outlast a source checkout.
         path = self.registry.root / "m2-loopback-v1.py"
         if not path.exists() and not path.is_symlink():
+            if self.registry.unlocked:
+                raise Problem("Stored M2 loopback program disappeared during the workspace probe")
             source = M2_TRANSPORT.read_bytes()
             if hashlib.sha256(source).hexdigest() != M2_TRANSPORT_HASH:
                 raise Problem("Unexpected M2 loopback program")
@@ -991,7 +993,11 @@ class Workspace:
                 "serve", "--hostname", "127.0.0.1", "--port", "4096", "--project-root",
                 "/openscience/files/projects", "--general-workspace", "/openscience/files/general"]
 
-    def create_pair(self):
+    def overlay_flags(self, bindings):
+        return [part for target, source in bindings.items()
+                for part in ("--mount", self.bind(source, target))]
+
+    def create_fixture(self):
         self.runtime.mkdir(mode=0o700, exist_ok=True)
         for path in (self.secret_dir, self.control):
             path.mkdir(mode=0o755, exist_ok=True)
@@ -1004,22 +1010,19 @@ class Workspace:
         transport.chmod(0o733)  # Only accessible through the deployment owner's private runtime directory.
         backend_overlay, fixture_overlay = self.m3_overlay()
 
-        def mount_flags(bindings):
-            flags = []
-            for target, source in bindings.items():
-                flags.extend(("--mount", self.bind(source, target)))
-            return flags
-
         fixture_id = docker("run", "-d", *RUNTIME, *self.label_flags("fixture"), "--name", self.fixture,
                             "--network", "none", "--user", "65534:65534", "--memory", f"{FIXTURE_MEMORY_MIB}m",
                             "--memory-swap", f"{FIXTURE_MEMORY_MIB}m",
                             "--cpus", "0.5", "--pids-limit", "32", "--mount", secret, "--mount",
                             self.bind(self.registry.root / "fixture.py", "/fixture.py"), "--mount",
                             self.bind(self.transport_program(), "/m2-loopback.py"), "--mount",
-                            f"type=bind,src={transport},dst=/m2-transport", *mount_flags(fixture_overlay), PYTHON,
+                            f"type=bind,src={transport},dst=/m2-transport", *self.overlay_flags(fixture_overlay), PYTHON,
                             "python", "-B", "/m3-model.py" if fixture_overlay else "/m2-loopback.py")
+        return fixture_id, backend_overlay, bool(fixture_overlay)
+
+    def create_backend(self, fixture_id, backend_overlay, model_overlay):
         settings = dict(ENV)
-        if fixture_overlay:
+        if model_overlay:
             settings["OPENSCIENCE_CONFIG"] = "/m3-code/config.json"
         env = [arg for key, value in settings.items() for arg in ("--env", key + "=" + value)]
         health = []
@@ -1033,9 +1036,12 @@ class Workspace:
                       "--memory-swap", f"{BACKEND_MEMORY_MIB}m",
                       "--cpus", "1", "--pids-limit", "256", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
                       "--mount", self.data_mount(MOUNT),
-                      "--mount", secret, "--mount", self.bind(self.control, CONTROL),
-                      "--mount", self.bind(self.registry.root / "config.json", "/m1-config.json"), *mount_flags(backend_overlay), *env,
+                      "--mount", self.bind(self.secret_dir, TOKEN_DIR), "--mount", self.bind(self.control, CONTROL),
+                      "--mount", self.bind(self.registry.root / "config.json", "/m1-config.json"), *self.overlay_flags(backend_overlay), *env,
                       self.registry.data["image"], *self.backend_command())
+
+    def create_pair(self):
+        return self.create_backend(*self.create_fixture())
 
     def verify_pair(self, backend, fixture, *, require_current=True):
         self.verify_pair_layout(backend, fixture, require_current=require_current)
@@ -1231,16 +1237,21 @@ class Workspace:
                 raise CapacityRefusal("probe_unavailable", str(error)) from error
             # The water monitor serializes the live disk and kernel gate checks.
             # Let other owners create their admitted pair while this check runs.
-            if not five_active and self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
+            if five_active:
+                # Wait for the guest outside lifecycle. The monitor hands off each
+                # positive decision by acquiring lifecycle nonblocking while it
+                # still protects that decision. Never wait for either lock while
+                # holding the other; after a lost race wait for progress, then
+                # obtain a new decision using the same cold request's origin.
+                while not locks.lifecycle_held:
+                    self.registry.check_disk_admission(start=True, since=since, on_normal=locks.try_reacquire)
+                    if not locks.lifecycle_held:
+                        locks.wait_for_turn()
+            elif self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
                 self.registry.check_disk_admission(start=True, on_normal=locks.try_reacquire)
             acquired = locks.lifecycle_held
         current = self.reload_generation()
-        if five_active:
-            # Decide under lifecycle immediately before the atomic capacity check.
-            # A request that overlapped a recent kernel confirmation still takes
-            # its own live target-space measurement while holding the monitor lock.
-            current.registry.check_disk_admission(start=True, since=since)
-        elif not acquired:
+        if not acquired:
             # We had to queue after sampling. Take a new disk decision under
             # the lifecycle lock before charging or touching the user's volume.
             current.registry.check_disk_admission(start=True)
@@ -1249,9 +1260,9 @@ class Workspace:
         current.registry.admit_capacity(current, current.driver_free_mib)
         if not five_active:
             current.verify_nfs_client()
-        return current.start_pair(True)
+        return current.start_pair(True, reserve_with_fixture=five_active)
 
-    def start_pair(self, unlocked_readiness):
+    def start_pair(self, unlocked_readiness, *, reserve_with_fixture=False):
         if "failed_generation" not in self.row:
             # A failure recorded before per-generation tracking belongs to the current generation.
             self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
@@ -1261,18 +1272,40 @@ class Workspace:
         self.row["last_activity"] = time.time()
         self.row["leases"] = []
         self.registry.save()
+        created = {}
+        launch = None
         try:
-            self.create_pair()
-            backend, fixture = self.resource("backend"), self.resource("fixture")
-            self.verify_pair(backend, fixture)
+            if reserve_with_fixture:
+                # The census charges this real companion at the full pair budget.
+                # Its immutable ID also pins the new backend's network namespace.
+                fixture_id, overlay, model = self.create_fixture()
+                created["fixture"] = {"id": fixture_id}
+                fixture = self.resource("fixture")
+                if not fixture or fixture["id"] != fixture_id or fixture["state"] != "running":
+                    raise Problem("The admitted workspace companion could not be verified")
+                created["fixture"] = fixture
+                backend = None
+
+                def launch():
+                    identifier = self.create_backend(fixture_id, overlay, model)
+                    created["backend"] = {"id": identifier}
+                    backend = self.resource("backend")
+                    if not backend or backend["id"] != identifier:
+                        raise Problem("The newly created workspace backend could not be verified")
+                    self.verify_pair(backend, fixture)
+                    return backend
+            else:
+                self.create_pair()
+                backend, fixture = self.resource("backend"), self.resource("fixture")
+                self.verify_pair(backend, fixture)
+                created = {"backend": backend, "fixture": fixture}
             if not unlocked_readiness:
                 self.ready(fixture, backend)
         except Exception as error:
-            self.fail_start(error)
+            self.fail_start(error, created=created)
         if unlocked_readiness:
-            created = {"backend": backend, "fixture": fixture}
             try:
-                current, failure, note = self.probe_unlocked(fixture, backend)
+                current, failure, note = self.probe_unlocked(fixture, backend, launch=launch)
             except Exception as error:
                 # The registry could not be re-read: keep the stale copy unsaved, but
                 # still remove the pair this start created.
@@ -1534,14 +1567,14 @@ class Workspace:
                         failure_reason=None)
         self.registry.save()
 
-    def probe_unlocked(self, fixture, backend, *, prepare=None):
+    def probe_unlocked(self, fixture, backend, *, prepare=None, launch=None):
         """Probe a created pair's readiness without the cross-workspace lifecycle lock.
 
         ``prepare`` runs first in the same window. Its error is raised as is, without
         probing or recording a readiness failure.
 
-        Admission, storage checks and container creation stay serialized. The pair is a
-        Docker resident, so other admissions charge it, and the probe marker keeps
+        The resident pair or its reserved companion is already charged to capacity.
+        When supplied, launch creates and verifies the reserved backend. The probe marker keeps
         reconciliation from reclaiming it. This owner's workspace lock still excludes its
         other lifecycle work and offline file access; the shared supervisor lock still
         excludes configuration and backups. Returns this workspace re-read under the
@@ -1554,6 +1587,8 @@ class Workspace:
             if prepare is not None:
                 prepare()
             try:
+                if launch is not None:
+                    backend = launch()
                 self.ready(fixture, backend)
             except Exception as error:  # Recorded below under the lifecycle lock.
                 failure = error
@@ -1792,6 +1827,12 @@ class RegistryLocks:
             return False
         self.released = False
         return True
+
+    def wait_for_turn(self):
+        if not self.released:
+            raise Problem("Cannot queue for a lifecycle lock already held")
+        fcntl.flock(self.serial, fcntl.LOCK_EX)
+        fcntl.flock(self.serial, fcntl.LOCK_UN)
 
     @contextmanager
     def lifecycle_released(self, *, reacquire=True):

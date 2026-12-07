@@ -727,12 +727,13 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 checking.set()
                 self.assertTrue(release.wait(5))
 
-        def admission(registry, *, start, since):
-            self.assertTrue(start and registry.locks.lifecycle_held)
+        def admission(registry, *, start, since, on_normal):
+            self.assertTrue(start and registry.unlocked)
             self.assertEqual(since.path, self.root / "host-watermark/state.json")
             samples.append(since)
             if release.is_set():
                 raise manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")
+            on_normal()
 
         def free(ws):
             self.assertTrue(ws.registry.locks.lifecycle_held)
@@ -741,6 +742,8 @@ class ColdStartLockScopeTest(unittest.TestCase):
         with (patch.object(manager.Registry, "five_active_station", return_value=True),
               patch.object(manager.Workspace, "quota_status"),
               patch.object(manager.Workspace, "verify_nfs_client", client),
+              patch.object(manager.Workspace, "create_fixture", lambda ws: self.simulated_fixture(ws)),
+              patch.object(manager.Workspace, "create_backend", lambda ws, *args: self.simulated_backend(ws, *args)),
               patch.object(manager.Registry, "check_disk_admission", admission),
               patch.object(manager.Workspace, "driver_free_mib", free),
               patch.object(manager, "host_available_mib", return_value=100000)):
@@ -756,6 +759,97 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual(len(samples), 2)
         self.assertEqual(self.created, ["test-user-b"])
         self.assertEqual(self.row("test-user-a")["generation"], 0)
+
+    def simulated_fixture(self, ws):
+        self.assertTrue(ws.registry.locks.lifecycle_held)
+        identifier = ws.user + "-fixture"
+        self.containers[(ws.row["id"], "fixture")] = {"id": identifier, "state": "running"}
+        return identifier, {}, False
+
+    def simulated_backend(self, ws, fixture, overlay, model):
+        self.assertTrue(ws.registry.unlocked)
+        self.assert_workspace_lock(ws.user, "probe", True)
+        self.assertEqual(self.containers[(ws.row["id"], "fixture")]["id"], fixture)
+        identifier = ws.user + "-backend"
+        self.containers[(ws.row["id"], "backend")] = {"id": identifier, "state": "running"}
+        self.created.append(ws.user)
+        return identifier
+
+    def test_five_active_lost_handoff_checks_water_again_outside_lifecycle(self):
+        self.register_cold_quota_pair()
+        sampling, attempt, contended = threading.Event(), threading.Event(), threading.Event()
+        origins = []
+
+        def water(registry, *, start, since, on_normal):
+            self.assertTrue(start and registry.unlocked)
+            origins.append(since)
+            if len(origins) == 1:
+                sampling.set()
+                self.assertTrue(attempt.wait(5))
+                self.assertFalse(on_normal())
+                contended.set()
+                return
+            self.assertIs(since, origins[0])
+            raise manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")
+
+        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+              patch.object(manager.Workspace, "quota_status"), patch.object(manager.Workspace, "verify_nfs_client"),
+              patch.object(manager.Registry, "check_disk_admission", water),
+              patch.object(manager.Workspace, "create_fixture") as create):
+            first = self.start("ensure", "test-user-a")
+            try:
+                self.assertTrue(sampling.wait(3))
+                with manager.locked_registry(self.root, False, operation="status", workspace=("dev-m1", "test-user-b")):
+                    attempt.set()
+                    self.assertTrue(contended.wait(3))
+            finally:
+                attempt.set()
+                first.join(5)
+            create.assert_not_called()
+        self.assertIsInstance(first.error, manager.CapacityRefusal)
+        self.assertIn("workspace_disk_low_watermark", str(first.error))
+        self.assertEqual(len(origins), 2)
+        self.assertEqual(self.row("test-user-a")["generation"], 0)
+
+    def test_fixture_charges_full_slot_during_backend_start_and_failure_releases_it(self):
+        self.register_cold_quota_pair()
+        registry = manager.Registry(self.root)
+        registry.data["max_active"] = 1
+        registry.save()
+        starting, release = threading.Event(), threading.Event()
+
+        def launch(ws, *args):
+            if ws.user == "test-user-a":
+                self.assertTrue(ws.registry.unlocked)
+                starting.set()
+                self.assertTrue(release.wait(5))
+                raise manager.Problem("backend creation failed")
+            return self.simulated_backend(ws, *args)
+
+        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+              patch.object(manager.Workspace, "quota_status"), patch.object(manager.Workspace, "verify_nfs_client"),
+              patch.object(manager.Registry, "check_disk_admission", lambda registry, **k: k["on_normal"]()),
+              patch.object(manager.Workspace, "create_fixture", lambda ws: self.simulated_fixture(ws)),
+              patch.object(manager.Workspace, "create_backend", launch),
+              patch.object(manager.Registry, "resident_ids", lambda registry: {key[0] for key in self.containers}),
+              patch.object(manager.Workspace, "driver_free_mib", return_value=100000),
+              patch.object(manager, "host_available_mib", return_value=100000)):
+            first = self.start("ensure", "test-user-a")
+            try:
+                self.assertTrue(starting.wait(3))
+                self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+                self.assert_workspace_lock("test-user-a", "probe", True)
+                with self.assertRaisesRegex(manager.CapacityRefusal, "instance_count"):
+                    self.run_command("ensure", "test-user-b")
+                self.assertEqual(self.removed, [])
+            finally:
+                release.set()
+                first.join(5)
+            self.assertIn("backend creation failed", str(first.error))
+            self.assertEqual(self.removed, ["test-user-a"])
+            self.assertEqual(self.containers, {})
+            self.assertEqual(self.row("test-user-a")["failed_starts"], 1)
+            self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
 
     def test_other_owner_starts_and_saves_while_a_cold_start_waits_for_readiness(self):
         release = self.gate("test-user-a")
