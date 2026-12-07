@@ -716,6 +716,47 @@ class ColdStartLockScopeTest(unittest.TestCase):
         self.assertEqual(self.created, [])
         self.assertEqual(self.row("test-user-a")["generation"], 0)
 
+    def test_five_active_cold_volume_reads_overlap_but_low_water_blocks_creation(self):
+        self.register_cold_quota_pair()
+        checking, release = threading.Event(), threading.Event()
+        samples = []
+
+        def client(ws):
+            self.assertTrue(ws.registry.unlocked)
+            if ws.user == "test-user-a":
+                checking.set()
+                self.assertTrue(release.wait(5))
+
+        def admission(registry, *, start, since):
+            self.assertTrue(start and registry.locks.lifecycle_held)
+            self.assertEqual(since.path, self.root / "host-watermark/state.json")
+            samples.append(since)
+            if release.is_set():
+                raise manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")
+
+        def free(ws):
+            self.assertTrue(ws.registry.locks.lifecycle_held)
+            return 100000
+
+        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+              patch.object(manager.Workspace, "quota_status"),
+              patch.object(manager.Workspace, "verify_nfs_client", client),
+              patch.object(manager.Registry, "check_disk_admission", admission),
+              patch.object(manager.Workspace, "driver_free_mib", free),
+              patch.object(manager, "host_available_mib", return_value=100000)):
+            first = self.start("ensure", "test-user-a")
+            try:
+                self.assertTrue(checking.wait(3))
+                self.assertEqual(self.run_command("ensure", "test-user-b")["state"], "running")
+            finally:
+                release.set()
+                first.join(5)
+        self.assertIsInstance(first.error, manager.CapacityRefusal)
+        self.assertIn("workspace_disk_low_watermark", str(first.error))
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(self.created, ["test-user-b"])
+        self.assertEqual(self.row("test-user-a")["generation"], 0)
+
     def test_other_owner_starts_and_saves_while_a_cold_start_waits_for_readiness(self):
         release = self.gate("test-user-a")
         a = self.start("ensure", "test-user-a")

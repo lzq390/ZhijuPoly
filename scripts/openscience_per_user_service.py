@@ -23,9 +23,7 @@ MANAGER = Path(__file__).with_name("openscience_per_user_dev.py")
 WORKSPACE_KEYS = {"operation", "environment", "user_id"}
 OPERATIONS = {"ensure", "status", "stop", "touch", "begin", "end", "check-write"}
 MAX_REQUEST = 8192
-# One owner's life-cycle work is serialized here and in the registry. Owners share
-# only the registry's short admission section, so one cold start does not hold
-# another owner's requests. Disk samples are serialized in the guest.
+# Keep the historical process bounds for the single- and dual-active profiles.
 LIFECYCLE_SLOTS = threading.BoundedSemaphore(4)
 WRITE_CHECK_WORKER = threading.Lock()
 _WORKSPACE_WORKERS = {}
@@ -39,14 +37,14 @@ def ensure_timeout_seconds(root):
 
 
 @contextmanager
-def workspace_worker(environment, user_id):
+def workspace_worker(environment, user_id, slots):
     """Queue one owner's requests before forking; bound the manager processes."""
     key = (environment, user_id)
     with _WORKSPACE_WORKERS_GUARD:
         entry = _WORKSPACE_WORKERS.setdefault(key, [threading.Lock(), 0])
         entry[1] += 1
     try:
-        with entry[0], LIFECYCLE_SLOTS:
+        with entry[0], slots:
             yield
     finally:
         with _WORKSPACE_WORKERS_GUARD:
@@ -74,7 +72,7 @@ def manager(root, *args):
     return json.loads(result.stdout)
 
 
-def dispatch(root, request):
+def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER):
     if isinstance(request, dict) and request.get("operation") == "cleanup":
         if (request.keys() != WORKSPACE_KEYS | {"action", "data", "until_ms"}
                 or request["environment"] not in ("dev-m1", "deploy-m6")):
@@ -95,9 +93,9 @@ def dispatch(root, request):
     if op == "end":
         args.extend(["--lease", request["lease"]])
     if op == "check-write":
-        with WRITE_CHECK_WORKER:
+        with write_slots:
             return manager(root, *args)
-    with workspace_worker(request["environment"], request["user_id"]):
+    with workspace_worker(request["environment"], request["user_id"], lifecycle_slots):
         return manager(root, *args)
 
 
@@ -108,7 +106,8 @@ class Handler(socketserver.StreamRequestHandler):
             line = self.rfile.readline(MAX_REQUEST + 1)
             if len(line) > MAX_REQUEST or not line.endswith(b"\n"):
                 raise ValueError("Expected one bounded newline-terminated request")
-            reply = {"ok": True, "result": dispatch(self.server.registry, json.loads(line))}
+            reply = {"ok": True, "result": dispatch(self.server.registry, json.loads(line),
+                                                    self.server.lifecycle_slots, self.server.write_slots)}
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             reply = {"ok": False, "error": str(error)}
         try:
@@ -200,6 +199,9 @@ def serve(root, interval):
     with locked_registry(root, False, operation="sweep") as registry:
         registry.bindings()
         candidate = bool(registry.data.get("candidate_owners"))
+        # Size this station's process pools from its registered capacity. Disk
+        # checks use a separate pool so a cold login cannot starve live writes.
+        five_active = registry.five_active_station()
     address = root / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -232,6 +234,8 @@ def serve(root, interval):
                 try:
                     address.chmod(0o600)
                     server.registry = root
+                    server.lifecycle_slots = threading.BoundedSemaphore(5) if five_active else LIFECYCLE_SLOTS
+                    server.write_slots = threading.BoundedSemaphore(5) if five_active else WRITE_CHECK_WORKER
                     server.timeout = 0.5
                     log_diagnostic(f"M1 supervisor listening on {address}", stream=sys.stdout)
                     while not stopping.is_set():

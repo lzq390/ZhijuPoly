@@ -28,11 +28,11 @@ class SupervisorStartupTest(unittest.TestCase):
         self.address = self.root / "supervisor.sock"
         self.registry = manager.Registry(self.root)
 
-    def status(self, user):
+    def request(self, user, operation="status", environment="dev-m1"):
         with socket.socket(socket.AF_UNIX) as peer:
-            peer.settimeout(2)
+            peer.settimeout(5)
             peer.connect(str(self.address))
-            request = {"operation": "status", "environment": "dev-m1", "user_id": user}
+            request = {"operation": operation, "environment": environment, "user_id": user}
             peer.sendall(json.dumps(request).encode() + b"\n")
             with peer.makefile("rb") as reply:
                 return json.loads(reply.readline())
@@ -70,8 +70,8 @@ class SupervisorStartupTest(unittest.TestCase):
             try:
                 self.assertTrue(listening.wait(3))
                 self.assertEqual(queried, [])
-                self.assertEqual(self.status(users[0]), {"ok": False, "error": "unavailable owner volume"})
-                healthy = self.status(users[1])
+                self.assertEqual(self.request(users[0]), {"ok": False, "error": "unavailable owner volume"})
+                healthy = self.request(users[1])
                 self.assertTrue(healthy["ok"])
                 self.assertEqual(healthy["result"]["quota"], {"uid": 210002})
                 self.assertEqual(queried, users)
@@ -80,6 +80,58 @@ class SupervisorStartupTest(unittest.TestCase):
                     handlers[signal.SIGTERM]()
                 server.result(timeout=5)
         self.assertFalse(self.address.exists())
+
+    def test_five_active_station_admits_five_lifecycle_and_five_write_checks_independently(self):
+        owners = {role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                  for uid, role in enumerate("abcdef", 210001)}
+        self.registry.data = {"format": 6, "deployment": uuid4().hex, "workspaces": {},
+                              "candidate_owners": owners, "max_active": 5}
+        self.registry.save()
+        users = [owner["user_id"] for owner in owners.values()]
+        active = {"ensure": set(), "check-write": set()}
+        entered = {op: threading.Event() for op in active}
+        sixth = {op: threading.Event() for op in active}
+        release, guard, listening = threading.Event(), threading.Lock(), threading.Event()
+        handlers = {}
+        dispatch = service.dispatch
+
+        def received(root, request, *slots):
+            if request["user_id"] == users[-1]:
+                sixth[request["operation"]].set()
+            return dispatch(root, request, *slots)
+
+        def run(root, operation, *args):
+            with guard:
+                active[operation].add(args[-1])
+                if len(active[operation]) == 5:
+                    entered[operation].set()
+            self.assertTrue(release.wait(5))
+            return {"user": args[-1]}
+
+        host = SimpleNamespace(poll=lambda root, stop, ready: (ready.set(), stop.wait()),
+                               relay=lambda root, stop: stop.wait())
+        with (patch.object(service, "local_engine"), patch.object(service.signal, "signal", handlers.__setitem__),
+              patch.object(service, "log_diagnostic", side_effect=lambda *a, **kw: listening.set()),
+              patch.object(service, "dispatch", side_effect=received), patch.object(service, "manager", side_effect=run),
+              patch.object(service, "pilot_module", return_value=host), ThreadPoolExecutor(max_workers=13) as pool):
+            server = pool.submit(service.serve, self.root, 30)
+            try:
+                self.assertTrue(listening.wait(3))
+                calls = []
+                for operation in active:
+                    calls.extend(pool.submit(self.request, user, operation, "deploy-m6") for user in users[:5])
+                    self.assertTrue(entered[operation].wait(3))
+                    calls.append(pool.submit(self.request, users[-1], operation, "deploy-m6"))
+                    self.assertTrue(sixth[operation].wait(3))
+                with guard:
+                    self.assertTrue(all(started == set(users[:5]) for started in active.values()))
+                release.set()
+                self.assertTrue(all(call.result()["ok"] for call in calls))
+            finally:
+                release.set()
+                if signal.SIGTERM in handlers:
+                    handlers[signal.SIGTERM]()
+                server.result(timeout=5)
 
     def test_mismatched_shared_bindings_still_refuse_startup(self):
         self.registry.data = {"format": 2, "deployment": uuid4().hex, "workspaces": {}, "quota_storage": {}}

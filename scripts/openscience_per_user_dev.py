@@ -385,6 +385,9 @@ class Registry:
         # Format-1 registries predate admission budgets. Apply the same defaults on first use.
         return validated_capacity(self.data.get("capacity", DEFAULT_CAPACITY))
 
+    def five_active_station(self):
+        return len(self.data.get("candidate_owners", {})) == 6 and self.data.get("max_active") == 5
+
     def readiness_seconds(self):
         if self.data and self.data.get("format") in (2, 3, 4, 5):
             return validated_readiness(self.data.get("readiness_seconds", DEFAULT_READY_SECONDS))
@@ -510,23 +513,31 @@ class Registry:
         options = ("--alert-socket", alert_socket) if alert_socket is not None else ()
         return self.pool_command("configure", policy, *options)
 
-    def disk_watermark(self, action="sample", *, on_normal=None):
+    def disk_watermark(self, action="sample", *, on_normal=None, since=None):
         self.check_format()
         policy = self.data.get("disk_watermark")
         if policy is None:
             return {"configured": False, "write_allowed": True}
         try:
             if self.data.get("candidate_owners"):
-                return pilot_module("candidate_water").command(self, action, policy, on_normal=on_normal)
+                host = pilot_module("candidate_water")
+                if since is not None:
+                    return host.command(self, action, policy, on_normal=on_normal, since=since)
+                return host.command(self, action, policy, on_normal=on_normal)
             return self.pool_command(action, policy)
         except (OSError, ValueError, TypeError, KeyError, Problem, subprocess.SubprocessError) as error:
             raise Problem("workspace_disk_monitor_unavailable") from error
 
-    def check_disk_admission(self, *, start=False, on_normal=None):
+    def check_disk_admission(self, *, start=False, on_normal=None, since=None):
         if start and self.data.get("format") != 5 and "disk_watermark" not in self.data:
             return
         try:
-            sample = self.disk_watermark(on_normal=on_normal) if on_normal is not None else self.disk_watermark()
+            options = {}
+            if on_normal is not None:
+                options["on_normal"] = on_normal
+            if since is not None:
+                options["since"] = since
+            sample = self.disk_watermark(**options)
             if not sample["write_allowed"]:
                 raise Problem("workspace_disk_low_watermark" if sample["state"] == "low" else "workspace_disk_monitor_unavailable")
             return sample
@@ -1205,27 +1216,39 @@ class Workspace:
         # No resident to reserve or reclaim yet. The owner and configuration locks
         # protect these read-only checks. No stale registry may be saved on relock.
         locks = self.registry.locks
+        five_active = self.registry.five_active_station() and "disk_watermark" in self.registry.data
+        since = pilot_module("candidate_water").confirmation_origin(self.registry.root) if five_active else None
         with locks.lifecycle_released():
             try:
                 self.quota_status()
+                if five_active:
+                    # Read the owner's NFS marker on a read-only mount concurrently
+                    # with other owners. Creating a resident still requires admission.
+                    self.verify_nfs_client()
             except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
                 # A low disk must still direct a cold login to file cleanup.
                 self.registry.check_disk_admission(start=True)
                 raise CapacityRefusal("probe_unavailable", str(error)) from error
             # The water monitor serializes the live disk and kernel gate checks.
             # Let other owners create their admitted pair while this check runs.
-            if self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
+            if not five_active and self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
                 self.registry.check_disk_admission(start=True, on_normal=locks.try_reacquire)
             acquired = locks.lifecycle_held
         current = self.reload_generation()
-        if not acquired:
+        if five_active:
+            # Decide under lifecycle immediately before the atomic capacity check.
+            # A request that overlapped a recent kernel confirmation still takes
+            # its own live target-space measurement while holding the monitor lock.
+            current.registry.check_disk_admission(start=True, since=since)
+        elif not acquired:
             # We had to queue after sampling. Take a new disk decision under
             # the lifecycle lock before charging or touching the user's volume.
             current.registry.check_disk_admission(start=True)
         # Charge live residents and measure both shared disks under the same
         # lock that creates the new resident. No slot was claimed during I/O.
         current.registry.admit_capacity(current, current.driver_free_mib)
-        current.verify_nfs_client()
+        if not five_active:
+            current.verify_nfs_client()
         return current.start_pair(True)
 
     def start_pair(self, unlocked_readiness):
