@@ -162,7 +162,7 @@ export function HomopolymerPredictionAssistant({
               checked={attachContext}
               onChange={(event) => onAttachContextChange(event.currentTarget.checked)}
             />
-            附带当前结构和结果
+            附带当前页面
           </label>
           {messages.length > 0 ? (
             <button type="button" className="np-hp-link" onClick={onClear}>清空对话</button>

@@ -32,11 +32,11 @@ const PREDICTABLE = [
 ];
 
 const GUIDE = {
-  module: "reverseDesign", version: 3, language: "zh-CN",
+  module: "reverseDesign", version: 4, language: "zh-CN",
   defaults: { target_tg: 450, similarity_threshold: 0.7, candidate_size: 200 },
   sections: [
-    { id: "start", title: "开始", content: ["先在画板中绘制或导入参考结构，再打开“搜索参数”设置目标 Tg、相似度阈值和候选数量。"] },
-    { id: "results", title: "结果", content: ["结果按与目标 Tg 的差距和结构相似度排序，可在结果抽屉中查看单体信息。"] },
+    { id: "start", title: "开始", content: ["先在画板中绘制或导入参考结构，再在右侧“搜索条件”中设置目标 Tg、相似度阈值和候选数量。"] },
+    { id: "results", title: "结果", content: ["结果按与目标 Tg 的差距从小到大排列，差距相同时相似度高的在前；每个候选直接显示聚合物 SMILES，展开“单体信息”可查看单体。"] },
     { id: "assistant", title: "AI 助手", content: ["勾选“附带当前页面”后，助手可以读取结构、参数和当前页候选，并给出可确认的操作。",
       "前端预览模式中的回答由规则生成，不调用真实模型。"] }
   ]

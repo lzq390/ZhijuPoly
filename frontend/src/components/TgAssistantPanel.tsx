@@ -1,17 +1,21 @@
 import { createPrivateObjectURL, revokePrivateObjectURL } from "../auth/objectUrls";
 import {
   ArrowUp,
-  BookOpen,
+  ArrowUpRight,
   Check,
   ChevronDown,
+  Hexagon,
   Image,
+  Info,
+  ListOrdered,
   LoaderCircle,
   Plus,
   RefreshCcw,
   Sparkles,
   Square,
-  Trash2,
-  X
+  Thermometer,
+  X,
+  type LucideIcon
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
@@ -21,12 +25,26 @@ import type {
   TgAssistantSession
 } from "../hooks/useTgAssistant";
 
+/** One piece of the page the assistant can read: what it is, and its value when there is one. */
+export type TgAssistantContextChip = {
+  id: "structure" | "target" | "results";
+  label: string;
+  value: string | null;
+  /** The piece exists on the page, so it is sent when page context is attached. */
+  present: boolean;
+};
+
 type TgAssistantPanelProps = {
   assistant: TgAssistantSession;
-  onClose: () => void;
-  contextLabels: string[];
+  contextChips: readonly TgAssistantContextChip[];
   localDiagnostic: string;
   contextualSuggestions: string[];
+};
+
+const CONTEXT_CHIP_ICONS: Record<TgAssistantContextChip["id"], LucideIcon> = {
+  structure: Hexagon,
+  target: Thermometer,
+  results: ListOrdered
 };
 
 const LATEX_SYMBOLS: Record<string, string> = {
@@ -456,8 +474,9 @@ function MessageBubble({
   const unavailableLabel = imagePreviewRestoring ? "正在恢复图片预览" : "图片预览已失效";
   return (
     <article className={`tg-assistant-message is-${item.role}`}>
-      <span>{item.role === "user" ? "你" : "AI"}</span>
+      {item.role === "user" ? null : <span className="np-hp-assistant__avatar" aria-hidden="true"><Sparkles /></span>}
       <div>
+        <span className="np-hp-assistant__sr">{item.role === "user" ? "你：" : "AI 助手："}</span>
         {item.image ? (
           <figure className="tg-assistant-message-image">
             {showImagePreview ? (
@@ -499,8 +518,7 @@ function MessageBubble({
 
 export function TgAssistantPanel({
   assistant,
-  onClose,
-  contextLabels,
+  contextChips,
   localDiagnostic,
   contextualSuggestions
 }: TgAssistantPanelProps) {
@@ -508,7 +526,6 @@ export function TgAssistantPanel({
   const [attachContext, setAttachContext] = useState(assistant.consent === "granted");
   const [consentOpen, setConsentOpen] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(true);
   const [navigationNotice, setNavigationNotice] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState<{ file: File; url: string } | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -608,87 +625,75 @@ export function TgAssistantPanel({
     }
   }
 
+  function clearConversation() {
+    assistant.newConversation();
+    setInput("");
+    setSelectedImage(null);
+    setImageError(null);
+    if (imageInputRef.current) imageInputRef.current.value = "";
+  }
+
   return (
-    <>
-      <header className="np-sw-popover__header tg-assistant-header">
-        <div>
-          <span className="np-sw-popover__mark tg-assistant-mark"><Sparkles aria-hidden="true" /></span>
-          <span>
-            <h2 id="tg-assistant-title">Tg AI 助手</h2>
-            <small>{available ? "AI 服务已就绪" : "使用指南与本地帮助"}</small>
-          </span>
-        </div>
-        <span className="np-sw-popover__actions tg-assistant-header-actions">
-          <button
-            type="button"
-            className="np-sw-icon-button"
-            aria-label="清空当前对话（不可恢复）"
-            title="清空当前对话（不可恢复）"
-            onClick={() => {
-              assistant.newConversation();
-              setInput("");
-              setSelectedImage(null);
-              setImageError(null);
-              if (imageInputRef.current) imageInputRef.current.value = "";
-            }}
-          >
-            <Trash2 />
-          </button>
-          <button type="button" className="np-sw-icon-button" aria-label="收起 AI 助手" onClick={onClose}><X /></button>
-        </span>
-      </header>
+    <div className="np-hp-assistant tg-assistant">
+      <div className="np-hp-assistant__context" aria-label="AI 可读取的页面内容">
+        <small>{attachContext ? "将附带" : "可附带"}</small>
+        {contextChips.map((chip) => {
+          const Icon = CONTEXT_CHIP_ICONS[chip.id];
+          return (
+            <span
+              key={chip.id}
+              className={attachContext && chip.present ? "is-attached" : undefined}
+              title={chip.value ?? undefined}
+            >
+              <Icon aria-hidden="true" />
+              {chip.label}
+              {chip.value ? <code>{chip.value}</code> : null}
+            </span>
+          );
+        })}
+      </div>
 
       <div
         ref={bodyRef}
-        className="tg-assistant-body"
+        className="np-hp-assistant__log"
         role="log"
         aria-live="polite"
+        aria-label="对话"
         onScroll={(event) => {
           const target = event.currentTarget;
           nearBottomRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 80;
         }}
       >
-        <div className="np-sw-assistant-context tg-assistant-context" aria-label="当前 AI 上下文">
-          {contextLabels.map((label, index) => <span key={label} className={index === 0 ? "is-ready" : ""}><i />{label}</span>)}
-        </div>
-
         {!available && assistant.items.length > 0 ? (
-          <p className="tg-assistant-local-diagnostic">{localDiagnostic}</p>
+          <p className="np-hp-assistant__notice">
+            <Info aria-hidden="true" />
+            <span>{localDiagnostic}</span>
+          </p>
         ) : null}
 
-        <section className="tg-assistant-guide">
-          <button type="button" onClick={() => setGuideOpen((current) => !current)} aria-expanded={guideOpen}>
-            <BookOpen />Tg 逆向设计使用说明<ChevronDown />
-          </button>
-          {guideOpen ? (
-            <div>
-              {assistant.metadataLoading ? <small>正在加载指南…</small> : null}
-              {assistant.guide?.sections.map((section) => (
-                <details key={section.id} open={section.id === "workflow"}>
-                  <summary>{section.title}</summary>
-                  <ul>{section.content.map((text) => <li key={text}>{text}</li>)}</ul>
-                </details>
-              ))}
-              {!assistant.guide && assistant.metadataError ? <p>{assistant.metadataError}</p> : null}
-            </div>
-          ) : null}
-        </section>
-
         {!hasConversationContent ? (
-          <div className="np-sw-assistant-welcome tg-assistant-welcome">
-            <span className="tg-assistant-orb"><Sparkles /></span>
-            <h3><em>你好，</em><br />今天想一起研究什么？</h3>
+          <div className="np-hp-assistant__welcome">
+            <span className="np-hp-assistant__mark" aria-hidden="true"><Sparkles /></span>
+            <strong>我可以帮你分析 Tg 搜索</strong>
             <p>{localDiagnostic}</p>
-            <div className="np-sw-assistant-suggestions tg-assistant-suggestions">
-              {suggestions.map((suggestion) => (
-                <button key={suggestion} type="button" onClick={() => {
-                  setInput(suggestion);
-                  window.requestAnimationFrame(() => inputRef.current?.focus());
-                }}>
-                  <Sparkles />{suggestion}
-                </button>
-              ))}
-            </div>
+            {suggestions.length > 0 ? (
+              <>
+                <h3 className="np-hp-assistant__label" aria-hidden="true">可以这样问</h3>
+                <ul aria-label="可以这样问">
+                  {suggestions.map((suggestion) => (
+                    <li key={suggestion}>
+                      <button type="button" onClick={() => {
+                        setInput(suggestion);
+                        window.requestAnimationFrame(() => inputRef.current?.focus());
+                      }}>
+                        <span>{suggestion}</span>
+                        <ArrowUpRight aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
           </div>
         ) : (
           <div className="tg-assistant-thread">
@@ -703,7 +708,7 @@ export function TgAssistantPanel({
                 <button className="tg-assistant-navigation" key={item.id} type="button" onClick={() => {
                   if (!assistant.runNavigation(item)) setNavigationNotice("页面状态已变化，请重新提出打开面板的请求。");
                 }}>
-                  {item.target === "parameters" ? "打开搜索参数" : "打开候选结果"}
+                  {item.target === "parameters" ? "打开搜索条件" : "打开候选结果"}
                 </button>
               );
             })}
@@ -712,7 +717,7 @@ export function TgAssistantPanel({
         )}
       </div>
 
-      <footer className="tg-assistant-composer">
+      <footer className="np-hp-assistant__composer">
         {assistant.storageWarning ? <p className="tg-assistant-storage-warning">{assistant.storageWarning}</p> : null}
         {!available && assistant.status ? (
           <p className="tg-assistant-unavailable">AI 助手暂不可用，请稍后重试。</p>
@@ -720,32 +725,6 @@ export function TgAssistantPanel({
         {!available && assistant.metadataError ? (
           <p className="tg-assistant-unavailable">{assistant.metadataError}</p>
         ) : null}
-        <div className="tg-assistant-context-toggle">
-          <label>
-            <input
-              type="checkbox"
-              checked={attachContext}
-              disabled={!available}
-              onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                if (checked && assistant.consent !== "granted") {
-                  setConsentOpen(true);
-                } else {
-                  setAttachContext(checked);
-                  assistant.addDivider(checked ? "页面上下文已开启" : "本轮不附带新的页面上下文");
-                }
-              }}
-            />
-            附带当前页面
-          </label>
-          {assistant.consent === "granted" ? (
-            <button type="button" onClick={() => {
-              assistant.setConsent("unknown");
-              assistant.addDivider("页面上下文授权已清除");
-              setAttachContext(false);
-            }}>清除授权</button>
-          ) : null}
-        </div>
         <div className="tg-assistant-input-shell">
           <input
             ref={imageInputRef}
@@ -807,6 +786,39 @@ export function TgAssistantPanel({
           </div>
         </div>
         {imageError ? <p className="tg-assistant-image-error" role="alert">{imageError}</p> : null}
+        <div className="np-hp-assistant__options">
+          <label>
+            <input
+              type="checkbox"
+              checked={attachContext}
+              disabled={!available}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                if (checked && assistant.consent !== "granted") {
+                  setConsentOpen(true);
+                } else {
+                  setAttachContext(checked);
+                  assistant.addDivider(checked ? "页面上下文已开启" : "本轮不附带新的页面上下文");
+                }
+              }}
+            />
+            附带当前页面
+          </label>
+          <span className="tg-assistant-options__end">
+            {assistant.consent === "granted" ? (
+              <button type="button" className="np-hp-link" onClick={() => {
+                assistant.setConsent("unknown");
+                assistant.addDivider("页面上下文授权已清除");
+                setAttachContext(false);
+              }}>清除授权</button>
+            ) : null}
+            {hasConversationContent ? (
+              <button type="button" className="np-hp-link" title="清空当前对话，不可恢复" onClick={clearConversation}>清空对话</button>
+            ) : (
+              <span>Enter 发送，Shift + Enter 换行</span>
+            )}
+          </span>
+        </div>
       </footer>
 
       {consentOpen ? (
@@ -819,6 +831,6 @@ export function TgAssistantPanel({
           </div>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

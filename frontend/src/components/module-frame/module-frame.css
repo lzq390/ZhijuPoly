@@ -226,6 +226,11 @@
   overflow: hidden;
 }
 
+/* Inactive tabs stay mounted but out of view. */
+.np-module-dock > .np-module-dock__body[hidden] {
+  display: none;
+}
+
 .np-module-dock__header {
   display: flex;
   flex: none;
@@ -236,6 +241,9 @@
 }
 
 .np-module-dock__header h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   color: #101828;
   font-family: var(--font-body);
@@ -245,57 +253,11 @@
   outline: none;
 }
 
-/* Tabs read as the platform's segmented switch: a sunken track, the current tab raised. */
-.np-module-dock__tabs {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: #f1f4f8;
-  box-shadow: inset 0 0 0 1px #e4e8ef;
-}
-
-.np-module-dock__tabs button {
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 7px;
-  color: #5f6b80;
-  background: transparent;
-  font: 500 13px / 1 var(--font-body);
-  cursor: pointer;
-}
-
-.np-module-dock__tabs button svg {
-  width: 14px;
-  height: 14px;
+.np-module-dock__header h2 svg {
+  width: 15px;
+  height: 15px;
   flex: none;
-}
-
-.np-module-dock__tabs button:hover:not(.is-active) {
-  color: #101a2e;
-}
-
-.np-module-dock__tabs button.is-active {
-  color: #101a2e;
-  background: #fff;
-  box-shadow: 0 0 0 1px #e4e8ef, 0 1px 2px rgba(16, 26, 46, 0.12);
-}
-
-.np-module-dock__tabs button.is-active svg {
   color: var(--np-theme-blue, #2563eb);
-}
-
-.np-module-dock__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
 }
 
 .np-module-dock__close {
@@ -366,15 +328,9 @@
     font-size: 18px;
   }
 
-  .np-module-dock__tabs button {
-    height: 36px;
-    padding: 0 16px;
-    font-size: 16px;
-  }
-
-  .np-module-dock__tabs button svg {
-    width: 18px;
-    height: 18px;
+  .np-module-dock__header h2 svg {
+    width: 19px;
+    height: 19px;
   }
 
   .np-module-dock__close {

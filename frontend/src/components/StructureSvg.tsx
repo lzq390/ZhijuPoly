@@ -8,6 +8,12 @@ type StructureSvgProps = {
   imageClassName?: string;
   fillContainer?: boolean;
   transparentBackground?: boolean;
+  /**
+   * Crop the empty bands above and below the drawing. The canvas width is kept, so the
+   * drawing never grows past what fitting the original canvas to the width would give.
+   * Needs layout (getBBox); where that is missing the SVG is left as it is.
+   */
+  cropToDrawingHeight?: boolean;
 };
 
 function parseSvgLength(value: string | null) {
@@ -19,6 +25,62 @@ function parseSvgLength(value: string | null) {
 function isWhiteSvgFill(value: string) {
   const normalized = value.toLowerCase().replace(/\s+/g, "");
   return ["white", "#fff", "#ffffff", "rgb(255,255,255)", "rgba(255,255,255,1)"].includes(normalized);
+}
+
+function readCanvas(root: Element) {
+  const viewBox = (root.getAttribute("viewBox") ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+    .filter(Number.isFinite);
+  return {
+    x: viewBox.length === 4 ? viewBox[0] : 0,
+    y: viewBox.length === 4 ? viewBox[1] : 0,
+    width: viewBox.length === 4 ? viewBox[2] : parseSvgLength(root.getAttribute("width")),
+    height: viewBox.length === 4 ? viewBox[3] : parseSvgLength(root.getAttribute("height"))
+  };
+}
+
+/** Margin kept around the drawing when cropping, in SVG user units. */
+const CROP_MARGIN = 6;
+
+function cropStructureSvgToDrawingHeight(svg: string) {
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined" || typeof document === "undefined") {
+    return svg;
+  }
+  const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+  const root = parsed.documentElement;
+  if (root.localName !== "svg" || parsed.querySelector("parsererror")) return svg;
+  const canvas = readCanvas(root);
+  if (canvas.width == null || canvas.height == null) return svg;
+
+  // Measure a copy off screen; a drawing still on a full-canvas background measures as the whole canvas.
+  const probe = document.importNode(root, true) as unknown as SVGGraphicsElement;
+  if (typeof probe.getBBox !== "function") return svg;
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:-10000px;top:0;visibility:hidden;pointer-events:none";
+  host.appendChild(probe);
+  document.body.appendChild(host);
+  let box: { y: number; height: number } | null = null;
+  try {
+    box = probe.getBBox();
+  } catch {
+    box = null;
+  } finally {
+    host.remove();
+  }
+  if (!box || !(box.height > 0)) return svg;
+
+  const top = Math.max(canvas.y, box.y - CROP_MARGIN);
+  const bottom = Math.min(canvas.y + canvas.height, box.y + box.height + CROP_MARGIN);
+  const height = Math.round((bottom - top) * 100) / 100;
+  if (!(height > 0) || height >= canvas.height - 1) return svg;
+
+  const unit = /px\s*$/i.test(root.getAttribute("height") ?? "") ? "px" : "";
+  root.setAttribute("viewBox", `${canvas.x} ${Math.round(top * 100) / 100} ${canvas.width} ${height}`);
+  root.setAttribute("width", `${canvas.width}${unit}`);
+  root.setAttribute("height", `${height}${unit}`);
+  return new XMLSerializer().serializeToString(root);
 }
 
 function makeStructureSvgBackgroundTransparent(svg: string) {
@@ -38,15 +100,12 @@ function makeStructureSvgBackgroundTransparent(svg: string) {
   const fill = background.getAttribute("fill") ?? styleFill;
   if (!isWhiteSvgFill(fill)) return svg;
 
-  const viewBox = (root.getAttribute("viewBox") ?? "")
-    .trim()
-    .split(/[\s,]+/)
-    .map(Number)
-    .filter(Number.isFinite);
-  const canvasX = viewBox.length === 4 ? viewBox[0] : 0;
-  const canvasY = viewBox.length === 4 ? viewBox[1] : 0;
-  const canvasWidth = viewBox.length === 4 ? viewBox[2] : parseSvgLength(root.getAttribute("width"));
-  const canvasHeight = viewBox.length === 4 ? viewBox[3] : parseSvgLength(root.getAttribute("height"));
+  const {
+    x: canvasX,
+    y: canvasY,
+    width: canvasWidth,
+    height: canvasHeight
+  } = readCanvas(root);
   const rectX = parseSvgLength(background.getAttribute("x")) ?? 0;
   const rectY = parseSvgLength(background.getAttribute("y")) ?? 0;
   const rectWidth = parseSvgLength(background.getAttribute("width"));
@@ -76,15 +135,17 @@ export function StructureSvg({
   className,
   imageClassName,
   fillContainer = false,
-  transparentBackground = false
+  transparentBackground = false,
+  cropToDrawingHeight = false
 }: StructureSvgProps) {
   const src = useMemo(() => {
     const trimmedSvg = svg.trim();
-    const renderedSvg = transparentBackground
+    let renderedSvg = transparentBackground
       ? makeStructureSvgBackgroundTransparent(trimmedSvg)
       : trimmedSvg;
+    if (cropToDrawingHeight) renderedSvg = cropStructureSvgToDrawingHeight(renderedSvg);
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderedSvg)}`;
-  }, [svg, transparentBackground]);
+  }, [svg, transparentBackground, cropToDrawingHeight]);
 
   return (
     <div className={cn(fillContainer && "relative", className)}>

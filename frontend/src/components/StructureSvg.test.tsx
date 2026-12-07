@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { StructureSvg } from "./StructureSvg";
 
 const RDKIT_SVG = `<?xml version="1.0"?>
@@ -49,5 +49,27 @@ describe("StructureSvg", () => {
     expect(screen.getByRole("img").classList.contains("h-full")).toBe(true);
     expect(screen.getByRole("img").classList.contains("h-auto")).toBe(false);
     expect(screen.getByRole("img").classList.contains("absolute")).toBe(true);
+  });
+
+  it("crops the empty bands above and below the drawing, keeping the canvas width", () => {
+    const prototype = window.SVGElement.prototype as unknown as { getBBox?: () => DOMRect };
+    const original = prototype.getBBox;
+    prototype.getBBox = vi.fn(() => ({ x: 10, y: 60, width: 300, height: 90 }) as DOMRect);
+    try {
+      render(<StructureSvg svg={RDKIT_SVG} transparentBackground cropToDrawingHeight />);
+      const source = decodedImageSource();
+      expect(source).toContain('viewBox="0 54 320 102"');
+      expect(source).toContain('width="320px"');
+      expect(source).toContain('height="102px"');
+    } finally {
+      if (original) prototype.getBBox = original;
+      else delete prototype.getBBox;
+    }
+  });
+
+  it("leaves the SVG alone where it cannot be measured", () => {
+    render(<StructureSvg svg={RDKIT_SVG} transparentBackground cropToDrawingHeight />);
+
+    expect(decodedImageSource()).toContain('viewBox="0 0 320 220"');
   });
 });

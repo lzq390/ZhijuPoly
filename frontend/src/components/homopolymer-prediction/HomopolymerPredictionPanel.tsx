@@ -57,7 +57,10 @@ type HomopolymerPredictionPanelProps = {
   loading: boolean;
   error: string | null;
   hasAttempt: boolean;
-  structureMissing: boolean;
+  /** The run is not possible right now (e.g. the SMILES draft does not parse); runHint says why. */
+  runBlocked: boolean;
+  /** Shown under the run button: why it is blocked, or why the last attempt was not sent. */
+  runHint: string | null;
   latestRun: PredictionRun | null;
   /** 1-based position of the displayed run within this session. */
   runNumber: number;
@@ -454,7 +457,8 @@ export function HomopolymerPredictionPanel({
   loading,
   error,
   hasAttempt,
-  structureMissing,
+  runBlocked,
+  runHint,
   latestRun,
   runNumber,
   runs,
@@ -470,6 +474,7 @@ export function HomopolymerPredictionPanel({
 }: HomopolymerPredictionPanelProps) {
   const selectionId = useId();
   const resultsTitleId = useId();
+  const runHintId = useId();
   const [resultsScrolled, setResultsScrolled] = useState(false);
   const selected = new Set(selectedProperties);
   const summary = selectionSummary(selectedProperties);
@@ -594,7 +599,8 @@ export function HomopolymerPredictionPanel({
             type="submit"
             className="np-hp-primary"
             aria-busy={loading}
-            disabled={selectedProperties.length === 0}
+            disabled={selectedProperties.length === 0 || runBlocked}
+            aria-describedby={runHint ? runHintId : undefined}
             title="快捷键 Ctrl + Enter"
             aria-keyshortcuts="Control+Enter Meta+Enter"
           >
@@ -605,8 +611,8 @@ export function HomopolymerPredictionPanel({
               <kbd><CornerDownLeft /></kbd>
             </span>
           </button>
-          {structureMissing ? (
-            <p className="np-hp-hint" role="alert">请先在左侧画出结构，或在 SMILES 框中输入结构。</p>
+          {runHint ? (
+            <p id={runHintId} className="np-hp-hint" role="alert">{runHint}</p>
           ) : null}
         </div>
       </form>

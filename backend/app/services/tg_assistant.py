@@ -35,7 +35,7 @@ from app.services.smiles_utils import standardize_smiles
 
 
 logger = logging.getLogger(__name__)
-TG_GUIDE_VERSION = 3
+TG_GUIDE_VERSION = 4
 TG_CONTEXT_MAX_BYTES = 48 * 1024
 TG_REASONING_SUMMARY_MAX_CHARS = 4000
 TG_INTENT_MAX_OUTPUT_TOKENS = 1600
@@ -96,8 +96,8 @@ TG_GUIDE = TgAssistantGuideResponse(
             content=[
                 "在画布中绘制、导入结构，或直接在下方 SMILES 输入框中输入；停止输入后会自动校验并同步到画板。",
                 "也可先在画板中完成编辑，再点击“生成 SMILES”把画板结构同步回输入框。",
-                "打开搜索参数，填写目标 Tg、相似度阈值和候选数量。",
-                "点击搜索；完成后在候选结果中查看接近目标 Tg 的结构。",
+                "在右侧“搜索条件”中填写目标 Tg、相似度阈值和候选数量。",
+                "点击“运行搜索”或按 Ctrl/⌘ + Enter；完成后在下方“候选结果”中查看接近目标 Tg 的结构。",
             ],
         ),
         TgAssistantGuideSection(
@@ -114,7 +114,7 @@ TG_GUIDE = TgAssistantGuideResponse(
             title="结果解读",
             content=[
                 "Tg 差越小，候选 Tg 越接近目标值；结构相似度越高，候选与当前结构越接近。",
-                "候选卡会展示聚合物结构、单体信息和其他可用字段。",
+                "每个候选显示聚合物结构、聚合物 SMILES、Tg、与目标差和相似度；与目标差带正负号，正数表示高于目标。展开“单体信息”可查看单体。",
                 "修改结构或参数后，已有结果仍对应上一次搜索；请重新搜索获得新结果。",
             ],
         ),

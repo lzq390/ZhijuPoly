@@ -30,14 +30,16 @@ const SECTION_IDS = {
   keys: "np-hp-help-keys"
 } as const;
 
-const INPUT_WAYS: readonly { Icon: LucideIcon; title: string; text: ReactNode }[] = [
+/** The four ways to put a structure on the canvas; shared by the precision pages' help. */
+export const STRUCTURE_INPUT_WAYS: readonly { Icon: LucideIcon; title: string; text: ReactNode }[] = [
   { Icon: Pencil, title: "画板绘制", text: <>直接在画板上画，用 <code>*</code> 原子标出连接点</> },
   { Icon: Type, title: "粘贴 SMILES", text: "在画板下方的 SMILES 框输入，画板随之更新" },
   { Icon: ImagePlus, title: "导入图片", text: "识别结构图片，载入后可以继续修改" },
   { Icon: Library, title: "示例与我的结构", text: "从“示例”或“我的结构”载入已有结构" }
 ];
 
-function HelpSection({
+/** One help card: a heading with a glyph, then its content. */
+export function HelpSection({
   id,
   icon: Icon,
   title,
@@ -110,7 +112,7 @@ export function HomopolymerPredictionHelp({ structureFactsId = "np-hp-help-struc
 
       <HelpSection id={SECTION_IDS.input} icon={Hexagon} title="输入结构">
         <ul className="np-hp-help__ways">
-          {INPUT_WAYS.map(({ Icon, title, text }) => (
+          {STRUCTURE_INPUT_WAYS.map(({ Icon, title, text }) => (
             <li key={title}>
               <Icon aria-hidden="true" />
               <b>{title}</b>

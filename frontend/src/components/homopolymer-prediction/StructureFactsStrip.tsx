@@ -1,5 +1,5 @@
 import { AlertTriangle, Info } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { StructureDescriptorResponse } from "../../types";
 import {
   STRUCTURE_FACTS,
@@ -46,12 +46,40 @@ export function StructureFactsStrip({ state, onOpenHelp }: StructureFactsStripPr
   );
 }
 
+/**
+ * When the row wraps, the fact that ends a line hides its trailing rule, so the next line does not read
+ * "| 连接点 2". CSS cannot tell where a line ends, so measure it after layout. The rule only turns invisible,
+ * so marking never changes the wrap it measured. Returns one flag per fact ("1" = ends its line).
+ */
+function useLineEnds(listRef: React.RefObject<HTMLUListElement | null>, content: unknown) {
+  const [ends, setEnds] = useState("");
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    function measure() {
+      const items = Array.from(list!.children) as HTMLElement[];
+      const next = items
+        .map((item, index) => (items[index + 1] && items[index + 1].offsetTop > item.offsetTop + 2 ? "1" : "0"))
+        .join("");
+      setEnds((current) => (current === next ? current : next));
+    }
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [listRef, content]);
+  return ends;
+}
+
 function FactList({ descriptors }: { descriptors: StructureDescriptorResponse }) {
   const baseId = useId();
+  const listRef = useRef<HTMLUListElement | null>(null);
   const [openKey, setOpenKey] = useState<StructureFactKey | null>(null);
   const warning = attachmentPointWarning(descriptors.attachment_point_count);
+  const lineEnds = useLineEnds(listRef, descriptors);
   return (
-    <ul className="np-hp-facts__list">
+    <ul ref={listRef} className="np-hp-facts__list">
       {STRUCTURE_FACTS.map((fact, index) => {
         const value = formatStructureFact(fact.key, descriptors);
         const flagged = fact.key === "attachment_point_count" && warning !== null;
@@ -60,7 +88,7 @@ function FactList({ descriptors }: { descriptors: StructureDescriptorResponse })
         return (
           <li
             key={fact.key}
-            className={`np-hp-fact${flagged ? " is-warning" : ""}${openKey === fact.key ? " is-open" : ""}${edge}`}
+            className={`np-hp-fact${flagged ? " is-warning" : ""}${openKey === fact.key ? " is-open" : ""}${edge}${lineEnds[index] === "1" ? " is-line-end" : ""}`}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpenKey(null);
             }}

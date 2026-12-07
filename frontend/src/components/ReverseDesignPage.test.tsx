@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StructureWorkspaceContext } from "../types";
 import type { TgAssistantSession } from "../hooks/useTgAssistant";
+import { REVERSE_DESIGN_DEMO_SMILES } from "../constants/reverseDesignDefaults";
 import { getTgAssistantSuggestions, ReverseDesignPage } from "./ReverseDesignPage";
 
 describe("Tg assistant contextual recommendations", () => {
@@ -203,13 +204,14 @@ afterEach(() => {
 });
 
 describe("ReverseDesignPage production workbench", () => {
-  it("reuses the structure workbench shell and all shared toolbar controls", () => {
+  it("reuses the structure workbench canvas inside the shared precision layout", () => {
     const view = render(
       <ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={makeAssistant()} />
     );
     const title = screen.getByRole("heading", { name: "Tg 逆向设计" });
 
     expect(view.container.firstElementChild?.classList.contains("np-structure-workbench")).toBe(true);
+    expect(view.container.firstElementChild?.classList.contains("np-precision")).toBe(true);
     expect(title.parentElement?.classList.contains("np-module-page-header")).toBe(true);
     expect(title.closest(".np-module-page-body")).toBeNull();
     expect(screen.getByRole("button", { name: "加载示例" }).getAttribute("data-workbench-tool")).toBe("load");
@@ -217,13 +219,35 @@ describe("ReverseDesignPage production workbench", () => {
     expect(screen.getByRole("button", { name: "清空画布" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "生成SMILES" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "3D构象" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "搜索参数" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "AI 助手" })).toBeTruthy();
-
     expect(document.querySelector("[data-structure-editor]")).not.toBeNull();
+
+    // Conditions and results sit in the panel beside the canvas: no popover, no drawer.
+    const panel = screen.getByRole("complementary", { name: "Tg 候选搜索" });
+    expect(within(panel).getByRole("heading", { name: "搜索条件" })).toBeTruthy();
+    expect((within(panel).getByRole("spinbutton", { name: /目标 Tg/ }) as HTMLInputElement).value).toBe("450");
+    expect((within(panel).getByRole("spinbutton", { name: /相似度阈值/ }) as HTMLInputElement).value).toBe("0.7");
+    expect((within(panel).getByRole("spinbutton", { name: /候选数量/ }) as HTMLInputElement).value).toBe("200");
+    expect(within(panel).getByRole("heading", { name: /候选结果/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "搜索参数" })).toBeNull();
+    expect(document.querySelector(".np-sw-drawer")).toBeNull();
   });
 
-  it("opens the AI assistant in the module dock, alongside parameters and results", async () => {
+  it("reads each condition's one-line explanation as the field's description, not part of its name", () => {
+    render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={makeAssistant()} />);
+    const panel = screen.getByRole("complementary", { name: "Tg 候选搜索" });
+    const fields = [
+      [/目标 Tg/, "希望候选接近的玻璃化转变温度。"],
+      [/相似度阈值/, "只保留与参考结构相似度不低于这个值的候选。"],
+      [/候选数量/, "最多返回多少个候选，找够即停止搜索。"]
+    ] as const;
+    for (const [name, help] of fields) {
+      expect(within(panel).getByRole("spinbutton", { name, description: new RegExp(help) })).toBeTruthy();
+      expect(within(panel).queryByRole("spinbutton", { name: new RegExp(help) })).toBeNull();
+    }
+  });
+
+  it("opens the AI assistant in the module dock, alongside the conditions and results", async () => {
     const assistant = makeAssistant();
     assistant.status = { ...assistant.status!, enabled: true, configured: true };
     render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={assistant} />);
@@ -231,19 +255,16 @@ describe("ReverseDesignPage production workbench", () => {
     const trigger = screen.getByRole("button", { name: "AI 助手" });
     expect(trigger.closest(".np-module-tools")).not.toBeNull();
     expect(trigger.closest("[data-workbench-tool]")).toBeNull();
-    const dock = document.getElementById("tg-assistant-panel") as HTMLElement;
+    const dock = document.querySelector(".np-tg-dock") as HTMLElement;
     expect(dock.closest(".np-module-frame")).not.toBeNull();
     expect(dock.hidden).toBe(true);
 
     fireEvent.click(trigger);
     expect(dock.hidden).toBe(false);
     expect(trigger.getAttribute("aria-pressed")).toBe("true");
-    expect(within(dock).getByRole("heading", { name: "Tg AI 助手" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "搜索参数" }));
-    const parameterPanel = document.getElementById("tg-parameter-panel");
-    expect(parameterPanel?.getAttribute("aria-hidden")).toBe("false");
-    expect(dock.hidden).toBe(false);
+    expect(within(dock).getByRole("heading", { level: 2, name: "AI 助手" })).toBeTruthy();
+    expect(within(dock).queryByRole("tab")).toBeNull();
+    expect(trigger.getAttribute("aria-controls")).toBe(dock.id);
 
     fireEvent.click(screen.getByRole("button", { name: "运行搜索" }));
     await waitFor(() => {
@@ -255,13 +276,22 @@ describe("ReverseDesignPage production workbench", () => {
       });
     });
     expect(mocks.setFeedback).toHaveBeenCalledWith(null);
-    expect(document.querySelector(".np-tg-results-drawer")?.getAttribute("aria-hidden")).toBe("false");
-    expect(parameterPanel?.getAttribute("aria-hidden")).toBe("true");
     expect(dock.hidden).toBe(false);
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索参数" }));
-    expect(parameterPanel?.getAttribute("aria-hidden")).toBe("false");
-    expect(document.querySelector(".np-tg-results-drawer")?.getAttribute("aria-hidden")).toBe("false");
+  it("runs the search with Ctrl or Command + Enter, but not from inside the assistant", async () => {
+    const assistant = makeAssistant();
+    assistant.status = { ...assistant.status!, enabled: true, configured: true };
+    render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={assistant} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "AI 助手" }));
+    const dock = document.querySelector(".np-tg-dock") as HTMLElement;
+    fireEvent.keyDown(within(dock).getByRole("textbox", { name: "发送给 AI 助手的消息" }), { key: "Enter", ctrlKey: true });
+    await Promise.resolve();
+    expect(mocks.submit).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: /目标 Tg/ }), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
   });
 
   it("keeps the assistant draft while the dock is closed and returns focus on Escape", async () => {
@@ -271,7 +301,7 @@ describe("ReverseDesignPage production workbench", () => {
     const trigger = screen.getByRole("button", { name: "AI 助手" });
     fireEvent.click(trigger);
 
-    const dock = document.getElementById("tg-assistant-panel") as HTMLElement;
+    const dock = document.querySelector(".np-tg-dock") as HTMLElement;
     const input = within(dock).getByRole("textbox", { name: "发送给 AI 助手的消息" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "把目标 Tg 设为 420" } });
     input.focus();
@@ -284,7 +314,46 @@ describe("ReverseDesignPage production workbench", () => {
     fireEvent.click(trigger);
     expect((within(dock).getByRole("textbox", { name: "发送给 AI 助手的消息" }) as HTMLTextAreaElement).value)
       .toBe("把目标 Tg 设为 420");
-    fireEvent.click(within(dock).getByRole("button", { name: "收起 AI 助手" }));
+    fireEvent.click(within(dock).getByRole("button", { name: "关闭AI 助手" }));
+    expect(dock.hidden).toBe(true);
+  });
+
+  it("opens the usage help from the header, after the recording entry, in the same dock", () => {
+    const assistant = makeAssistant();
+    render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={assistant} />);
+
+    const tools = Array.from(document.querySelectorAll<HTMLElement>(".np-module-tools [data-module-tool]"))
+      .map((button) => button.dataset.moduleTool);
+    expect(tools).toEqual(["assistant", "help"]);
+
+    const help = screen.getByRole("button", { name: "使用说明" });
+    // The help's own index also has an "AI 助手" entry, so address the header tool directly.
+    const ai = document.querySelector<HTMLElement>('[data-module-tool="assistant"]')!;
+    fireEvent.click(help);
+    const dock = document.querySelector(".np-tg-dock") as HTMLElement;
+    expect(dock.hidden).toBe(false);
+    expect(help.getAttribute("aria-pressed")).toBe("true");
+    // The header buttons choose the panel; the dock only names it.
+    expect(within(dock).queryByRole("tablist")).toBeNull();
+    expect(within(dock).getByRole("heading", { level: 2, name: "使用说明" })).toBeTruthy();
+    expect(within(dock).getByRole("heading", { name: "搜索条件" })).toBeTruthy();
+    expect(within(dock).getByRole("heading", { name: "结构信息" })).toBeTruthy();
+
+    fireEvent.click(ai);
+    expect(ai.getAttribute("aria-pressed")).toBe("true");
+    expect(help.getAttribute("aria-pressed")).toBe("false");
+
+    // Switching panels keeps the assistant mounted, so an unsent question survives a look at the help.
+    fireEvent.change(within(dock).getByRole("textbox", { name: "发送给 AI 助手的消息" }), {
+      target: { value: "相似度阈值该设多少？" }
+    });
+    fireEvent.click(help);
+    expect(within(dock).queryByRole("textbox", { name: "发送给 AI 助手的消息" })).toBeNull();
+    fireEvent.click(ai);
+    expect((within(dock).getByRole("textbox", { name: "发送给 AI 助手的消息" }) as HTMLTextAreaElement).value)
+      .toBe("相似度阈值该设多少？");
+
+    fireEvent.click(ai);
     expect(dock.hidden).toBe(true);
   });
 
@@ -453,7 +522,6 @@ describe("ReverseDesignPage production workbench", () => {
     expect(screen.getByRole("alert").textContent).toContain("原画板未修改");
     expect((screen.getByRole("button", { name: "3D构象" }) as HTMLButtonElement).disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索参数" }));
     expect((screen.getByRole("button", { name: "运行搜索" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -461,7 +529,12 @@ describe("ReverseDesignPage production workbench", () => {
     render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={makeAssistant()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "加载示例" }));
-    await waitFor(() => expect(mocks.loadStructure).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("menuitem", { name: /演示 PI/ }));
+    // The demo loads its folded layout first; the SMILES stays the structure.
+    await waitFor(() => expect(mocks.loadStructure).toHaveBeenCalledWith(
+      REVERSE_DESIGN_DEMO_SMILES,
+      { molfile: expect.stringContaining("V2000") }
+    ));
     fireEvent.click(screen.getByRole("button", { name: "清空画布" }));
     await waitFor(() => expect(mocks.clearCanvas).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "生成SMILES" }));

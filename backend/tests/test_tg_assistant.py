@@ -155,7 +155,7 @@ def test_tg_status_and_guide_do_not_require_feature_enablement() -> None:
     assert guide.status_code == 200
     payload = guide.json()
     assert payload["module"] == "reverseDesign"
-    assert payload["version"] == 3
+    assert payload["version"] == 4
     assert payload["language"] == "zh-CN"
     guide_text = json.dumps(payload, ensure_ascii=False)
     assert [section["title"] for section in payload["sections"]] == [
@@ -224,7 +224,7 @@ def test_tg_stream_sends_meta_before_worker_events(monkeypatch: pytest.MonkeyPat
     assert response.text.index("event: meta") < response.text.index("event: token")
     assert response.text.count("event: done") == 1
     meta = json.loads(response.text.split("data: ", 1)[1].split("\n", 1)[0])
-    assert meta["guide_version"] == 3
+    assert meta["guide_version"] == 4
     assert meta["context_attached"] is True
     assert meta["context_trimmed"] == []
     assert meta["image_attached"] is False

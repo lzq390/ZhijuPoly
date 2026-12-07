@@ -49,7 +49,7 @@ type StructureCanvasSurfaceProps = {
   onToggle3D: () => void | Promise<unknown>;
   onSmilesDraftChange?: (value: string) => void;
   /** Optional guidance over an empty 2D canvas; `load` writes a structure through the normal mutation path. */
-  emptyState?: (load: (smiles: string) => void) => ReactNode;
+  emptyState?: (load: (smiles: string, molfile?: string) => void) => ReactNode;
   /** Optional row under the SMILES field, inside the same surface. */
   footer?: ReactNode;
   /** Render 清空画布 after the other tools, so focus order matches a layout that shows it last. */
@@ -60,7 +60,15 @@ type StructureCanvasSurfaceProps = {
   examples?: readonly StructureExample[];
 };
 
-export type StructureExample = { id: string; label: string; description: string; smiles: string; image?: string };
+export type StructureExample = {
+  id: string;
+  label: string;
+  description: string;
+  smiles: string;
+  image?: string;
+  /** Optional 2D layout for the canvas (see loadStructure); the SMILES remains the structure. */
+  molfile?: string;
+};
 
 /** A small menu of starting structures; shares the page's popover menu behaviour. */
 function ExampleMenu({
@@ -72,7 +80,7 @@ function ExampleMenu({
   examples: readonly StructureExample[];
   busy: boolean;
   disabled: boolean;
-  onPick: (smiles: string) => void;
+  onPick: (example: StructureExample) => void;
 }) {
   const menu = usePopoverMenu();
 
@@ -103,7 +111,7 @@ function ExampleMenu({
               className="np-pop__item"
               onClick={() => {
                 menu.close();
-                onPick(example.smiles);
+                onPick(example);
               }}
             >
               {example.image ? <img className="np-pop__thumb" src={example.image} alt="" /> : null}
@@ -213,6 +221,9 @@ export function StructureCanvasSurface({
   useKetcherPopoverPlacement(stageRef);
   const mutate = (action: () => void | Promise<unknown>, writesEditor = true) =>
     runCanvasMutation(structure, canvas, action, writesEditor);
+  // An example with a prepared layout loads that molfile first (see loadStructure); others load the SMILES.
+  const loadExample = (smiles: string, molfile?: string) =>
+    molfile ? canvas.loadStructure(smiles, { molfile }) : canvas.loadStructure(smiles);
   const showEmptyState = Boolean(emptyState) && canvas.isEditorReady && !canvas.isFlipped &&
     !structure.smiles.trim() && !canvas.smilesDraft.trim() && !canvas.isLoadingStructure;
 
@@ -261,7 +272,9 @@ export function StructureCanvasSurface({
               examples={examples}
               busy={canvas.isLoadingStructure}
               disabled={operationBusy}
-              onPick={(smiles) => { if (requestServiceAccess()) void mutate(() => canvas.loadStructure(smiles)); }}
+              onPick={(example) => {
+                if (requestServiceAccess()) void mutate(() => loadExample(example.smiles, example.molfile));
+              }}
             />
           ) : (
             <ToolButton
@@ -360,7 +373,9 @@ export function StructureCanvasSurface({
               disabled={Boolean(structure.workspace.getSnapshot().documentBusy) || canvas.isLoadingStructure || canvas.isClearing || canvas.isImportingImage || canvas.smilesDraftState === "syncing"}
               overlay={showEmptyState && emptyState ? (
                 <div className="np-sw-empty-state">
-                  {emptyState((smiles) => { if (requestServiceAccess()) void mutate(() => canvas.loadStructure(smiles)); })}
+                  {emptyState((smiles, molfile) => {
+                    if (requestServiceAccess()) void mutate(() => loadExample(smiles, molfile));
+                  })}
                 </div>
               ) : null} />
           </div>

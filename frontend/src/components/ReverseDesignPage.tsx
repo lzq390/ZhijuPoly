@@ -1,20 +1,21 @@
 import { requestServiceAccess } from "../auth/guestAccess";
 import { BrowsingRecordingControls } from "./browsing-recording/BrowsingRecording";
 import { ModulePageHeader } from "./ModulePageHeader";
-import { SlidersHorizontal, Sparkles } from "lucide-react";
+import { BookOpen, Hexagon, Sparkles } from "lucide-react";
 import {
   forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
-  type CSSProperties
+  type FormEvent,
+  type MouseEvent
 } from "react";
-import { ModalFocusSuspendedContext } from "../hooks/useModalFocus";
 import { ModuleDock } from "./module-frame/ModuleDock";
 import { ModuleTools } from "./module-frame/ModuleTools";
-import { TgAssistantPanel } from "./TgAssistantPanel";
+import { TgAssistantPanel, type TgAssistantContextChip } from "./TgAssistantPanel";
 import { REVERSE_DESIGN_DEMO_SMILES } from "../constants/reverseDesignDefaults";
 import type { TgAssistantSession } from "../hooks/useTgAssistant";
 import { useReverseDesign } from "../hooks/useReverseDesign";
@@ -30,14 +31,16 @@ import type {
   TgAssistantPageContext
 } from "../types";
 import "../styles/structure-workbench.css";
+import "../styles/precision-workbench.css";
 import "../styles/reverse-design.css";
 import "../styles/tg-reverse-design-workbench.css";
 import type { StructureCanvasOwnerHandle } from "./StructureWorkbenchPage";
-import { ReverseDesignDrawer } from "./reverse-design/ReverseDesignDrawer";
-import {
-  ReverseDesignUtilityPanels,
-  type ReverseDesignOpenPanel
-} from "./reverse-design/ReverseDesignUtilityPanels";
+import { TG_STRUCTURE_EXAMPLES } from "./reverse-design/examples";
+import { ReverseDesignPanel } from "./reverse-design/ReverseDesignPanel";
+import { TG_STRUCTURE_FACTS_HELP_ID, TgReverseDesignHelp } from "./reverse-design/TgReverseDesignHelp";
+import { StructureFactsStrip } from "./homopolymer-prediction/StructureFactsStrip";
+import { displaySmiles, withDisplayMinus } from "./homopolymer-prediction/predictionFormat";
+import { useStructureDescriptors } from "./homopolymer-prediction/useStructureDescriptors";
 import { StructureCanvasSurface } from "./structure-workbench/StructureCanvasSurface";
 
 type ReverseDesignPageProps = {
@@ -189,84 +192,89 @@ export const ReverseDesignPage = forwardRef<
   ReverseDesignPageProps
 >(function ReverseDesignPage({ structure, onOpenKnowledge, assistant }, forwardedRef) {
   const reverseDesign = useReverseDesign();
-  const [openPanel, setOpenPanel] = useState<ReverseDesignOpenPanel>(null);
-  // The assistant lives in the module dock, independent of the canvas parameter popover.
-  const [assistantOpen, setAssistantOpen] = useState(false);
+  // The assistant and the usage help share the module dock; conditions and results stay beside the canvas.
+  const [dockOpen, setDockOpen] = useState(false);
+  const [dockTab, setDockTab] = useState<"assistant" | "help">("assistant");
+  const [helpTarget, setHelpTarget] = useState<string | null>(null);
   const [hasActivated3D, setHasActivated3D] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [hasRun, setHasRun] = useState(false);
-  const [drawerWidth, setDrawerWidth] = useState(380);
   const [resultPage, setResultPage] = useState(1);
-  const parameterPanelRef = useRef<HTMLElement | null>(null);
-  const parameterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
+  const resultsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const assistantButtonRef = useRef<HTMLButtonElement | null>(null);
-  const restoreFocusFrameRef = useRef<number | null>(null);
+  const helpButtonRef = useRef<HTMLButtonElement | null>(null);
+  const dockTriggerRef = useRef<HTMLElement | null>(null);
+  const dockId = useId();
   const revisionRef = useRef(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-tg`);
   const lastCanvasRevisionRef = useRef<string | null>(null);
 
   const handleStructureChanged = useCallback(() => {
     revisionRef.current = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-structure`;
     reverseDesign.reset();
-    setHasRun(false);
-    setDrawerOpen(false);
     setResultPage(1);
     assistant.addDivider("结构已变化");
   }, [assistant, reverseDesign]);
 
   const canvas = useTgStructureCanvas({ structure, onStructureChanged: handleStructureChanged });
+  // Facts follow the committed structure; a SMILES draft that failed to parse already explains itself.
+  const descriptorState = useStructureDescriptors(canvas.smilesDraftState === "error" ? "" : structure.smiles);
 
   function markAssistantRevision(label: string) {
     revisionRef.current = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${label}`;
   }
 
-  const closePanel = useCallback((restoreFocus = true) => {
-    const panel = openPanel;
-    setOpenPanel(null);
-    if (!panel || !restoreFocus) return;
-    if (restoreFocusFrameRef.current !== null) {
-      window.cancelAnimationFrame(restoreFocusFrameRef.current);
-    }
-    restoreFocusFrameRef.current = window.requestAnimationFrame(() => {
-      restoreFocusFrameRef.current = null;
-      parameterButtonRef.current?.focus();
-    });
-  }, [openPanel]);
-
+  // Ctrl/⌘ + Enter runs the search from anywhere on the page, as on the other precision pages.
   useEffect(() => {
-    return () => {
-      if (restoreFocusFrameRef.current !== null) {
-        window.cancelAnimationFrame(restoreFocusFrameRef.current);
-      }
-    };
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Node && target !== document.body && !rootRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest(".np-module-dock")) return;
+      event.preventDefault();
+      formRef.current?.requestSubmit();
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
 
   useEffect(() => {
-    if (!openPanel) return;
-    const panel = parameterPanelRef.current;
+    if (!helpTarget || !dockOpen || dockTab !== "help") return;
     const frame = window.requestAnimationFrame(() => {
-      panel?.querySelector<HTMLElement>(".np-tg-field input")?.focus();
+      document.getElementById(helpTarget)?.scrollIntoView({ block: "start" });
+      setHelpTarget(null);
     });
+    return () => window.cancelAnimationFrame(frame);
+  }, [helpTarget, dockOpen, dockTab]);
 
-    function handlePointerDown(event: PointerEvent) {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (!panel?.contains(target) && !parameterButtonRef.current?.contains(target)) closePanel(false);
+  // One dock, one tab at a time: the same header button closes it, the other switches tabs.
+  function toggleDock(tab: "assistant" | "help", trigger: HTMLElement | null) {
+    dockTriggerRef.current = trigger;
+    if (dockOpen && dockTab === tab) {
+      setDockOpen(false);
+      return;
     }
+    setDockTab(tab);
+    setDockOpen(true);
+  }
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      closePanel(true);
-    }
+  function openStructureFactsHelp(trigger: HTMLElement | null) {
+    dockTriggerRef.current = trigger;
+    setDockTab("help");
+    setDockOpen(true);
+    setHelpTarget(TG_STRUCTURE_FACTS_HELP_ID);
+  }
 
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [closePanel, openPanel]);
+  /** Brings the conditions into view; focus moves only when someone asked to go there. */
+  function revealParameters(focus: boolean) {
+    formRef.current?.scrollIntoView({ block: "nearest" });
+    if (focus) firstFieldRef.current?.focus();
+  }
+
+  function revealResults() {
+    resultsHeadingRef.current?.scrollIntoView({ block: "nearest" });
+    resultsHeadingRef.current?.focus();
+  }
 
   useImperativeHandle(
     forwardedRef,
@@ -323,16 +331,6 @@ export const ReverseDesignPage = forwardRef<
     reverseDesign.setRequest({ ...reverseDesign.request, ...partial });
   }
 
-  function togglePanel(panel: Exclude<ReverseDesignOpenPanel, null>) {
-    if (openPanel === panel) closePanel(true);
-    else setOpenPanel(panel);
-  }
-
-  function openDrawer() {
-    setOpenPanel((current) => current === "parameters" ? null : current);
-    setDrawerOpen(true);
-  }
-
   async function toggle3D() {
     const activating = !canvas.isFlipped;
     const changed = await canvas.toggle3D();
@@ -352,15 +350,21 @@ export const ReverseDesignPage = forwardRef<
 
     const request: ReverseDesignTgRequest = { ...draft, smiles };
     setResultPage(1);
-    setHasRun(true);
-    openDrawer();
     assistant.addDivider("已开始新的 Tg 候选搜索");
     void reverseDesign.submit(request);
     return true;
   }
 
-  async function handleSearch() {
-    if (!(await performSearch(reverseDesign.request))) setOpenPanel("parameters");
+  async function handleSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!(await performSearch(reverseDesign.request)) && validateRequest(reverseDesign.request)) {
+      revealParameters(true);
+    }
+  }
+
+  function skipTo(event: MouseEvent<HTMLAnchorElement>, selector: string) {
+    event.preventDefault();
+    rootRef.current?.querySelector<HTMLElement>(selector)?.focus();
   }
 
   async function captureAssistantContext(): Promise<TgAssistantPageContext> {
@@ -439,7 +443,8 @@ export const ReverseDesignPage = forwardRef<
         total: reverseDesign.data.total,
         page: resultPage,
         page_size: 5,
-        drawer_open: drawerOpen,
+        // Results are always in view beside the canvas; the field keeps the assistant contract.
+        drawer_open: true,
         visible_candidates: candidates.map((candidate) => ({
           rank: candidate.rank,
           polymer_smiles: candidate.canonical_polym || candidate.polymer_smiles || null,
@@ -536,7 +541,7 @@ export const ReverseDesignPage = forwardRef<
         ? { status: "applied" }
         : { status: "failed", detail: "结构同步或标准化失败，参数已保留但搜索未提交。" };
     }
-    setOpenPanel("parameters");
+    revealParameters(false);
     return { status: "applied" };
   }
 
@@ -563,8 +568,8 @@ export const ReverseDesignPage = forwardRef<
       ? (canvas.smilesDraft.trim() || null)
       : null,
     navigate: (target) => {
-      if (target === "parameters") setOpenPanel("parameters");
-      else setDrawerOpen(true);
+      if (target === "parameters") revealParameters(true);
+      else revealResults();
     },
     applyOperations: applyAssistantOperations
   }));
@@ -605,138 +610,177 @@ export const ReverseDesignPage = forwardRef<
     if (canvas.smilesDraftState === "pending") return "等待 SMILES 输入完成后自动同步…";
     if (canvas.smilesDraftState === "syncing") return "正在校验并同步结构，请稍候…";
     if (validationMessage) return validationMessage;
-    if (parametersDirty) return "参数已修改，需要重新搜索。";
-    return "参数已就绪 · 搜索结果按 Tg 距离和结构相似度筛选。";
+    // Once results exist, the 已修改 badge and the results notice say what changed; the line stays quiet.
+    if (reverseDesign.data || reverseDesign.isLoading) return "";
+    return "以画板结构为参考，在 PI 数据库中找 Tg 最接近目标、且相似度不低于阈值的结构。";
   }
 
   const parameterHasError = Boolean(canvas.smilesDraftError || validationMessage);
-  const workbenchStyle = { "--np-sw-drawer-width": `${drawerWidth}px` } as CSSProperties;
+  const canvasSmiles = smilesSyncBlocked ? "" : canvas.smilesDraft.trim();
+  const targetTg = reverseDesign.request.target_tg;
+  const targetValid = targetTg !== null && Number.isFinite(targetTg);
+  const assistantContextChips: TgAssistantContextChip[] = [
+    {
+      id: "structure",
+      label: canvas.smilesDraftState === "syncing" || canvas.smilesDraftState === "pending"
+        ? "结构同步中"
+        : canvas.smilesDraftState === "error"
+          ? "结构输入待修正"
+          : canvasSmiles ? "结构" : "尚未添加结构",
+      value: canvasSmiles ? displaySmiles(canvasSmiles) : null,
+      present: Boolean(canvasSmiles)
+    },
+    {
+      id: "target",
+      label: "目标 Tg",
+      value: targetValid ? `${withDisplayMinus(String(targetTg))} °C` : "—",
+      present: targetValid
+    },
+    { id: "results", label: resultStatus, value: null, present: Boolean(reverseDesign.data || reverseDesign.job) }
+  ];
 
   return (
     <div
-      className="np-module-page np-structure-workbench np-tg-reverse-design"
+      ref={rootRef}
+      className="np-module-page np-structure-workbench np-precision np-tg-reverse-design"
       data-module="tg-reverse-design"
-      style={workbenchStyle}
     >
       <ModulePageHeader
+        meta={<span>以参考结构和目标 Tg，从 PI 数据库检索候选聚合物</span>}
         actions={
           <ModuleTools
             tools={[{
               id: "assistant",
               label: "AI 助手",
               icon: <Sparkles aria-hidden="true" />,
-              pressed: assistantOpen,
+              pressed: dockOpen && dockTab === "assistant",
               busy: assistant.isStreaming,
-              controls: "tg-assistant-panel",
+              controls: dockId,
               buttonRef: assistantButtonRef,
-              onClick: () => setAssistantOpen((current) => !current)
+              onClick: () => toggleDock("assistant", assistantButtonRef.current)
             }]}
             recording={<BrowsingRecordingControls module="reverseDesign" />}
+            help={{
+              id: "help",
+              label: "使用说明",
+              icon: <BookOpen aria-hidden="true" />,
+              pressed: dockOpen && dockTab === "help",
+              controls: dockId,
+              buttonRef: helpButtonRef,
+              onClick: () => toggleDock("help", helpButtonRef.current)
+            }}
           />
         }
       >
         Tg 逆向设计
       </ModulePageHeader>
-      <div className={`np-sw-page np-module-page-body${drawerOpen ? " has-open-drawer" : ""}`}>
-        <div className={`np-module-frame np-tg-frame${assistantOpen ? " has-open-dock" : ""}`}>
-        <div className="np-module-frame__main is-workbench-container">
-        <div className={`np-sw-layout${drawerOpen ? " has-open-drawer" : ""}`}>
-          <main className="np-sw-workspace">
-            <StructureCanvasSurface
-              structure={structure}
-              canvas={canvas}
-              hasActivated3D={hasActivated3D}
-              operationBusy={operationBusy}
-              editorTitle="Tg 逆向设计结构编辑器"
-              utilityActions={[
-                {
-                  id: "tg-search-parameters",
-                  label: "搜索参数",
-                  icon: <SlidersHorizontal aria-hidden="true" />,
-                  active: openPanel === "parameters",
-                  buttonRef: parameterButtonRef,
-                  controls: "tg-parameter-panel",
-                  onClick: () => togglePanel("parameters")
+      <div className="np-sw-page np-module-page-body np-hp-page">
+        <div className="np-module-frame np-hp-frame np-tg-frame">
+          <div className="np-hp-workbench np-module-frame__main">
+            <main className="np-sw-workspace np-hp-structure">
+              {/* Ketcher's toolbars hold ~45 Tab stops; keyboard users can jump past them. */}
+              <nav className="np-hp-skip" aria-label="跳过画板工具">
+                <a href="#np-sw-smiles-label" onClick={(event) => skipTo(event, ".np-sw-smiles textarea")}>跳到 SMILES 输入</a>
+                <a href="#np-tg-task" onClick={(event) => skipTo(event, ".np-tg-field input")}>跳到搜索条件</a>
+              </nav>
+              <StructureCanvasSurface
+                structure={structure}
+                canvas={canvas}
+                hasActivated3D={hasActivated3D}
+                operationBusy={operationBusy}
+                editorTitle="Tg 逆向设计结构编辑器"
+                commandbarLabel={<><span className="np-hp-glyph" aria-hidden="true"><Hexagon /></span>参考结构</>}
+                clearLast
+                viewSwitch="segmented"
+                examples={TG_STRUCTURE_EXAMPLES}
+                onLoadExample={() => canvas.loadStructure(REVERSE_DESIGN_DEMO_SMILES)}
+                onImportFile={(file) => canvas.importImageFile(file)}
+                onClear={() => canvas.clearCanvas()}
+                onSync={() => canvas.syncSmilesFromCanvas()}
+                onToggle3D={toggle3D}
+                onSmilesDraftChange={() => markAssistantRevision("smiles-draft")}
+                footer={
+                  <StructureFactsStrip
+                    state={descriptorState}
+                    onOpenHelp={() => openStructureFactsHelp(
+                      document.activeElement instanceof HTMLElement ? document.activeElement : null
+                    )}
+                  />
                 }
-              ]}
-              onLoadExample={() => canvas.loadStructure(REVERSE_DESIGN_DEMO_SMILES)}
-              onImportFile={(file) => canvas.importImageFile(file)}
-              onClear={() => canvas.clearCanvas()}
-              onSync={() => canvas.syncSmilesFromCanvas()}
-              onToggle3D={toggle3D}
-              onSmilesDraftChange={() => markAssistantRevision("smiles-draft")}
-            />
-
-            <ReverseDesignUtilityPanels
-              openPanel={openPanel}
-              parameterPanelRef={parameterPanelRef}
-              request={reverseDesign.request}
-              parameterStatus={parameterStatusText()}
-              parameterHasError={parameterHasError}
-              searching={reverseDesign.isLoading}
-              canSearch={!validationMessage && !operationBusy && !smilesSyncBlocked}
-              onClose={closePanel}
-              onRequestChange={updateRequest}
-              onSearch={() => void handleSearch()}
-            />
-          </main>
-
-          {/* While the assistant is open, an overlay results drawer must not trap focus away from it. */}
-          <ModalFocusSuspendedContext.Provider value={assistantOpen}>
-          <ReverseDesignDrawer
-            open={drawerOpen}
-            hasRun={hasRun}
-            width={drawerWidth}
-            status={resultStatus}
-            data={reverseDesign.data}
-            error={reverseDesign.error}
-            loading={reverseDesign.isLoading}
-            job={reverseDesign.job}
-            submittedRequest={reverseDesign.submittedRequest}
-            page={resultPage}
-            onPageChange={setResultPage}
-            onOpenKnowledge={onOpenKnowledge}
-            onWidthChange={setDrawerWidth}
-            onClose={() => setDrawerOpen(false)}
-            onOpen={openDrawer}
-          />
-          </ModalFocusSuspendedContext.Provider>
-        </div>
-        </div>
-        <ModuleDock
-          id="tg-assistant-panel"
-          className="np-tg-assistant-panel"
-          open={assistantOpen}
-          bare={{ labelledBy: "tg-assistant-title" }}
-          tabs={[{
-            id: "assistant",
-            label: "AI 助手",
-            content: (
-              <TgAssistantPanel
-                assistant={assistant}
-                onClose={() => setAssistantOpen(false)}
-                contextLabels={[
-                  canvas.smilesDraftState === "syncing"
-                    ? "结构同步中"
-                    : smilesSyncBlocked
-                      ? "结构输入待修正"
-                      : canvas.smilesDraft.trim()
-                        ? "结构已准备"
-                        : "尚未添加结构",
-                  `Tg ${reverseDesign.request.target_tg ?? "—"} °C`,
-                  resultStatus
-                ]}
-                localDiagnostic={localDiagnostic}
-                contextualSuggestions={assistantSuggestions}
+                emptyState={(load) => (
+                  <div className="np-hp-start np-tg-start">
+                    <strong>在这里画出参考结构</strong>
+                    <p>搜索以这个结构为相似度参考；也可以从示例开始：</p>
+                    <ul aria-label="示例结构">
+                      {TG_STRUCTURE_EXAMPLES.map((example) => (
+                        <li key={example.id}>
+                          <button type="button" onClick={() => load(example.smiles, example.molfile)} title={`${example.label}：${example.smiles}`}>
+                            {example.image ? <img src={example.image} alt="" loading="lazy" /> : null}
+                            <span>
+                              <b>{example.label}</b>
+                              <small>{example.description}</small>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               />
-            )
-          }]}
-          activeTab="assistant"
-          onTabChange={() => undefined}
-          onClose={() => setAssistantOpen(false)}
-          returnFocusRef={assistantButtonRef}
-          initialFocusSelector='textarea[aria-label="发送给 AI 助手的消息"]'
-        />
+            </main>
+
+            <ReverseDesignPanel
+              formRef={formRef}
+              firstFieldRef={firstFieldRef}
+              resultsHeadingRef={resultsHeadingRef}
+              request={reverseDesign.request}
+              onRequestChange={updateRequest}
+              status={parameterStatusText()}
+              statusIsError={parameterHasError}
+              parametersDirty={parametersDirty}
+              canSearch={!validationMessage && !operationBusy && !smilesSyncBlocked}
+              onSubmit={(event) => void handleSearch(event)}
+              loading={reverseDesign.isLoading}
+              error={reverseDesign.error}
+              data={reverseDesign.data}
+              job={reverseDesign.job}
+              submittedRequest={reverseDesign.submittedRequest}
+              page={resultPage}
+              onPageChange={setResultPage}
+              onOpenKnowledge={onOpenKnowledge}
+            />
+          </div>
+          <ModuleDock
+            id={dockId}
+            className="np-tg-dock"
+            open={dockOpen}
+            tabs={[
+              {
+                id: "assistant",
+                label: "AI 助手",
+                icon: <Sparkles aria-hidden="true" />,
+                fill: true,
+                content: (
+                  <TgAssistantPanel
+                    assistant={assistant}
+                    contextChips={assistantContextChips}
+                    localDiagnostic={localDiagnostic}
+                    contextualSuggestions={assistantSuggestions}
+                  />
+                )
+              },
+              {
+                id: "help",
+                label: "使用说明",
+                icon: <BookOpen aria-hidden="true" />,
+                content: <TgReverseDesignHelp />
+              }
+            ]}
+            activeTab={dockTab}
+            onClose={() => setDockOpen(false)}
+            returnFocusRef={dockTriggerRef}
+            initialFocusSelector={dockTab === "assistant" ? 'textarea[aria-label="发送给 AI 助手的消息"]' : undefined}
+          />
         </div>
       </div>
     </div>

@@ -15,7 +15,11 @@ import type { StructureCanvasOwnerHandle } from "./StructureWorkbenchPage";
 vi.mock("@structure-editor-engine", () => import("../test/structureEditorEngineMock"));
 
 const mocks = vi.hoisted(() => ({
-  canvasState: { isFlipped: false },
+  canvasState: {
+    isFlipped: false,
+    smilesDraftState: "synced" as "synced" | "pending" | "syncing" | "error",
+    smilesDraftError: null as string | null
+  },
   loadStructure: vi.fn(),
   clearCanvas: vi.fn(),
   importImageFile: vi.fn(),
@@ -48,8 +52,8 @@ vi.mock("../hooks/useTgStructureCanvas", () => ({
     setFeedback: vi.fn(),
     copyState: "idle",
     smilesDraft: structure.smiles,
-    smilesDraftState: "synced",
-    smilesDraftError: null,
+    smilesDraftState: mocks.canvasState.smilesDraftState,
+    smilesDraftError: mocks.canvasState.smilesDraftError,
     updateSmilesDraft: mocks.updateSmilesDraft,
     flushSmilesDraft: mocks.flushSmilesDraft,
     cancelSmilesDraftSync: mocks.cancelSmilesDraftSync,
@@ -122,6 +126,8 @@ function run() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canvasState.isFlipped = false;
+  mocks.canvasState.smilesDraftState = "synced";
+  mocks.canvasState.smilesDraftError = null;
   mocks.loadStructure.mockResolvedValue(true);
   mocks.clearCanvas.mockResolvedValue(true);
   mocks.importImageFile.mockResolvedValue(true);
@@ -202,7 +208,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
     run();
 
     expect(await screen.findByText("123")).toBeTruthy();
-    expect(screen.getAllByText("未返回")).toHaveLength(8);
+    expect(within(document.querySelector(".np-hp-results") as HTMLElement).getAllByText("未返回")).toHaveLength(8);
     expect(screen.getByText("12.3 ms")).toBeTruthy();
     expect(mocks.predictSmiles).toHaveBeenCalledWith(
       expect.objectContaining({ smiles }),
@@ -219,6 +225,24 @@ describe("HomopolymerPropertyPredictionPage", () => {
     expect(mocks.predictSmiles).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText(/请先在左侧画出结构/)).toBeTruthy();
+  });
+
+  it("SMILES 无法解析时禁用运行，按钮下写明原因，快捷键也不提交", async () => {
+    mocks.canvasState.smilesDraftState = "error";
+    mocks.canvasState.smilesDraftError = "结构未能同步到画板，请检查 SMILES 或编辑器状态。";
+    render(<HomopolymerPropertyPredictionPage structure={makeStructure()} />);
+
+    const button = within(panel()).getByRole("button", { name: /运行预测/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    const hint = within(panel()).getByRole("alert");
+    expect(hint.textContent).toBe("结构未能同步到画板，请检查 SMILES 或编辑器状态。");
+    expect(button.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(screen.queryByText(/请先在左侧画出结构/)).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.resolveSmilesForSearch).not.toHaveBeenCalled();
+    expect(mocks.predictSmiles).not.toHaveBeenCalled();
   });
 
   it("显示后端错误，并能就地重试", async () => {
@@ -323,7 +347,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
 
     expect(screen.getByText(/当前结构或性质选择已变化/)).toBeTruthy();
     expect(screen.getByText("123")).toBeTruthy();
-    expect(screen.getAllByText("未返回")).toHaveLength(8);
+    expect(within(document.querySelector(".np-hp-results") as HTMLElement).getAllByText("未返回")).toHaveLength(8);
   });
 
   it("导出菜单可复制制表符分隔的结果表", async () => {
@@ -403,17 +427,18 @@ describe("HomopolymerPropertyPredictionPage", () => {
     const trigger = screen.getByRole("button", { name: "使用说明" });
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-pressed")).toBe("true");
-    const panel = screen.getByRole("tabpanel", { name: "使用说明" });
+    const panel = screen.getByRole("region", { name: "使用说明" });
     expect(within(panel).getByRole("heading", { name: "运行与对比" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "使用说明" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("heading", { level: 2, name: "使用说明" })).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
 
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "Escape" });
-    expect(screen.queryByRole("tabpanel", { name: "使用说明" })).not.toBeNull();
-    const tab = screen.getByRole("tab", { name: "使用说明" });
-    tab.focus();
-    fireEvent.keyDown(tab, { key: "Escape" });
-    expect(screen.queryByRole("tabpanel", { name: "使用说明" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "使用说明" })).not.toBeNull();
+    const close = screen.getByRole("button", { name: "关闭使用说明" });
+    close.focus();
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "使用说明" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
@@ -439,7 +464,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
       expect(mocks.fetchStructureDescriptors).toHaveBeenCalledTimes(1);
 
       fireEvent.click(within(facts).getByRole("button", { name: "结构信息说明" }));
-      const help = screen.getByRole("tabpanel", { name: "使用说明" });
+      const help = screen.getByRole("region", { name: "使用说明" });
       const section = within(help).getByRole("heading", { name: "结构信息" }).closest("section")!;
       expect(section.textContent).toContain("不是模型预测值");
       expect(section.textContent).toContain("可旋转键");
@@ -477,19 +502,19 @@ describe("HomopolymerPropertyPredictionPage", () => {
 
     fireEvent.click(ai);
     expect(ai.getAttribute("aria-pressed")).toBe("true");
-    const panel = screen.getByRole("tabpanel", { name: "AI 助手" });
+    const panel = screen.getByRole("region", { name: "AI 助手" });
     expect(within(panel).getByText(/AI 助手暂未开放。在这里输入的问题只留在本页/)).toBeTruthy();
     expect(within(panel).getByRole("textbox", { name: "发送给 AI 助手的消息" })).toBeTruthy();
 
     fireEvent.click(help);
     expect(ai.getAttribute("aria-pressed")).toBe("false");
     expect(help.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("tabpanel", { name: "使用说明" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "使用说明" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "AI 助手" }));
+    fireEvent.click(ai);
     expect(ai.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(ai);
-    expect(screen.queryByRole("tabpanel")).toBeNull();
+    expect(screen.queryByRole("region", { name: "AI 助手" })).toBeNull();
   });
 
   it("AI 助手界面预览：建议问题、附带上下文与清空对话都只在本页完成", async () => {
@@ -497,10 +522,10 @@ describe("HomopolymerPropertyPredictionPage", () => {
     run();
     await waitFor(() => expect(within(resultsTable()).getByText("123")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "AI 助手" }));
-    const panel = screen.getByRole("tabpanel", { name: "AI 助手" });
+    const panel = screen.getByRole("region", { name: "AI 助手" });
 
     expect(within(panel).getByLabelText("AI 可读取的页面内容").textContent).toContain("1 项预测结果");
-    fireEvent.click(within(panel).getByLabelText("附带当前结构和结果"));
+    fireEvent.click(within(panel).getByLabelText("附带当前页面"));
     fireEvent.click(within(panel).getByRole("button", { name: "解释这次的预测结果" }));
 
     const log = within(panel).getByRole("log", { name: "对话" });

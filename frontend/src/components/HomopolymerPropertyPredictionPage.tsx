@@ -18,7 +18,7 @@ import { usePredict } from "../hooks/usePredict";
 import { useTgStructureCanvas } from "../hooks/useTgStructureCanvas";
 import type { PredictableProperty, StructureWorkspaceContext } from "../types";
 import "../styles/structure-workbench.css";
-import "../styles/homopolymer-property-prediction.css";
+import "../styles/precision-workbench.css";
 import type { StructureCanvasOwnerHandle } from "./StructureWorkbenchPage";
 import { runCanvasMutation, StructureCanvasSurface } from "./structure-workbench/StructureCanvasSurface";
 import {
@@ -139,6 +139,9 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
     event.preventDefault();
     if (!requestServiceAccess()) return;
     if (selectedProperties.length === 0) return;
+    // A SMILES draft that failed to parse blocks the run (the button says why); the canvas may still hold
+    // an older structure, and predicting that one would not match what the SMILES box shows.
+    if (canvas.smilesDraftState === "error") return;
     const smiles = await canvas.resolveSmilesForSearch();
     if (!smiles) {
       setStructureMissing(true);
@@ -193,6 +196,16 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
   );
   const operationBusy = canvas.isBusy || predict.isLoading;
   const hasStructure = Boolean(structure.smiles.trim() || canvas.smilesDraft.trim());
+  // Same rule as Tg reverse design: an invalid SMILES draft disables the run and its error shows under the button.
+  // A draft still being typed does not block: the run flushes it first.
+  const runBlockedReason = canvas.smilesDraftState === "error"
+    ? canvas.smilesDraftError || "SMILES 无法解析，请先修正。"
+    : null;
+  const runHint = runBlockedReason ?? (structureMissing
+    ? hasStructure
+      ? "结构未能提交，请检查 SMILES 后重试。"
+      : "请先在左侧画出结构，或在 SMILES 框中输入结构。"
+    : null);
   const canvasSmiles = structure.smiles.trim() || canvas.smilesDraft.trim();
   const assistantContext = {
     structure: canvasSmiles ? displaySmiles(canvasSmiles) : null,
@@ -239,7 +252,7 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
   return (
     <div
       ref={rootRef}
-      className="np-module-page np-structure-workbench np-homopolymer-prediction"
+      className="np-module-page np-structure-workbench np-precision np-homopolymer-prediction"
       data-module="homopolymer-property-prediction"
     >
       <ModulePageHeader
@@ -333,7 +346,8 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
               loading={predict.isLoading}
               error={predict.error}
               hasAttempt={hasAttempt}
-              structureMissing={structureMissing}
+              runBlocked={Boolean(runBlockedReason)}
+              runHint={runHint}
               latestRun={predict.error ? null : viewedRun}
               runNumber={runNumber}
               runs={runs}
@@ -376,7 +390,6 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
               }
             ]}
             activeTab={dockTab}
-            onTabChange={(tab) => setDockTab(tab === "help" ? "help" : "assistant")}
             onClose={() => setDockOpen(false)}
             returnFocusRef={dockTriggerRef}
             initialFocusSelector={dockTab === "assistant" ? 'textarea[aria-label="发送给 AI 助手的消息"]' : undefined}

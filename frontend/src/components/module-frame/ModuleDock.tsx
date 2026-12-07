@@ -5,7 +5,7 @@ import "./module-frame.css";
 export type ModuleDockTab = {
   id: string;
   label: string;
-  /** Optional leading icon in the tab switcher. */
+  /** Optional leading icon in the dock title. */
   icon?: ReactNode;
   content: ReactNode;
   /** Content manages its own scrolling and padding, e.g. a chat with a pinned composer. */
@@ -16,8 +16,8 @@ type ModuleDockProps = {
   id: string;
   open: boolean;
   tabs: readonly ModuleDockTab[];
+  /** The header tool buttons choose the tab; the dock itself shows no switcher. */
   activeTab: string;
-  onTabChange: (id: string) => void;
   onClose: () => void;
   /** Focus returns here when the dock closes while focus is inside it. */
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -30,8 +30,8 @@ type ModuleDockProps = {
 
 /**
  * Auxiliary side dock (AI assistant, recording summary, usage help, …).
- * One dock per module and one tab at a time. It stays mounted while closed so
- * drafts and scroll positions survive. Wide screens place it beside the work
+ * One dock per module and one tab at a time. It and all its tabs stay mounted while
+ * closed or switched away, so drafts and scroll positions survive. Wide screens place it beside the work
  * surface; narrower screens float it over the surface's right edge; phones
  * show it as a full-height sheet.
  */
@@ -40,7 +40,6 @@ export function ModuleDock({
   open,
   tabs,
   activeTab,
-  onTabChange,
   onClose,
   returnFocusRef,
   bare,
@@ -100,39 +99,27 @@ export function ModuleDock({
     >
       {bare ? null : (
         <header className="np-module-dock__header">
-          {tabs.length > 1 ? (
-            <div className="np-module-dock__tabs" role="tablist" aria-labelledby={titleId}>
-              <span id={titleId} className="np-module-dock__sr">辅助面板</span>
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab.id === active.id}
-                  className={tab.id === active.id ? "is-active" : undefined}
-                  data-dock-initial-focus={tab.id === active.id ? "" : undefined}
-                  onClick={() => onTabChange(tab.id)}
-                >
-                  {tab.icon}
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <h2 id={titleId} tabIndex={-1} data-dock-initial-focus="">{active.label}</h2>
-          )}
+          <h2 id={titleId} tabIndex={-1} data-dock-initial-focus="">
+            {active.icon}
+            {active.label}
+          </h2>
           <button type="button" className="np-module-dock__close" aria-label={`关闭${active.label}`} onClick={onClose}>
             <X aria-hidden="true" />
           </button>
         </header>
       )}
-      <div
-        className={`np-module-dock__body${active.fill ? " is-fill" : ""}`}
-        role={!bare && tabs.length > 1 ? "tabpanel" : undefined}
-        aria-label={!bare && tabs.length > 1 ? active.label : undefined}
-      >
-        {active.content}
-      </div>
+      {/* Every tab stays mounted, so switching to help keeps the assistant's draft and scroll. */}
+      {tabs.map((tab) => (
+        <div
+          key={tab.id}
+          className={`np-module-dock__body${tab.fill ? " is-fill" : ""}`}
+          role={!bare && tabs.length > 1 ? "region" : undefined}
+          aria-label={!bare && tabs.length > 1 ? tab.label : undefined}
+          hidden={tab.id !== active.id}
+        >
+          {tab.content}
+        </div>
+      ))}
     </aside>
   );
 }

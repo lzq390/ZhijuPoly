@@ -1,875 +1,1198 @@
+/* Tg 逆向设计：精密白工作台（precision-workbench.css）上的本页部分。
+   The shared kit lays out the canvas and the panel; this file adds the search conditions, the
+   candidate list and the assistant in the module dock. Colours come from the kit's tokens. */
+
 .np-tg-reverse-design {
-  --tg-blue: var(--np-sw-blue);
-  --tg-ink: var(--np-sw-ink);
-  --tg-muted: var(--np-sw-muted);
-  --tg-border: rgba(51, 83, 126, 0.14);
-  --tg-shadow: var(--np-sw-shadow);
-  font-family: var(--font-body);
   font-variant-numeric: tabular-nums;
 }
 
-.np-tg-reverse-design .np-tg-parameters {
-  width: min(420px, calc(100% - 32px));
-}
-
-.np-tg-reverse-design .np-tg-parameters .np-sw-popover__header h2 {
-  font-size: 17px;
-  line-height: 23px;
-}
-
-.np-tg-reverse-design .np-tg-parameters .np-sw-popover__header small,
-.np-tg-reverse-design .np-tg-assistant-panel .np-sw-popover__header small {
-  font-family: var(--font-body);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.np-tg-reverse-design .np-tg-assistant-panel .np-sw-popover__header small {
-  font-size: var(--tg-assistant-meta-font-size);
-}
-
-.np-tg-reverse-design .np-tg-parameters__form {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 14px;
-  background-color: #f8fbfe;
-  background-image:
-    linear-gradient(rgba(37, 99, 235, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(37, 99, 235, 0.018) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-.np-tg-reverse-design .np-tg-parameter-grid {
-  display: grid;
+/* ---------- empty canvas: two example cards with drawings, as on the homopolymer page ---------- */
+.np-precision.np-tg-reverse-design .np-tg-start ul {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 560px;
+  margin-inline: auto;
+}
+
+/* ---------- search conditions ---------- */
+.np-tg-reverse-design .np-tg-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+  margin-top: 14px;
 }
 
 .np-tg-reverse-design .np-tg-field {
   display: grid;
   min-width: 0;
   gap: 6px;
-  color: #405b78;
-  font-size: 11.5px;
-  font-weight: 700;
 }
 
-.np-tg-reverse-design .np-tg-field:last-child {
-  grid-column: 1 / -1;
-}
-
-.np-tg-reverse-design .np-tg-field > span:first-child {
+.np-tg-reverse-design .np-tg-field__label {
   display: flex;
+  min-width: 0;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  color: var(--np-hp-ink2);
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
-.np-tg-reverse-design .np-tg-field > span:first-child small {
-  color: var(--np-sw-faint);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
+.np-tg-reverse-design .np-tg-field__label small {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 400;
 }
 
-.np-tg-reverse-design .np-tg-input-shell {
-  position: relative;
+/* Each field's one-line explanation shows only in the tall layout below; screen readers always get it
+   through aria-describedby. */
+.np-tg-reverse-design .np-tg-field__help {
+  display: none;
+}
+
+/* Sunken field, as the SMILES box: white with a cobalt ring while typing. */
+.np-tg-reverse-design .np-tg-field__control {
   display: flex;
-  height: 40px;
+  height: var(--np-tg-field-h, 40px);
   min-width: 0;
   align-items: center;
-  overflow: hidden;
-  border: 1px solid var(--np-sw-input-border);
-  border-radius: 8px;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--np-hp-radius-control);
+  background: var(--np-hp-sunken);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  cursor: text;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.np-tg-reverse-design .np-tg-field__control:hover {
+  box-shadow: inset 0 0 0 1px var(--np-hp-line2);
+}
+
+.np-tg-reverse-design .np-tg-field__control:focus-within {
   background: #fff;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: inset 0 0 0 1px var(--np-hp-blue), 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
-.np-tg-reverse-design .np-tg-input-shell:hover {
-  border-color: rgba(37, 99, 235, 0.36);
+.np-tg-reverse-design .np-tg-field__control:has(input[aria-invalid="true"]) {
+  box-shadow: inset 0 0 0 1px var(--np-theme-danger, #dc2626);
 }
 
-.np-tg-reverse-design .np-tg-input-shell:focus-within {
-  border-color: rgba(37, 99, 235, 0.48);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.09);
+.np-tg-reverse-design .np-tg-field__control:has(input[aria-invalid="true"]):focus-within {
+  box-shadow: inset 0 0 0 1px var(--np-theme-danger, #dc2626), 0 0 0 3px rgba(220, 38, 38, 0.12);
 }
 
-.np-tg-reverse-design .np-tg-input-shell input {
+.np-tg-reverse-design .np-tg-field__control input {
   width: 100%;
   min-width: 0;
-  height: 100%;
+  flex: 1 1 auto;
+  padding: 0;
   border: 0;
-  padding: 0 10px;
-  color: var(--np-sw-ink);
-  background: transparent;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 650;
   outline: 0;
+  color: var(--np-hp-ink);
+  background: transparent;
+  font: 500 var(--np-hp-fs-value) / 1 var(--np-hp-mono);
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
 }
 
-.np-tg-reverse-design .np-tg-input-shell > small {
-  display: inline-flex;
-  height: 24px;
-  align-items: center;
-  flex: 0 0 auto;
-  margin-right: 7px;
-  border-left: 1px solid rgba(51, 83, 126, 0.12);
-  padding-left: 7px;
-  color: #71869d;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 650;
+/* Arrow keys still step the value; the spinners only crowd a 100px field. */
+.np-tg-reverse-design .np-tg-field__control input::-webkit-inner-spin-button,
+.np-tg-reverse-design .np-tg-field__control input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
 }
 
-.np-tg-reverse-design .np-tg-parameter-status {
-  min-height: 34px;
-  margin-top: 10px;
-  border: 1px solid rgba(8, 145, 178, 0.16);
-  border-radius: 8px;
-  padding: 8px 9px;
-  color: #45627e;
-  background: rgba(236, 254, 255, 0.52);
-  font-size: 10.5px;
+/* The field draws its own focus ring; the input inside must not add a second one. */
+.np-tg-reverse-design .np-tg-field__control input:focus,
+.np-tg-reverse-design .np-tg-field__control input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
+.np-tg-reverse-design .np-tg-field__control small {
+  flex: none;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+}
+
+.np-tg-reverse-design .np-tg-status {
+  margin: 10px 0 0;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-sm);
   line-height: 1.5;
 }
 
-.np-tg-reverse-design .np-tg-parameter-status.is-error {
-  border-color: var(--np-theme-danger-border);
-  color: var(--np-theme-danger-text);
-  background: var(--np-theme-danger-soft);
+.np-tg-reverse-design .np-tg-status:empty {
+  margin: 0;
 }
 
-.np-tg-reverse-design .np-tg-parameters__footer {
+.np-tg-reverse-design .np-tg-status.is-error {
+  color: var(--np-theme-danger-text, #991b1b);
+}
+
+/* A search can't be stacked on a running one, but the running button should not read as unavailable. */
+.np-tg-reverse-design .np-hp-primary[aria-busy="true"]:disabled {
+  cursor: progress;
+  opacity: 1;
+}
+
+/* The narrowest panel (≤ 1279px windows; queries see the content box, padding excluded): the target
+   on its own row, threshold and count side by side. */
+@container np-hp-panel (max-width: 330px) {
+  .np-tg-reverse-design .np-tg-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .np-tg-reverse-design .np-tg-field:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---------- results ---------- */
+.np-tg-reverse-design .np-tg-results h2:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Scan figures and the search summary: one hairline-ruled strip of small readouts. */
+.np-tg-reverse-design .np-tg-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 12px 0 0;
+  overflow: hidden;
+  border-radius: var(--np-hp-radius-control);
+  background: var(--np-hp-line);
+  box-shadow: 0 0 0 1px var(--np-hp-line);
+}
+
+.np-tg-reverse-design .np-tg-stats.is-summary {
+  margin: 4px 0 6px;
+}
+
+.np-tg-reverse-design .np-tg-stats > div {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--np-hp-tint);
+}
+
+.np-tg-reverse-design .np-tg-stats dt {
+  overflow: hidden;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-tg-reverse-design .np-tg-stats dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--np-hp-ink);
+  font: 500 var(--np-hp-fs) / 1.3 var(--np-hp-mono);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-tg-reverse-design .np-tg-stats dd small,
+.np-tg-reverse-design .np-tg-candidate__metrics dd small {
+  margin-left: 3px;
+  color: var(--np-hp-muted);
+  font: 400 var(--np-hp-fs-xs) / 1 var(--font-body);
+}
+
+.np-tg-reverse-design .np-tg-none {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 10px;
-  margin-top: 11px;
-  padding-top: 11px;
-  border-top: 1px solid rgba(51, 83, 126, 0.13);
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: var(--np-hp-radius-control);
+  background: var(--np-hp-tint);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
 }
 
-.np-tg-reverse-design .np-tg-parameters__footer > span {
-  max-width: 240px;
-  color: var(--np-sw-faint);
-  font-size: 9.5px;
-  line-height: 1.4;
+.np-tg-reverse-design .np-tg-none > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--np-hp-muted);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel {
-  --tg-assistant-body-font-size: 13px;
-  --tg-assistant-title-font-size: 14px;
-  --tg-assistant-meta-font-size: 11px;
-  width: min(430px, calc(100% - 32px));
-  height: min(760px, calc(100vh - 120px));
-  height: min(760px, calc(100dvh - 120px));
-  max-height: min(680px, calc(100% - 48px), calc(100dvh - 120px));
+.np-tg-reverse-design .np-tg-none strong {
+  color: var(--np-hp-ink);
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 600;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-header {
-  flex: 0 0 auto;
+.np-tg-reverse-design .np-tg-none p {
+  margin: 2px 0 0;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-sm);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-header h2 {
-  color: #102a46;
-  font-family: var(--font-heading);
-  font-size: 16px;
+/* ---------- candidates: hairline-separated entries, not cards in a card ---------- */
+.np-tg-reverse-design .np-tg-candidates {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-context span,
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome > p,
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-suggestions button {
-  font-size: var(--tg-assistant-body-font-size);
+.np-tg-reverse-design .np-tg-candidates > li + li {
+  border-top: 1px solid var(--np-hp-line);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-body {
-  background-color: #f8fbfe;
-  background-image:
-    linear-gradient(rgba(37, 99, 235, 0.016) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(37, 99, 235, 0.016) 1px, transparent 1px);
-  background-size: 24px 24px;
+/* minmax(0, 1fr): one-line content (the fold's monomer names) must not widen the entry past the list. */
+.np-tg-reverse-design .np-tg-candidate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px 0;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-context {
-  padding: 12px 14px 0;
+/* Rank and id on the left; knowledge search sits at the right end of the same row. */
+.np-tg-reverse-design .np-tg-candidate__head {
+  display: flex;
+  min-height: var(--np-tg-action-h, 30px);
+  align-items: center;
+  gap: 8px;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide {
-  border-color: rgba(51, 83, 126, 0.14);
-  background: rgba(255, 255, 255, 0.88);
-  box-shadow: 0 5px 14px rgba(25, 55, 92, 0.035);
+/* The trigger's padding (and its 1px ring border) bleeds into the gutter, so its chevron ends on the
+   readouts' right edge, level with the 单体信息 chevron below. */
+.np-tg-reverse-design .np-tg-candidate__head .np-tg-knowledge {
+  margin-right: -11px;
+  margin-left: auto;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide > button,
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide summary {
-  color: #294761;
-  font-family: var(--font-body);
+.np-tg-reverse-design .np-tg-candidate__rank {
+  color: var(--np-hp-blue-ink);
+  font: 600 var(--np-hp-fs-sm) / 1 var(--np-hp-mono);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide > div,
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide li {
-  color: #405b78;
-  font-family: var(--font-body);
+.np-tg-reverse-design .np-tg-candidate__id {
+  margin: 0;
+  color: var(--np-hp-ink);
+  font: 600 var(--np-hp-fs) / 1.3 var(--font-body);
+}
+
+.np-tg-reverse-design .np-tg-candidate__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--np-tg-metrics-w, 132px);
+  gap: 12px;
+}
+
+/* The figure sits straight on the entry, like the monomer drawings: no tinted paper and no frame.
+   Entries are already split by hairlines, so a framed box here would be a card inside a card. */
+.np-tg-reverse-design .np-tg-candidate__structure {
+  display: grid;
+  min-width: 0;
+  min-height: var(--np-tg-structure-h, 116px);
+  place-items: center;
+  overflow: hidden;
+}
+
+.np-tg-reverse-design .np-tg-candidate__structure > div {
+  width: 100%;
+}
+
+.np-tg-reverse-design .np-tg-candidate__structure img {
+  max-height: calc(var(--np-tg-structure-h, 116px) + 24px);
+}
+
+/* Without a frame, drawings start at the entry's left edge like everything else in it,
+   instead of floating in the middle of a wide column. */
+.np-tg-reverse-design :is(.np-tg-candidate__structure, .np-tg-monomer) img {
+  object-position: left center;
+}
+
+.np-tg-reverse-design .np-tg-candidate__no-figure {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+}
+
+.np-tg-reverse-design .np-tg-candidate__metrics {
+  display: grid;
+  align-content: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.np-tg-reverse-design .np-tg-candidate__metrics > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.np-tg-reverse-design .np-tg-candidate__metrics dt {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  white-space: nowrap;
+}
+
+.np-tg-reverse-design .np-tg-candidate__metrics dd {
+  justify-self: end;
+  margin: 0;
+  color: var(--np-hp-ink);
+  font: 600 var(--np-hp-fs-value) / 1.2 var(--np-hp-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Before any search, and while one runs, the card holds one centred block set like the canvas's own
+   empty state: a title, then muted lines. Before: guidance on what to do first. Running: a progress
+   bar and the live counts. */
+.np-tg-reverse-design :is(.np-tg-idle, .np-tg-progress) {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 32px 12px;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-sm);
+  line-height: 1.6;
+  text-align: center;
+}
+
+.np-tg-reverse-design :is(.np-tg-idle, .np-tg-progress) > strong {
+  color: var(--np-hp-ink);
+  font-size: var(--np-hp-fs-title);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.np-tg-reverse-design :is(.np-tg-idle, .np-tg-progress) > p {
+  max-width: 24em;
+  margin: 0;
+}
+
+.np-tg-reverse-design .np-tg-idle > p > span {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.np-tg-reverse-design .np-tg-idle__stacked {
+  display: none;
+}
+
+/* The scan reports what it has covered but not how much is left, so the bar is indeterminate: the
+   same travelling segment as the run button's lower edge, larger and in the action blue. */
+.np-tg-reverse-design .np-tg-progress__bar {
+  position: relative;
+  width: min(320px, 100%);
+  height: 4px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--np-hp-sunken);
+}
+
+.np-tg-reverse-design .np-tg-progress__bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--np-hp-blue-ink);
+  animation: np-hp-progress 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-tg-reverse-design .np-tg-progress__bar::after {
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}
+
+.np-tg-reverse-design .np-tg-progress__counts {
+  font-size: var(--np-hp-fs-xs);
+}
+
+.np-tg-reverse-design .np-tg-progress__counts b {
+  margin: 0 2px;
+  color: var(--np-hp-ink);
+  font: 500 var(--np-hp-fs-sm) / 1 var(--np-hp-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Side-by-side layout: the card has a fixed height, and the block is centred in all of it. Its
+   content never outgrows the card, so a scroll position left over from a long list can't hide it. */
+@container np-sw-workbench (min-width: 900px) {
+  .np-tg-reverse-design .np-hp-results__body:has(> :is(.np-tg-idle, .np-tg-progress)) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .np-tg-reverse-design :is(.np-tg-idle, .np-tg-progress) {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+}
+
+/* Stacked layout (≤ 899px workbench): the canvas and the search conditions sit above the results and
+   the run button below them, so the guidance says so. */
+@container np-sw-workbench (max-width: 899px) {
+  .np-tg-reverse-design .np-tg-idle__wide {
+    display: none;
+  }
+
+  .np-tg-reverse-design .np-tg-idle__stacked {
+    display: block;
+  }
+}
+
+/* Readout colours each carry a meaning from MASTER 3.6, so the three numbers read apart:
+   Tg is a thermal property and takes the thermal channel colour; the difference is green above the
+   target and red below, with an arrow so direction never rests on colour alone; similarity stays ink
+   beside its bar (blue means clickable, and the other hues already mean property groups or states). */
+.np-tg-reverse-design .np-tg-candidate__metrics .is-tg dd {
+  color: var(--np-hp-thermal-ink);
+}
+
+.np-tg-reverse-design .np-tg-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.np-tg-reverse-design .np-tg-delta.is-up {
+  color: var(--np-hp-up);
+}
+
+.np-tg-reverse-design .np-tg-delta.is-down {
+  color: var(--np-hp-down);
+}
+
+.np-tg-reverse-design .np-tg-delta:is(.is-up, .is-down)::before {
+  content: "";
+  display: inline-block;
+  border-right: 4px solid transparent;
+  border-left: 4px solid transparent;
+}
+
+.np-tg-reverse-design .np-tg-delta.is-up::before {
+  border-bottom: 6px solid currentColor;
+}
+
+.np-tg-reverse-design .np-tg-delta.is-down::before {
+  border-top: 6px solid currentColor;
+}
+
+/* Similarity on its 0–1 range: a quiet bar under the number. */
+.np-tg-reverse-design .np-tg-meter {
+  grid-column: 1 / -1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--np-hp-line);
+}
+
+/* A data bar, so ink rather than the action blue (blue means something can be pressed or is selected). */
+.np-tg-reverse-design .np-tg-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--np-hp-ink2);
+}
+
+/* The two difference samples share one small legend box, so they sit closer with smaller arrows. */
+.np-tg-reverse-design .np-hp-help__sample:has(.np-tg-delta) {
+  gap: 6px;
+}
+
+.np-tg-reverse-design .np-hp-help__sample .np-tg-delta {
+  gap: 3px;
+}
+
+.np-tg-reverse-design .np-hp-help__sample .np-tg-delta:is(.is-up, .is-down)::before {
+  border-right-width: 3.5px;
+  border-left-width: 3.5px;
+}
+
+.np-tg-reverse-design .np-hp-help__sample .np-tg-delta.is-up::before {
+  border-bottom-width: 5px;
+}
+
+.np-tg-reverse-design .np-hp-help__sample .np-tg-delta.is-down::before {
+  border-top-width: 5px;
+}
+
+/* Legend sample for the Tg readout in the usage help. */
+.np-tg-reverse-design .np-tg-sample-tg {
+  color: var(--np-hp-thermal-ink);
+  font-family: var(--np-hp-mono);
+  font-weight: 600;
+}
+
+/* The same bar as a legend sample in the usage help. */
+.np-tg-reverse-design .np-tg-meter.is-sample {
+  display: block;
+  width: 70px;
+}
+
+/* 单体信息 is built like the 知识检索 trigger: a ghost control with no border or fill of its own, the
+   same height and type size, and the sunken fill on hover. It is the one control in the entry that
+   reveals more of it, so it reads in action blue like a link (MASTER 3.6) and semibold; grey would sink
+   into the SMILES and labels around it. Collapsed it previews both monomer names in grey. */
+.np-tg-reverse-design .np-tg-candidate__details summary {
+  display: flex;
+  height: var(--np-tg-action-h, 30px);
+  align-items: center;
+  gap: 6px;
+  /* Bleed the padding into the list gutter so the icon lines up with the rank and the chevron with
+     the readouts' right edge; the hover fill reaches past the text the same way. */
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-blue-ink);
+  background: transparent;
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.np-tg-reverse-design .np-tg-candidate__details summary::-webkit-details-marker {
+  display: none;
+}
+
+.np-tg-reverse-design .np-tg-candidate__details summary:hover {
+  background: var(--np-hp-blue-soft);
+}
+
+.np-tg-reverse-design .np-tg-fold__icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: currentColor;
+}
+
+.np-tg-reverse-design .np-tg-fold__label {
+  flex: none;
+}
+
+/* The monomer names after a short rule; long names end in an ellipsis rather than wrapping the row. */
+.np-tg-reverse-design .np-tg-fold__preview {
+  min-width: 0;
+  flex: 0 1 auto;
+  margin-left: 4px;
+  padding-left: 10px;
+  overflow: hidden;
+  border-left: 1px solid var(--np-hp-line2);
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 400;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-tg-reverse-design .np-tg-fold__chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-left: auto;
+  color: currentColor;
+  transition: transform 140ms ease;
+}
+
+.np-tg-reverse-design .np-tg-candidate__details[open] .np-tg-fold__preview {
+  display: none;
+}
+
+.np-tg-reverse-design .np-tg-candidate__details[open] .np-tg-fold__chevron {
+  transform: rotate(180deg);
+}
+
+.np-tg-reverse-design .np-tg-candidate__monomers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding: 10px 2px 2px;
+}
+
+.np-tg-reverse-design .np-tg-monomer {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 6px;
+}
+
+.np-tg-reverse-design .np-tg-monomer__label {
+  color: var(--np-hp-ink2);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 600;
+}
+
+.np-tg-reverse-design .np-tg-monomer img {
+  max-height: 96px;
+}
+
+/* Identifiers: a small label, then the value in a sunken well with its copy button at the right. */
+.np-tg-reverse-design .np-tg-ids {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.np-tg-reverse-design .np-tg-id {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.np-tg-reverse-design .np-tg-id dt {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide details[open] > summary {
+.np-tg-reverse-design .np-tg-id dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 2px;
+  margin: 0;
+  padding: 3px 3px 3px 8px;
+  border-radius: 6px;
+  background: var(--np-hp-sunken);
+}
+
+.np-tg-reverse-design .np-tg-id dd > :is(code, span) {
+  min-width: 0;
+  padding: 3px 0;
+  color: var(--np-hp-ink2);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.np-tg-reverse-design .np-tg-id dd > code {
+  font: 11.5px / 1.5 var(--np-hp-mono);
+  word-break: break-all;
+}
+
+.np-tg-reverse-design .np-tg-id dd > span {
+  font-size: var(--np-hp-fs-xs);
+  line-height: 1.5;
+}
+
+.np-tg-reverse-design .np-tg-id dd > span.is-empty {
+  color: var(--np-hp-muted);
+}
+
+.np-tg-reverse-design .np-tg-copy {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: var(--np-hp-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.np-tg-reverse-design .np-tg-copy svg {
+  width: 14px;
+  height: 14px;
+}
+
+.np-tg-reverse-design .np-tg-copy:hover {
+  color: var(--np-hp-ink);
   background: #fff;
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-local-diagnostic {
-  border: 1px solid rgba(51, 83, 126, 0.12);
-  background: rgba(255, 255, 255, 0.9);
+/* Like the SMILES box's copy button, success only swaps the icon for a check; green and red
+   stay reserved for higher / lower against a comparison (MASTER 4.7). */
+.np-tg-reverse-design .np-tg-copy.is-copied {
+  color: var(--np-hp-ink);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome {
-  justify-content: center;
-  padding: 24px 18px 20px;
-  text-align: left;
+.np-tg-reverse-design .np-tg-copy.is-failed {
+  color: var(--np-theme-danger-text);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-orb {
-  color: var(--np-sw-blue);
-  background: linear-gradient(145deg, rgba(37, 99, 235, 0.12), rgba(8, 145, 178, 0.09));
+/* Touch screens: 44px targets, as on the homopolymer page. The ghost controls (知识检索, 单体信息, the pager)
+   and the fields read their height from these variables. */
+@media (pointer: coarse) {
+  .np-tg-reverse-design {
+    --np-tg-action-h: 44px;
+    --np-tg-field-h: 44px;
+  }
+
+  .np-tg-reverse-design .np-tg-copy {
+    width: 44px;
+    height: 44px;
+  }
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome h3 {
-  color: #183553;
-  font-family: var(--font-heading);
-  font-size: 20px;
+/* Card actions are the kit's ghost buttons. */
+.np-tg-reverse-design .np-tg-action {
+  display: inline-flex;
+  height: var(--np-tg-action-h, 30px);
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: transparent;
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome h3 em {
-  color: var(--np-sw-blue);
+.np-tg-reverse-design .np-tg-action svg {
+  width: 15px;
+  height: 15px;
+  color: var(--np-hp-muted);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-suggestions button {
-  border-color: rgba(51, 83, 126, 0.15);
-  background: rgba(255, 255, 255, 0.92);
-  color: var(--np-sw-muted);
+.np-tg-reverse-design .np-tg-action:hover:not(:disabled) {
+  color: var(--np-hp-ink);
+  background: var(--np-hp-sunken);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-suggestions button:hover {
-  border-color: rgba(37, 99, 235, 0.26);
-  color: var(--np-sw-blue-strong);
-  background: #fff;
+.np-tg-reverse-design .np-tg-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-thread {
+.np-tg-reverse-design .np-tg-knowledge {
+  position: relative;
+}
+
+/* Near the bottom of the scrolling list the menu opens upwards instead of being cut off. */
+.np-tg-reverse-design .np-pop.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: bottom center;
+}
+
+.np-tg-reverse-design .np-tg-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--np-hp-line);
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.np-tg-reverse-design .np-tg-pager__range {
+  margin-right: auto;
+}
+
+.np-tg-reverse-design .np-tg-pager__page {
+  min-width: 44px;
+  color: var(--np-hp-ink2);
+  font: 500 var(--np-hp-fs-sm) / 1 var(--np-hp-mono);
+  text-align: center;
+}
+
+.np-tg-reverse-design .np-tg-pager__step {
+  display: grid;
+  width: var(--np-tg-action-h, 30px);
+  height: var(--np-tg-action-h, 30px);
+  place-items: center;
+  border: 0;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: transparent;
+  cursor: pointer;
+}
+
+.np-tg-reverse-design .np-tg-pager__step svg {
+  width: 16px;
+  height: 16px;
+}
+
+.np-tg-reverse-design .np-tg-pager__step:hover:not(:disabled) {
+  background: var(--np-hp-sunken);
+}
+
+.np-tg-reverse-design .np-tg-pager__step:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.np-tg-reverse-design :is(.np-tg-action, .np-tg-copy, .np-tg-pager__step, .np-tg-candidate__details summary):focus-visible {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+/* Narrow panels stack the drawing over the three readouts. */
+@container np-hp-panel (max-width: 380px) {
+  /* Two by two, each readout on one line, so the strip stays two short rows above the list. */
+  .np-tg-reverse-design .np-tg-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .np-tg-reverse-design .np-tg-stats > div {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 10px;
+  }
+
+  .np-tg-reverse-design .np-tg-stats dd {
+    justify-self: end;
+  }
+
+  .np-tg-reverse-design .np-tg-candidate__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .np-tg-reverse-design .np-tg-candidate__metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .np-tg-reverse-design .np-tg-candidate__metrics > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .np-tg-reverse-design .np-tg-candidate__metrics dd {
+    justify-self: start;
+  }
+}
+
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .np-tg-reverse-design {
+    --np-tg-field-h: 52px;
+    --np-tg-action-h: 40px;
+    --np-tg-structure-h: 150px;
+    --np-tg-metrics-w: 172px;
+    --np-tg-input-w: 220px;
+    --np-tg-row-py: 20px;
+  }
+
+  .np-tg-reverse-design .np-tg-fields {
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .np-tg-reverse-design .np-tg-field__control {
+    padding: 0 14px 0 16px;
+  }
+
+  .np-tg-reverse-design .np-tg-stats > div {
+    padding: 10px 14px;
+  }
+
+  .np-tg-reverse-design .np-tg-candidate {
+    gap: 14px;
+    padding: 18px 0;
+  }
+
+  .np-tg-reverse-design .np-tg-monomer img {
+    max-height: 124px;
+  }
+
+  /* Same as the 知识检索 icon at this size; both chevrons stay 14px. */
+  .np-tg-reverse-design .np-tg-fold__icon {
+    width: 19px;
+    height: 19px;
+  }
+
+  .np-tg-reverse-design .np-tg-fold__preview {
+    line-height: 18px;
+  }
+
+  .np-tg-reverse-design .np-tg-delta:is(.is-up, .is-down)::before {
+    border-right-width: 5px;
+    border-left-width: 5px;
+  }
+
+  .np-tg-reverse-design .np-tg-delta.is-up::before {
+    border-bottom-width: 8px;
+  }
+
+  .np-tg-reverse-design .np-tg-delta.is-down::before {
+    border-top-width: 8px;
+  }
+
+  .np-tg-reverse-design .np-tg-id dd > code {
+    font-size: 14px;
+  }
+
+  .np-tg-reverse-design .np-tg-copy {
+    width: 32px;
+    height: 32px;
+  }
+
+  .np-tg-reverse-design .np-tg-copy svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .np-tg-reverse-design .np-tg-action svg,
+  .np-tg-reverse-design .np-tg-pager__step svg {
+    width: 19px;
+    height: 19px;
+  }
+}
+
+/* ---------- AI assistant in the module dock ----------
+   The frame — context chips, welcome, composer and its options row — is the homopolymer
+   assistant's (.np-hp-assistant in precision-workbench.css). What only this assistant has
+   (Markdown answers, action cards, image upload, consent) keeps its structure from
+   reverse-design.css and takes the kit's surfaces here. */
+.np-tg-reverse-design .tg-assistant {
+  --tg-assistant-body-font-size: var(--np-hp-fs);
+  --tg-assistant-title-font-size: var(--np-hp-fs);
+  --tg-assistant-meta-font-size: var(--np-hp-fs-xs);
+  position: relative;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-thread {
+  gap: 14px;
+  padding: 0;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-message {
   gap: 10px;
-  padding: 14px;
+  line-height: 1.65;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message > div {
-  border-color: rgba(51, 83, 126, 0.14);
-  background: rgba(255, 255, 255, 0.94);
+/* Answers read as text beside the mark; the user's question sits in a light-blue bubble. */
+.np-tg-reverse-design .tg-assistant .tg-assistant-message > div {
+  max-width: calc(100% - 42px);
+  padding: 5px 0 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--np-hp-ink2);
+  background: transparent;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message:not(.is-user) > span {
-  background: linear-gradient(145deg, var(--np-sw-blue), var(--np-sw-cyan));
-  box-shadow: 0 4px 11px rgba(37, 99, 235, 0.16);
+.np-tg-reverse-design .tg-assistant .tg-assistant-message.is-user {
+  flex-direction: row;
+  justify-content: flex-end;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message.is-user > div {
-  border-color: rgba(37, 99, 235, 0.16);
-  background: #eef6ff;
+.np-tg-reverse-design .tg-assistant .tg-assistant-message.is-user > div {
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  color: var(--np-hp-ink);
+  background: var(--np-hp-blue-soft);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-action-card {
-  border-color: rgba(8, 145, 178, 0.18);
-  background: rgba(236, 254, 255, 0.7);
+.np-tg-reverse-design .tg-assistant .tg-assistant-divider {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-composer {
-  border-top: 1px solid rgba(51, 83, 126, 0.13);
-  padding: 10px 12px 12px;
-  background: #fbfdff;
+.np-tg-reverse-design .tg-assistant .tg-assistant-divider::before,
+.np-tg-reverse-design .tg-assistant .tg-assistant-divider::after {
+  background: var(--np-hp-line);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell {
-  border-color: rgba(51, 83, 126, 0.22);
-  box-shadow: 0 8px 24px rgba(25, 55, 92, 0.07);
+.np-tg-reverse-design .tg-assistant .tg-assistant-action-card {
+  border-color: var(--np-hp-line);
+  border-radius: 10px;
+  background: var(--np-hp-tint);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell:focus-within {
-  border-color: rgba(37, 99, 235, 0.42);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08), 0 9px 27px rgba(25, 55, 92, 0.08);
+.np-tg-reverse-design .tg-assistant .tg-assistant-navigation {
+  border-color: var(--np-hp-line);
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-blue-ink);
+  font-weight: 500;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell textarea:focus-visible {
+.np-tg-reverse-design .tg-assistant .tg-assistant-navigation:hover {
+  background: var(--np-hp-blue-soft);
+}
+
+.np-tg-reverse-design .tg-assistant :is(.tg-assistant-storage-warning, .tg-assistant-unavailable) {
+  margin: 0 0 8px;
+  font-size: var(--np-hp-fs-xs);
+}
+
+/* The composer field matches the homopolymer one: sunken, white with a blue ring while typing.
+   It keeps a row under the text for the image button and send. */
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell {
+  border: 0;
+  border-radius: 12px;
+  background: var(--np-hp-sunken);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell:focus-within {
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.45), 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell textarea {
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 12px 2px;
+  color: var(--np-hp-ink);
+  background: transparent;
+  font-size: var(--np-hp-fs);
+  line-height: 1.55;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell textarea:focus-visible {
   border: 0;
   outline: 0;
   box-shadow: none;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell .tg-assistant-add-image {
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell > .tg-assistant-input-actions {
+  min-height: 0;
+  padding: 0 8px 8px;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button svg {
+  width: 16px;
+  height: 16px;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell .tg-assistant-add-image {
   border: 0;
+  color: var(--np-hp-muted);
   background: transparent;
-  transition: color 150ms ease, background 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell .tg-assistant-add-image:hover:not(:disabled) {
-  color: var(--np-sw-blue-strong);
-  background: rgba(37, 99, 235, 0.07);
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell .tg-assistant-add-image:hover:not(:disabled) {
+  color: var(--np-hp-ink);
+  background: var(--np-hp-hover);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell .tg-assistant-add-image:focus-visible {
-  color: var(--np-sw-blue-strong);
-  background: rgba(37, 99, 235, 0.1);
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell .tg-assistant-add-image:disabled {
+  color: var(--np-hp-tick);
+  background: transparent;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button:not(.tg-assistant-add-image) {
+  color: #fff;
+  background: var(--np-hp-blue);
+  box-shadow: none;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button:not(.tg-assistant-add-image):hover:not(:disabled) {
+  background: var(--np-hp-blue-strong);
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button:not(.tg-assistant-add-image):disabled {
+  color: var(--np-hp-tick);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell :is(button, textarea):focus-visible {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+.np-tg-reverse-design .tg-assistant .tg-assistant-input-shell textarea:focus-visible {
   outline: 0;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
-  transform: translateY(-1px);
 }
 
-.np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell button:not(.tg-assistant-add-image) {
-  background: linear-gradient(135deg, var(--np-sw-blue), var(--np-sw-cyan));
+.np-tg-reverse-design .tg-assistant .tg-assistant-image-preview {
+  border-color: var(--np-hp-line);
+  background: #fff;
 }
 
-.np-tg-reverse-design .np-tg-results-drawer .np-sw-drawer__body {
-  background-color: #f8fbfe;
-  background-image:
-    linear-gradient(rgba(37, 99, 235, 0.014) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(37, 99, 235, 0.014) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-.np-tg-reverse-design .np-tg-results-drawer,
-.np-tg-reverse-design .np-tg-result-loading,
-.np-tg-reverse-design .np-tg-result-success,
-.np-tg-reverse-design .np-tg-candidate-card,
-.np-tg-reverse-design .np-tg-knowledge-menu-panel {
-  font-family: var(--font-body);
-}
-
-.np-tg-reverse-design .np-tg-result-loading__title strong,
-.np-tg-reverse-design .np-tg-candidate-details summary,
-.np-tg-reverse-design .np-tg-monomer-block > span,
-.np-tg-reverse-design .np-tg-candidate-actions button,
-.np-tg-reverse-design .np-tg-knowledge-menu-panel button {
-  font-family: var(--font-body);
-}
-
-.np-tg-reverse-design .np-tg-result-loading__title span,
-.np-tg-reverse-design .np-tg-result-loading__grid span,
-.np-tg-reverse-design .np-tg-result-summary span,
-.np-tg-reverse-design .np-tg-result-meta span,
-.np-tg-reverse-design .np-tg-candidate-metrics span {
-  font-family: var(--font-body);
-  font-weight: 500;
-}
-
-.np-tg-reverse-design .np-tg-result-loading__grid strong,
-.np-tg-reverse-design .np-tg-result-summary strong,
-.np-tg-reverse-design .np-tg-result-pagination,
-.np-tg-reverse-design .np-tg-candidate-rank,
-.np-tg-reverse-design .np-tg-candidate-id,
-.np-tg-reverse-design .np-tg-candidate-score,
-.np-tg-reverse-design .np-tg-candidate-structure > p,
-.np-tg-reverse-design .np-tg-candidate-metrics strong,
-.np-tg-reverse-design .np-tg-monomer-block code,
-.np-tg-reverse-design .np-tg-polymer-smiles {
-  font-family: var(--font-mono);
-}
-
-.np-tg-reverse-design .np-tg-result-loading__grid strong,
-.np-tg-reverse-design .np-tg-result-summary strong,
-.np-tg-reverse-design .np-tg-candidate-metrics strong {
-  font-weight: 650;
-}
-
-.np-tg-reverse-design .np-tg-result-pagination {
-  font-weight: 500;
-}
-
-.np-tg-reverse-design .np-tg-candidate-rank,
-.np-tg-reverse-design .np-tg-candidate-id,
-.np-tg-reverse-design .np-tg-candidate-score {
-  font-weight: 700;
-}
-
-.np-tg-reverse-design .np-tg-candidate-details summary {
-  color: #526b84;
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.np-tg-reverse-design .np-tg-monomer-block > span {
-  color: #334f6c;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.np-tg-reverse-design .np-tg-monomer-block code,
-.np-tg-reverse-design .np-tg-polymer-smiles {
-  color: #526b84;
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.6;
-}
-
-.np-tg-reverse-design .np-tg-monomer-block p {
-  color: #405b78;
-  font-family: var(--font-body);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.55;
-}
-
-.np-tg-reverse-design .np-tg-candidate-actions button,
-.np-tg-reverse-design .np-tg-knowledge-menu-panel button {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.np-tg-reverse-design .np-tg-result-loading__title,
-.np-tg-reverse-design .np-tg-result-loading__grid > div,
-.np-tg-reverse-design .np-tg-result-summary > div,
-.np-tg-reverse-design .np-tg-result-pagination,
-.np-tg-reverse-design .np-tg-candidate-card {
-  border-color: rgba(51, 83, 126, 0.14);
-  background: rgba(255, 255, 255, 0.96);
-}
-
-.np-tg-reverse-design .np-tg-candidate-card {
+.np-tg-reverse-design .tg-assistant .tg-assistant-options__end {
+  display: inline-flex;
   min-width: 0;
-  overflow: visible;
-  border-radius: 11px;
-  box-shadow: 0 5px 14px rgba(25, 55, 92, 0.045);
+  align-items: center;
+  gap: 12px;
 }
 
-.np-tg-reverse-design .np-tg-candidate-rank {
-  background: #183553;
+/* Consent covers the whole assistant tab, under the dock's tab bar. */
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent {
+  inset: 0;
+  background: rgba(16, 26, 46, 0.28);
+  backdrop-filter: none;
 }
 
-.np-tg-reverse-design .np-tg-candidate-score,
-.np-tg-reverse-design .np-tg-candidate-metrics .is-accent {
-  color: var(--np-sw-blue-strong);
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent > div {
+  padding: 16px;
+  border-radius: 12px;
+  box-shadow: 0 18px 45px rgba(16, 26, 46, 0.18);
 }
 
-.np-tg-reverse-design .np-tg-candidate-structure {
-  border-color: rgba(51, 83, 126, 0.12);
-  background: #fbfdff;
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent strong {
+  color: var(--np-hp-ink);
+  font-weight: 600;
 }
 
-.np-tg-reverse-design .np-tg-candidate-metrics > div {
-  background: #f2f6fa;
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent p {
+  color: var(--np-hp-ink2);
 }
 
-.np-tg-reverse-design .np-tg-candidate-details,
-.np-tg-reverse-design .np-tg-candidate-actions > button,
-.np-tg-reverse-design .np-tg-knowledge-menu > button {
-  border-color: rgba(51, 83, 126, 0.16);
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent button {
+  min-height: var(--np-hp-control);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  font-weight: 500;
 }
 
-.np-tg-reverse-design .np-tg-knowledge-menu-panel {
-  border-color: rgba(51, 83, 126, 0.16);
-  box-shadow: 0 14px 34px rgba(25, 55, 92, 0.14);
-}
-
-@container np-sw-workbench (max-width: 559px) {
-  .np-tg-reverse-design .np-tg-parameter-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .np-tg-reverse-design .np-tg-field:last-child {
-    grid-column: auto;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__footer > span {
-    max-width: none;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__footer .np-sw-primary-button {
-    width: 100%;
-  }
-}
-
-@container np-sw-workbench (max-width: 899px) {
-  .np-tg-reverse-design .np-tg-parameters,
-  .np-tg-reverse-design .np-tg-assistant-panel {
-    width: auto;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__form {
-    max-height: calc(78vh - 62px);
-    max-height: calc(78dvh - 62px);
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel {
-    height: min(78vh, 760px);
-    height: min(78dvh, 760px);
-    max-height: min(78dvh, 680px);
-  }
+.np-tg-reverse-design .tg-assistant .tg-assistant-consent button:first-of-type {
+  color: #fff;
+  background: var(--np-hp-blue);
+  box-shadow: none;
 }
 
 @media (min-width: 2000px) and (min-height: 1120px) {
-  .np-tg-reverse-design .np-tg-parameters {
-    width: min(600px, calc(100% - 48px));
+  .np-tg-reverse-design .tg-assistant .tg-assistant-thread {
+    gap: 18px;
   }
 
-  .np-tg-reverse-design .np-tg-parameters .np-sw-popover__header h2 {
-    font-size: 24px;
-    line-height: 32px;
+  .np-tg-reverse-design .tg-assistant .tg-assistant-message > div {
+    max-width: calc(100% - 52px);
   }
 
-  .np-tg-reverse-design .np-tg-parameters .np-sw-popover__header small,
-  .np-tg-reverse-design .np-tg-assistant-panel .np-sw-popover__header small {
-    font-size: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__form {
-    padding: 21px;
-  }
-
-  .np-tg-reverse-design .np-tg-parameter-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-field:last-child {
-    grid-column: auto;
-  }
-
-  .np-tg-reverse-design .np-tg-field {
-    gap: 9px;
-    font-size: 16px;
-  }
-
-  .np-tg-reverse-design .np-tg-field > span:first-child small {
-    font-size: 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-input-shell {
-    height: 58px;
-    border-radius: 12px;
-  }
-
-  .np-tg-reverse-design .np-tg-input-shell input {
-    padding: 0 15px;
-    font-size: 16px;
-  }
-
-  .np-tg-reverse-design .np-tg-input-shell > small {
-    height: 34px;
-    margin-right: 12px;
-    padding-left: 12px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-parameter-status {
-    min-height: 48px;
-    margin-top: 15px;
-    border-radius: 12px;
-    padding: 12px 14px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__footer {
-    margin-top: 16px;
-    padding-top: 16px;
-  }
-
-  .np-tg-reverse-design .np-tg-parameters__footer > span {
-    max-width: 360px;
-    font-size: 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel {
-    --tg-assistant-body-font-size: 16px;
-    --tg-assistant-title-font-size: 17px;
-    --tg-assistant-meta-font-size: 14px;
-    width: min(620px, calc(100% - 48px));
-    height: min(960px, calc(100vh - 170px));
-    height: min(960px, calc(100dvh - 170px));
-    max-height: min(960px, calc(100% - 68px), calc(100dvh - 170px));
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-header h2 {
-    font-size: 21px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-context {
-    gap: 8px;
-    padding: 18px 20px 0;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-local-diagnostic,
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide {
-    margin: 15px 20px 0;
-    border-radius: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide > button {
-    min-height: 60px;
-    gap: 10px;
-    padding: 10px 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-guide > div {
-    max-height: 330px;
-    padding: 0 14px 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome {
-    padding: 36px 24px 30px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-orb {
-    width: 51px;
-    height: 51px;
-    margin-bottom: 24px;
-    border-radius: 18px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-orb svg {
-    width: 23px;
-    height: 23px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-welcome h3 {
-    font-size: 28px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-suggestions {
-    gap: 10px;
-    margin-top: 28px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-suggestions button {
-    min-height: 58px;
-    gap: 11px;
-    border-radius: 14px;
+  .np-tg-reverse-design .tg-assistant .tg-assistant-message.is-user > div {
+    max-width: 85%;
     padding: 10px 15px;
   }
 
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-thread {
-    gap: 15px;
-    padding: 20px;
+  .np-tg-reverse-design .tg-assistant .tg-assistant-input-shell textarea {
+    min-height: 60px;
+    padding: 14px 16px 4px;
   }
 
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message {
-    gap: 10px;
+  .np-tg-reverse-design .tg-assistant .tg-assistant-input-shell > .tg-assistant-input-actions {
+    padding: 0 10px 10px;
   }
 
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message > span {
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message > div {
-    max-width: calc(100% - 50px);
-    border-radius: 6px 16px 16px;
-    padding: 12px 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-message.is-user > div {
-    border-radius: 16px 6px 16px 16px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-action-card {
-    border-radius: 15px;
-    padding: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-composer {
-    padding: 15px 18px 18px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell {
-    border-radius: 17px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell textarea {
-    min-height: 98px;
-    padding: 17px 17px 5px;
-    font-size: var(--tg-assistant-body-font-size);
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell > .tg-assistant-input-actions {
-    min-height: 54px;
-    padding: 6px 10px 10px 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-assistant-panel .tg-assistant-input-shell button {
+  .np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button {
     width: 42px;
     height: 42px;
-    border-radius: 12px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__title {
-    gap: 16px;
-    border-radius: 16px;
-    padding: 20px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__title strong {
-    font-size: 18px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__title span,
-  .np-tg-reverse-design .np-tg-result-loading__grid span,
-  .np-tg-reverse-design .np-tg-result-summary span {
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__grid,
-  .np-tg-reverse-design .np-tg-result-summary {
-    gap: 10px;
-    margin-top: 12px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__grid > div,
-  .np-tg-reverse-design .np-tg-result-summary > div {
-    border-radius: 14px;
-    padding: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-loading__grid strong,
-  .np-tg-reverse-design .np-tg-result-summary strong {
-    font-size: 19px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-meta {
-    gap: 8px;
-    margin: 12px 0;
-  }
-
-  .np-tg-reverse-design .np-tg-result-meta span {
-    padding: 7px 11px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-pagination {
-    grid-template-columns: 40px 1fr auto 40px;
-    min-height: 56px;
-    gap: 10px;
-    border-radius: 14px;
-    padding: 6px 9px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-result-pagination button {
-    width: 40px;
-    height: 40px;
     border-radius: 10px;
   }
 
-  .np-tg-reverse-design .np-tg-result-pagination svg {
-    width: 19px;
-    height: 19px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-list {
-    gap: 14px;
-    margin: 14px 0;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-card {
-    border-radius: 16px;
-    padding: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-card__header {
-    height: 40px;
-    gap: 10px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-rank {
-    height: 34px;
-    border-radius: 9px;
-    padding: 0 11px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-id,
-  .np-tg-reverse-design .np-tg-candidate-score {
-    font-size: 16px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-structure {
-    min-height: 220px;
-    margin-top: 10px;
-    border-radius: 14px;
-    padding: 10px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-metrics {
-    gap: 8px;
-    margin-top: 11px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-metrics > div {
-    border-radius: 12px;
-    padding: 12px 10px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-metrics span {
-    font-size: 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-metrics strong {
-    font-size: 15px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-details {
-    margin-top: 11px;
-    border-radius: 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-details summary {
-    height: 52px;
-    padding: 0 13px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-detail-body {
-    gap: 12px;
-    padding: 0 12px 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-monomer-block > span {
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-monomer-block code,
-  .np-tg-reverse-design .np-tg-monomer-block p,
-  .np-tg-reverse-design .np-tg-polymer-smiles {
-    font-size: 13px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-actions {
-    gap: 9px;
-    margin-top: 11px;
-  }
-
-  .np-tg-reverse-design .np-tg-candidate-actions > button,
-  .np-tg-reverse-design .np-tg-knowledge-menu > button {
-    height: 48px;
-    gap: 8px;
-    border-radius: 11px;
-    font-size: 14px;
-  }
-
-  .np-tg-reverse-design .np-tg-knowledge-menu-panel {
-    padding: 6px;
-    border-radius: 12px;
-  }
-
-  .np-tg-reverse-design .np-tg-knowledge-menu-panel button {
-    height: 44px;
-    border-radius: 9px;
-    padding: 0 11px;
-    font-size: 14px;
+  .np-tg-reverse-design .tg-assistant .tg-assistant-input-shell button svg {
+    width: 20px;
+    height: 20px;
   }
 }
 
@@ -884,78 +1207,58 @@
   }
 }
 
-/* ---------- AI assistant in the module dock ----------
-   The assistant used to be a canvas popover; it now sits in the shared side dock
-   (beside the surface on wide screens, over its right edge below 1800px, a sheet
-   on phones). These rules undo the popover sizing and quiet its header. */
-.np-tg-reverse-design .np-module-frame > .np-module-dock.np-tg-assistant-panel {
-  height: auto;
-  max-height: none;
-}
+/* ---------- tall windows: the search conditions take more of the panel ----------
+   From about a 1080p browser window up (920px tall), with the panel side by side and at least 400px
+   of content, each condition gets its own hairline-separated row: the name and a one-line
+   explanation on the left, the field on the right. The search card grows by roughly half and the
+   results card below gives up that height. Shorter windows keep the three fields in one row, so the
+   candidate list keeps its room. Placed last so it overrides the 2K tier's field grid. */
+@media (min-height: 920px) {
+  @container np-sw-workbench (min-width: 900px) {
+    @container np-hp-panel (min-width: 400px) {
+      .np-tg-reverse-design .np-tg-fields {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+        margin-top: 6px;
+      }
 
-@media (min-width: 1800px) {
-  .np-tg-reverse-design .np-module-frame > .np-module-dock.np-tg-assistant-panel {
-    width: auto;
-  }
-}
+      .np-tg-reverse-design .np-tg-field {
+        grid-template-columns: minmax(0, 1fr) var(--np-tg-input-w, 176px);
+        grid-template-areas:
+          "label control"
+          "help control";
+        align-items: center;
+        gap: 3px 16px;
+        padding: var(--np-tg-row-py, 14px) 0;
+      }
 
-@media (min-width: 900px) and (max-width: 1799px) {
-  .np-tg-reverse-design .np-module-frame > .np-module-dock.np-tg-assistant-panel {
-    width: min(var(--np-dock-w), calc(100% - 24px));
-  }
-}
+      .np-tg-reverse-design .np-tg-field + .np-tg-field {
+        border-top: 1px solid var(--np-hp-line);
+      }
 
-.np-tg-reverse-design .np-module-dock.np-tg-assistant-panel .tg-assistant-header {
-  min-height: 0;
-  padding: 10px 10px 10px 16px;
-  border-bottom: 1px solid #eaecf0;
-  background: #fff;
-}
+      .np-tg-reverse-design .np-tg-field__label {
+        grid-area: label;
+        align-self: end;
+        color: var(--np-hp-ink);
+        font-size: var(--np-hp-fs);
+      }
 
-.np-tg-reverse-design .np-module-dock.np-tg-assistant-panel .tg-assistant-header h2 {
-  color: #101828;
-  font-family: var(--font-body);
-  font-size: 14px;
-  font-weight: 600;
-}
+      .np-tg-reverse-design .np-tg-field__help {
+        display: block;
+        grid-area: help;
+        align-self: start;
+        color: var(--np-hp-muted);
+        font-size: var(--np-hp-fs-xs);
+        line-height: 1.5;
+      }
 
-.np-tg-reverse-design .np-module-dock.np-tg-assistant-panel .tg-assistant-body {
-  background: #fff;
-}
+      .np-tg-reverse-design .np-tg-field__control {
+        grid-area: control;
+      }
 
-@media (min-width: 2000px) and (min-height: 1120px) {
-  .np-tg-reverse-design .np-module-dock.np-tg-assistant-panel .tg-assistant-header {
-    padding: 14px 14px 14px 22px;
-  }
-
-  .np-tg-reverse-design .np-module-dock.np-tg-assistant-panel .tg-assistant-header h2 {
-    font-size: 18px;
-  }
-}
-
-/* The frame wraps the existing workbench; on phones the page scrolls as before. */
-@media (max-width: 899px) {
-  .np-tg-reverse-design .np-tg-frame,
-  .np-tg-reverse-design .np-tg-frame > .np-module-frame__main {
-    display: block;
-    height: auto;
-  }
-
-  .np-tg-reverse-design .np-module-frame > .np-module-dock.np-tg-assistant-panel {
-    width: auto;
-    border-radius: 0;
-  }
-}
-
-/* Wide screens: structure, results and assistant side by side. The page margins tighten while
-   the dock is open, and the canvas/results pair fills the area the dock leaves. */
-@media (min-width: 1800px) {
-  .np-tg-reverse-design .np-sw-page:has(> .np-tg-frame.has-open-dock) {
-    padding-right: var(--np-sw-drawer-edge);
-    padding-left: var(--np-sw-drawer-edge);
-  }
-
-  .np-tg-reverse-design .np-tg-frame.has-open-dock .np-sw-layout:has(.np-sw-drawer-layer:not(.is-overlay)) {
-    --np-sw-pair-width: min(100cqw, calc(var(--np-sw-layout-max-width) + var(--np-sw-drawer-effective-width) + var(--np-sw-drawer-gap)));
+      .np-tg-reverse-design .np-tg-status {
+        margin-top: 4px;
+      }
+    }
   }
 }

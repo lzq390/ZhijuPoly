@@ -340,6 +340,36 @@ describe("Tg structure canvas wildcard protection", () => {
     expect(onStructureChanged).not.toHaveBeenCalled();
   });
 
+  it("loads a layout molfile first and falls back to the SMILES when Ketcher rejects it", async () => {
+    const calls: string[] = [];
+    const setMolecule = vi.fn(async (source: string) => {
+      calls.push(source);
+      if (source === "broken-layout") throw new Error("Ketcher rejected molfile");
+    });
+    const ketcher = {
+      clear: vi.fn().mockResolvedValue(undefined),
+      getSmiles: vi.fn().mockResolvedValue("*CO*"),
+      getMolfile: vi.fn().mockResolvedValue("old-molfile"),
+      setMolecule
+    };
+    const structure = structureFixture("*CC*", ketcher);
+    const { result } = renderHook(() => useTgStructureCanvas({ structure, onStructureChanged: vi.fn() }));
+
+    let loaded = false;
+    await act(async () => {
+      loaded = await result.current.loadStructure("*CO*", { molfile: "layout-molfile" });
+    });
+    expect(loaded).toBe(true);
+    expect(calls).toEqual(["layout-molfile"]);
+
+    calls.length = 0;
+    await act(async () => {
+      loaded = await result.current.loadStructure("*CO*", { molfile: "broken-layout" });
+    });
+    expect(loaded).toBe(true);
+    expect(calls).toEqual(["broken-layout", "*CO*"]);
+  });
+
   it("removes only selected flags and recognizes an empty KET document", () => {
     const cleaned = stripKetcherSelectedFields({
       selected: true,

@@ -53,6 +53,26 @@ describe("structure fact formatting", () => {
 });
 
 describe("StructureFactsStrip", () => {
+  it("hides the rule after the fact that ends a wrapped line, so no line starts with a stray rule", () => {
+    // Lay the seven facts out as two lines: the last one wraps.
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.classList.contains("np-hp-fact")) return 0;
+        const index = Array.from(this.parentElement?.children ?? []).indexOf(this);
+        return index >= 6 ? 30 : 0;
+      }
+    });
+    try {
+      const { container } = render(<StructureFactsStrip state={{ status: "ready", descriptors: POLYSTYRENE }} onOpenHelp={vi.fn()} />);
+      const facts = Array.from(container.querySelectorAll(".np-hp-fact"));
+      expect(facts.map((fact) => fact.classList.contains("is-line-end"))).toEqual([false, false, false, false, false, true, false]);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "offsetTop", original);
+    }
+  });
+
   afterEach(cleanup);
 
   it("renders nothing without a structure or without service access", () => {

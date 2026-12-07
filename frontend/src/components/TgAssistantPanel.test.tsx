@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TgAssistantMessageItem, TgAssistantSession } from "../hooks/useTgAssistant";
-import { TgAssistantPanel } from "./TgAssistantPanel";
+import { TgAssistantPanel, type TgAssistantContextChip } from "./TgAssistantPanel";
 
 function assistantSession(overrides: Partial<TgAssistantSession> = {}): TgAssistantSession {
   return {
@@ -50,12 +50,17 @@ function assistantSession(overrides: Partial<TgAssistantSession> = {}): TgAssist
   } as unknown as TgAssistantSession;
 }
 
+const CONTEXT_CHIPS: TgAssistantContextChip[] = [
+  { id: "structure", label: "结构", value: "*CC*", present: true },
+  { id: "target", label: "目标 Tg", value: "450 °C", present: true },
+  { id: "results", label: "尚未搜索", value: null, present: false }
+];
+
 function renderPanel(assistant: TgAssistantSession) {
   return render(
     <TgAssistantPanel
       assistant={assistant}
-      onClose={vi.fn()}
-      contextLabels={["当前结构已连接", "Tg 450 °C"]}
+      contextChips={CONTEXT_CHIPS}
       localDiagnostic="本地阶段诊断"
       contextualSuggestions={["建议一", "建议二", "建议三"]}
     />
@@ -263,16 +268,42 @@ describe("TgAssistantPanel", () => {
     expect(screen.queryByRole("button", { name: "建议一" })).toBeNull();
   });
 
-  it("labels the header reset control as irreversible conversation clearing", () => {
-    const assistant = assistantSession();
+  it("offers conversation clearing beside the context toggle once there is a conversation", () => {
+    renderPanel(assistantSession());
+    expect(screen.queryByRole("button", { name: "清空对话" })).toBeNull();
+    expect(screen.getByText("Enter 发送，Shift + Enter 换行")).toBeTruthy();
+    cleanup();
+
+    const assistant = assistantSession({
+      items: [{
+        kind: "message",
+        id: "answer-1",
+        role: "assistant",
+        content: "已有回答",
+        createdAt: "2026-08-24T00:00:00.000Z",
+        status: "done"
+      }]
+    });
     renderPanel(assistant);
 
-    const clear = screen.getByRole("button", { name: "清空当前对话（不可恢复）" });
-    expect(clear.getAttribute("title")).toBe("清空当前对话（不可恢复）");
+    const clear = screen.getByRole("button", { name: "清空对话" });
+    expect(clear.getAttribute("title")).toBe("清空当前对话，不可恢复");
     expect(screen.queryByRole("button", { name: "新建对话" })).toBeNull();
 
     fireEvent.click(clear);
     expect(assistant.newConversation).toHaveBeenCalledOnce();
+  });
+
+  it("shows what page context it can attach and marks it once attaching is on", () => {
+    renderPanel(assistantSession({ consent: "granted" }));
+
+    const context = screen.getByLabelText("AI 可读取的页面内容");
+    expect(context.textContent).toContain("将附带");
+    const structure = within(context).getByText("*CC*").closest("span");
+    expect(structure?.className).toBe("is-attached");
+    const results = within(context).getByText("尚未搜索");
+    expect(results.className).toBe("");
+    expect(screen.queryByText("Tg 逆向设计使用说明")).toBeNull();
   });
 
   it("uses the lower-left plus control for one image and supports image-only sending", async () => {
@@ -443,8 +474,7 @@ describe("TgAssistantPanel", () => {
     view.rerender(
       <TgAssistantPanel
         assistant={{ ...assistant, consent: "granted" }}
-        onClose={vi.fn()}
-        contextLabels={["当前结构已连接", "Tg 450 °C"]}
+        contextChips={CONTEXT_CHIPS}
         localDiagnostic="本地阶段诊断"
         contextualSuggestions={["建议一", "建议二", "建议三"]}
       />

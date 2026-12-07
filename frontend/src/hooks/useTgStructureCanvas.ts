@@ -40,6 +40,15 @@ type CanvasMutationOptions = {
   isCurrent?: () => boolean;
 };
 
+type LoadStructureOptions = CanvasMutationOptions & {
+  /**
+   * The same structure as a molfile with 2D coordinates, for a better layout than Ketcher would compute
+   * from the SMILES (e.g. a long chain folded into a U). Tried first; the SMILES stays the shared SMILES
+   * and is the fallback if the editor rejects the molfile.
+   */
+  molfile?: string;
+};
+
 export type TgSmilesDraftState = "synced" | "pending" | "syncing" | "error";
 
 type SmilesDraftSyncTask = {
@@ -612,7 +621,7 @@ export function useTgStructureCanvas({
     }
   }
 
-  async function loadStructure(sourceSmiles: string, options: CanvasMutationOptions = {}) {
+  async function loadStructure(sourceSmiles: string, options: LoadStructureOptions = {}) {
     if (workspace.getSnapshot().documentBusy) return false;
     const normalizedSource = sourceSmiles.trim();
     if (!normalizedSource) {
@@ -638,7 +647,8 @@ export function useTgStructureCanvas({
       if (ketcher.isCurrent && !ketcher.isCurrent()) return false;
       let editorSmiles = "";
       let lastError: unknown = null;
-      for (const candidate of getEditorLoadCandidates(normalizedSource)) {
+      const candidates = [options.molfile?.trim() ? options.molfile : "", ...getEditorLoadCandidates(normalizedSource)].filter(Boolean);
+      for (const candidate of candidates) {
         if (options.isCurrent && !options.isCurrent()) break;
         try {
           editorSmiles = await writeImageStructure(ketcher, candidate);
