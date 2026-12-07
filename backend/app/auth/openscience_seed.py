@@ -7,7 +7,7 @@ from uuid import UUID
 
 import psycopg
 
-from app.auth.openscience_candidate import authority_environment, candidate_database, candidate_members, validate_candidate_dsn
+from app.auth.openscience_candidate import authority_environment, candidate_database, candidate_members, candidate_profile, validate_candidate_dsn
 from app.auth.service import hash_password, verify_password
 
 
@@ -55,7 +55,8 @@ def main(*, verify=False):
         conn.execute("LOCK TABLE openscience_m2.environments IN SHARE ROW EXCLUSIVE MODE")
         if conn.execute("SELECT 1 FROM openscience_m2.environments WHERE environment<>%s LIMIT 1", (environment,)).fetchone():
             raise ValueError("This authority database is already bound to another candidate")
-        conn.execute("INSERT INTO openscience_m2.environments VALUES (%s, true) ON CONFLICT DO NOTHING", (environment,))
+        conn.execute("INSERT INTO openscience_m2.environments VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                     (environment, candidate_profile(environment).get("initially_enabled", True)))
         if environment == "deploy-m6":
             owners = [UUID(m["user_id"]) for m in members]
             if conn.execute(

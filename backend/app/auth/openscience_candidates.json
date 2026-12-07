@@ -21,7 +21,8 @@
       "agent": "https://agent.capacity5-m6.test:19061",
       "authority_port": 19062,
       "frontend_port": 19063,
-      "member_count": 6
+      "member_count": 6,
+      "initially_enabled": false
     }
   }
 }
