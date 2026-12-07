@@ -407,7 +407,10 @@ def run_stack(args, stack):
         media = registry.get("host_media", {})
         if set(media) != {f"{environment}/{user}" for user in users}:
             raise ValueError("Missing ten-owner host media or overflow binding")
-        check_ten_host_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()))
+        if registry.get("format") != 5 or set(registry.get("nfs_endpoints", {})) != set(media):
+            raise ValueError("Ten-owner rollout requires registered quota NFS media")
+        check_ten_host_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
+                                media_devices={pin["device"] for pin in media.values()})
     required = {f"{environment}/{user}" for user in users}
     if not required.issubset(registry["workspaces"]) or (environment != "dev-m1" and set(registry["workspaces"]) != required):
         raise ValueError("All workspace bindings must belong to the selected candidate environment")

@@ -111,7 +111,8 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
             rows = validate_candidate_owners(json.load(handle))
         roles = tuple(sorted(rows))
         if len(roles) == 11:
-            check_ten_host_headroom(available_bytes(work.parent if create_work else work) // 1024**2)
+            medium = work.parent if create_work else work
+            check_ten_host_headroom(available_bytes(medium) // 1024**2, media_devices=[device(medium)])
     if create_work:
         work.mkdir(mode=0o700)
     inputs.mkdir()
@@ -314,7 +315,7 @@ def launch_pinned(work, port, water):
         raise ValueError("A candidate with split storage cannot use the synthetic water pool")
     layout = checked_layout(work, config) if "backup_dir" in config else disk_layout(work, None)
     if len(config.get("roles", [])) == 11:
-        check_ten_host_headroom(available_bytes(work) // 1024**2)
+        check_ten_host_headroom(available_bytes(work) // 1024**2, media_devices=[device(work)])
     with socket.socket() as listener:
         # Match a restarting TCP listener: a completed loopback SSH connection
         # may still be in TIME_WAIT after the previous QEMU has exited.

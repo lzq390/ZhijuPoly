@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import hmac
 from importlib.util import module_from_spec, spec_from_file_location
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 
@@ -39,6 +40,8 @@ BACKEND_MEMORY_MIB = 2048
 FIXTURE_MEMORY_MIB = 96
 PAIR_MEMORY_MIB = BACKEND_MEMORY_MIB + FIXTURE_MEMORY_MIB
 VOLUME_RESERVE_MIB = 2048
+TEN_SPLIT_COLD = "OPENSCIENCE_M6_TEN_SPLIT_COLD"
+TEN_COLD_DOCKER_RESERVE_MIB = 1024
 QUOTA_BACKEND = "ext4-user-quota"
 NFS_BACKEND = "nfs-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
@@ -275,16 +278,52 @@ def host_available_mib():
     return int(match[1]) // 1024
 
 
-def check_ten_host_headroom(*media_free_mib):
-    local_engine()
+def docker_data_root():
     root = Path(docker("info", "--format", "{{.DockerRootDir}}"))
-    if not root.is_absolute():
+    if not root.is_absolute() or not root.is_dir():
         raise Problem("Cannot identify the local Docker data root")
+    return root
+
+
+def ten_docker_reserve_mib(docker_root, media_devices):
+    """The isolated cold/file drill has read-only instances and uses external NFS quota media."""
+    devices = set(media_devices)
+    if os.environ.get(TEN_SPLIT_COLD) != "1" or not devices:
+        return VOLUME_RESERVE_MIB
+    from openscience_m5_backup import physical_disk
+    dev = docker_root.stat().st_dev
+    root_device = f"{os.major(dev)}:{os.minor(dev)}"
+    if root_device in devices:
+        return VOLUME_RESERVE_MIB
+    root_disk, root_hardware = physical_disk(root_device)
+    for device in devices:
+        media_disk, media_hardware = physical_disk(device)
+        if root_disk["device"] == media_disk["device"] or root_hardware == media_hardware:
+            return VOLUME_RESERVE_MIB
+    return TEN_COLD_DOCKER_RESERVE_MIB
+
+
+class TenColdDisks(NamedTuple):
+    docker_mib: int
+    media_mib: int
+    docker_reserve_mib: int
+
+    def check(self, count):
+        floor = TEN_CAPACITY["volume_free_floor_mib"]
+        for name, free, reserve in (("Docker", self.docker_mib, self.docker_reserve_mib),
+                                    ("workspace media", self.media_mib, VOLUME_RESERVE_MIB)):
+            required = floor + count * reserve
+            if free < required:
+                raise CapacityRefusal("volume_free", f"{name} available_mib={free}, required_mib={required}")
+
+
+def check_ten_host_headroom(*media_free_mib, media_devices=()):
+    local_engine()
+    root = docker_data_root()
     fs = os.statvfs(root)
     docker_free = fs.f_bavail * fs.f_frsize // 1024**2
-    required = TEN_CAPACITY["volume_free_floor_mib"] + 10 * VOLUME_RESERVE_MIB
-    if min((docker_free, *media_free_mib)) < required:
-        raise CapacityRefusal("volume_free", f"Ten-owner preflight requires {required} MiB on Docker and workspace media")
+    reserve = ten_docker_reserve_mib(root, media_devices)
+    TenColdDisks(docker_free, min(media_free_mib, default=docker_free), reserve).check(10)
     required = TEN_CAPACITY["host_memory_floor_mib"] + TEN_CAPACITY["workspace_memory_mib"]
     if host_available_mib() < required:
         raise CapacityRefusal("host_memory", f"Ten-owner preflight requires {required} MiB available")
@@ -715,6 +754,9 @@ class Registry:
         if available < required:
             raise CapacityRefusal("host_memory", f"available_mib={available}, required_mib={required}")
         available = free_mib()
+        if isinstance(available, TenColdDisks):
+            available.check(count)
+            return
         required = limits["volume_free_floor_mib"] + count * VOLUME_RESERVE_MIB
         if available < required:
             raise CapacityRefusal("volume_free", f"available_mib={available}, required_mib={required}")
@@ -726,6 +768,10 @@ class Registry:
     def admit_capacity(self, workspace, free_mib):
         try:
             limits = self.capacity()
+            if (os.environ.get(TEN_SPLIT_COLD) == "1" and self.capacity_station_slots() == 10
+                    and limits == TEN_CAPACITY and self.data.get("format") == 5 and workspace.nfs
+                    and workspace.env == DEPLOY_ENV):
+                free_mib = partial(free_mib, ten_cold_disks=True)
             candidate = workspace.row["id"]
             residents = self.resident_ids()
             try:
@@ -857,7 +903,7 @@ class Workspace:
                       "--memory", "96m", "--cpus", "0.5", "--pids-limit", "32", *flags,
                       "--mount", mount, PYTHON, "python", "-Bc", script, *args)
 
-    def volume_free_mib(self):
+    def volume_free_mib(self, *, ten_cold_disks=False):
         # Probe the actual named volume when present. For first admission sample an anonymous
         # volume on the same local driver before allocating the user's persistent volume.
         exists = self.resource("volume")
@@ -865,15 +911,23 @@ class Workspace:
             raise Problem("Persistent volume is missing; restore the registered volume before starting")
         # Dedicated ext4 filesystems already reserve private storage. Apply the deployment-wide
         # disk floor to the shared Docker driver, even when this user's quota is saturated.
-        return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists)
+        return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists, ten_cold_disks=ten_cold_disks)
 
-    def driver_free_mib(self, *, anonymous=True):
+    def driver_free_mib(self, *, anonymous=True, ten_cold_disks=False):
         value = self.helper(VOLUME_FREE_MIB, anonymous=anonymous)
         if not value.isascii() or not value.isdecimal():
             raise ValueError("Docker local volume probe returned invalid available MiB")
         if self.registry.data.get("candidate_owners"):
             media = self.registry.data["host_media"][self.env + "/" + self.user]
-            return min(int(value), pilot_module("quota_nfs").host_free_mib(media))
+            media_free = pilot_module("quota_nfs").host_free_mib(media)
+            if ten_cold_disks:
+                devices = {pin["device"] for pin in self.registry.data["host_media"].values()}
+                root = docker_data_root()
+                reserve = ten_docker_reserve_mib(root, devices)
+                root_fs = os.statvfs(root)
+                docker_free = min(int(value), root_fs.f_bavail * root_fs.f_frsize // 1024**2)
+                return TenColdDisks(docker_free, media_free, reserve)
+            return min(int(value), media_free)
         return int(value)
 
     def verify_template_files(self):

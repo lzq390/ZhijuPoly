@@ -20,7 +20,9 @@ from verify_openscience_m6_capacity import Samples, container_ids, read
 from openscience_m3_ledger import pg_target, query
 from start_openscience_m5_web_vm import candidate_backup_bytes, device, disk_layout
 from openscience_m5_backup import available_bytes, separate_disks
-from openscience_per_user_dev import DEFAULT_CAPACITY, TEN_CAPACITY, VOLUME_RESERVE_MIB, host_available_mib, local_engine
+from openscience_per_user_dev import (
+    DEFAULT_CAPACITY, TEN_CAPACITY, VOLUME_RESERVE_MIB, host_available_mib, local_engine, ten_docker_reserve_mib,
+)
 
 GIB = 2**30
 MIB = 2**20
@@ -98,8 +100,10 @@ def preflight(storage, archive, layout, *, provision):
     storage, archive = storage.resolve(strict=True), archive.resolve(strict=True)
     require(storage.is_dir() and archive.is_dir(), "Specify existing parent directories for the two media")
     separate_disks(device(storage), device(archive))
+    docker_reserve = ten_docker_reserve_mib(root, [device(storage)])
+    docker_floor = (budget["volume_free_floor_mib"] + ACTIVE * docker_reserve) * MIB
     disk_floor = (budget["volume_free_floor_mib"] + ACTIVE * VOLUME_RESERVE_MIB) * MIB
-    disks = {"docker": space(root, disk_floor), "target": space(storage, disk_floor)}
+    disks = {"docker": space(root, docker_floor), "target": space(storage, disk_floor)}
     if provision:
         volumes = disk_layout(storage, archive, restore_target=layout == "local-destinations", roles=ROLES)
         primary = sum(size for path, size in volumes.values() if path.parent == storage)
@@ -113,6 +117,8 @@ def preflight(storage, archive, layout, *, provision):
         blockers.append("host_memory")
     return {"at_utc": datetime.now(timezone.utc).isoformat(), "mode": "provision" if provision else "runtime",
             "layout": layout, "docker_root": str(root), "physical_media_distinct": True,
+            "disk_policy": "split_cold" if docker_reserve < VOLUME_RESERVE_MIB else "standard",
+            "standard_docker_required_bytes": disk_floor,
             "source_slots": source["max_active"], "candidate_slots": ACTIVE, "roles": ROLES,
             "archive_image_bytes": candidate_backup_bytes(len(ROLES)), "candidate_capacity": budget,
             "host_memory_mib": {"available": memory, "required": required},
@@ -245,6 +251,8 @@ def run_round(args, state, stack, reg, check, browser_path, summary):
             report["accounts_ready"] = len(times)
             report["p95_ms"] = times[math.ceil(0.95 * len(times)) - 1] if times else None
             resources = report["resources"]
+            require(all(resources["min_disk_available_bytes"][disk] >= check["disks"][disk]["required_bytes"]
+                        for disk in ("docker", "target")), "Disk headroom fell below the selected trial threshold")
             require(not resources["workspace_docker_oom_events"] and not any(v["oom"] or v["oom_kill"] for v in resources["cgroups"].values()),
                     "Workspace memory pressure triggered an OOM")
             require(browser.returncode == 0 and evidence["status"] == "cold_files_passed" and len(times) == ACTIVE

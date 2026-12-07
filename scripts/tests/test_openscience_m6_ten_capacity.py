@@ -34,6 +34,16 @@ class TenPreflightTest(TestCase):
         self.assertEqual(failed["blockers"], ["docker"])
         self.assertEqual(failed["disks"]["docker"]["shortfall_bytes"], 1)
 
+    def test_split_cold_changes_only_the_engine_reserve_on_verified_separate_disks(self):
+        with patch.object(ten, "ten_docker_reserve_mib", return_value=1024):
+            report = self.sample(46 * ten.GIB, provision=False)
+            self.assertTrue(report["ready"])
+            self.assertEqual(report["disk_policy"], "split_cold")
+            self.assertEqual(report["standard_docker_required_bytes"], 56 * ten.GIB)
+            self.assertEqual(report["disks"]["target"]["required_bytes"], 56 * ten.GIB)
+            self.assertEqual(self.sample(46 * ten.GIB - 1, provision=False)["blockers"], ["docker"])
+            self.assertEqual(self.sample(46 * ten.GIB)["blockers"], ["backup_build"])
+
     def test_build_requires_the_disks_for_the_selected_layout(self):
         local = self.sample(56 * ten.GIB)
         split = self.sample(56 * ten.GIB, "split")
