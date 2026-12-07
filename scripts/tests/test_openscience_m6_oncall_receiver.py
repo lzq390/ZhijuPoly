@@ -112,6 +112,7 @@ class OperatorReceipts(unittest.TestCase):
 
         water_alerts.register(control, self.sock, self.fs, deployment=self.deploy)
         with self.service(), patch.object(host, "polling", return_value=True), \
+                patch.object(host.CandidatePool, "space", return_value=gate("inspect")), \
                 patch.object(host.CandidatePool, "gate", side_effect=gate) as guest:
             self.assertTrue(host.command(registry, "sample", policy)["write_allowed"])
             marker.unlink()

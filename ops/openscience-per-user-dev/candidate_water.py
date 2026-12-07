@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import sys
 import time
+from typing import NamedTuple
 
 OPS = Path(__file__).resolve().parent
 sys.path.insert(0, str(OPS))
@@ -205,12 +206,10 @@ def installation_failure(pool):
     )
 
 
-def command(registry, action, policy, *, on_normal=None):
+def command(registry, action, policy, *, on_normal=None, since=None):
     pool = CandidatePool(registry, policy)
     if action == "sample":
-        path = pool.control / "state.json"
-        entered, clock = time.time(), time.monotonic()
-        before = state_version(path)
+        origin = since if since is not None else confirmation_origin(registry.root)
     with water_monitor.locked(pool.control):
         if action in ("alerts", "observed"):
             state = water_monitor.previous_observation(pool.control, pool.monitor_policy, replay=False)
@@ -225,7 +224,7 @@ def command(registry, action, policy, *, on_normal=None):
             raise ValueError("Unsupported host monitor operation")
         result = installation_failure(pool)
         if result is None:
-            confirmation = overlapping_confirmation(pool, path, before, entered, clock)
+            confirmation = overlapping_confirmation(pool, origin)
             result = confirmation[0] if confirmation else observe(pool)
         if on_normal is not None and result["write_allowed"]:
             # Nonblocking handoff while the just-verified kernel decision is
@@ -291,9 +290,24 @@ def state_version(path):
         return None
 
 
-def overlapping_confirmation(pool, path, before, entered, clock):
+class ConfirmationOrigin(NamedTuple):
+    path: Path
+    version: tuple | None
+    wall_clock: float
+    monotonic_clock: float
+
+
+def confirmation_origin(registry_root):
+    """Mark the start of this caller's disk admission, before waiting for other owners."""
+    path = registry_root / "host-watermark/state.json"
+    wall_clock, monotonic_clock = time.time(), time.monotonic()
+    return ConfirmationOrigin(path, state_version(path), wall_clock, monotonic_clock)
+
+
+def overlapping_confirmation(pool, origin):
     """Share a completed, overlapping kernel check, with a fresh host check per caller."""
-    if before == state_version(path) or not polling(pool.registry.root):
+    path = pool.control / "state.json"
+    if origin.path != path or origin.version == state_version(path) or not polling(pool.registry.root):
         return None
     try:
         current = water_monitor.read(path)
@@ -304,11 +318,11 @@ def overlapping_confirmation(pool, path, before, entered, clock):
         now = time.time()
         # Estimate publication on the monotonic clock using the offset before and after the wait.
         # The earlier estimate avoids extending a tick across a wall-clock adjustment.
-        at_entry = clock + (published - entered)
+        at_entry = origin.monotonic_clock + (published - origin.wall_clock)
         at_readback = time.monotonic() - (now - published)
         deadline = min(at_entry, at_readback) + water_monitor.CADENCE_SECONDS
         if not (
-            entered <= published <= now and time.monotonic() < deadline
+            origin.wall_clock <= published <= now and time.monotonic() < deadline
             and current["configured"] is True and current["reason"] is None
             and current["state"] == "normal" and current["write_allowed"] is True
             and current["environment"] == "deploy-m6" and current["deployment"] == pool.claim["deployment"]
@@ -338,13 +352,11 @@ def overlapping_confirmation(pool, path, before, entered, clock):
 def poll_sample(registry):
     registry.check_format()
     pool = CandidatePool(registry, registry.data["disk_watermark"])
-    path = pool.control / "state.json"
-    entered, clock = time.time(), time.monotonic()
-    before = state_version(path)
+    origin = confirmation_origin(registry.root)
     with water_monitor.locked(pool.control):
         if installation_failure(pool) is not None:
             return water_monitor.CADENCE_SECONDS
-        confirmation = overlapping_confirmation(pool, path, before, entered, clock)
+        confirmation = overlapping_confirmation(pool, origin)
         if confirmation:
             return confirmation[1]
         observe(pool)

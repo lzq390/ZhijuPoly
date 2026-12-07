@@ -131,6 +131,27 @@ class CandidatePollTest(unittest.TestCase):
             guest.assert_called_once_with("block")
             handoff.assert_not_called()
 
+    def test_cold_admission_waiting_for_the_lifecycle_lock_respects_its_original_scope_and_deadline(self):
+        origin = host.confirmation_origin(self.root)
+        other = host.confirmation_origin(self.root / "other-registry")
+        with (
+            patch.object(host, "polling", return_value=True),
+            patch.object(host.CandidatePool, "space", return_value=self.space),
+            patch.object(host.CandidatePool, "guest", return_value=dict(workspaces=self.rows, errors={})) as guest,
+        ):
+            # The normal sample was published during this cold request, before
+            # its lifecycle lock became available. The host still gets restatted.
+            self.publish()
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=origin)["write_allowed"])
+            guest.assert_not_called()
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=other)["write_allowed"])
+            guest.assert_called_once_with("open")
+            guest.reset_mock()
+            old = (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()
+            self.publish(sampled_at=old)
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=origin)["write_allowed"])
+            guest.assert_called_once_with("open")
+
     def test_missing_unchanged_stale_faulted_or_mismatched_state_requires_full_poll(self):
         stale = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
         for reason, replace, active, free in (
@@ -175,9 +196,10 @@ class CandidatePollTest(unittest.TestCase):
             patch.object(host.CandidatePool, "space", return_value=self.space),
             patch.object(host, "polling", return_value=True),
         ):
-            self.assertEqual(host.overlapping_confirmation(self.pool, self.path, None, 100, 1000)[1], 1.75)
+            start = host.ConfirmationOrigin(self.path, None, 100, 1000)
+            self.assertEqual(host.overlapping_confirmation(self.pool, start)[1], 1.75)
             # A backward wall-clock step must not extend a sample already more than two seconds old.
-            self.assertIsNone(host.overlapping_confirmation(self.pool, self.path, None, 100, 990))
+            self.assertIsNone(host.overlapping_confirmation(self.pool, start._replace(monotonic_clock=990)))
 
     def test_unexpected_poll_error_is_reported_and_the_next_tick_still_runs(self):
         stop = threading.Event()
