@@ -266,15 +266,25 @@ try {
         const account = prior.accounts[actor.tag];
         assert.equal(account.owner, actor.identity.user_id);
         const own = await read(actor, "/session/" + account.session + "/message");
-        const text = own.filter(m => m.info.role === "assistant" && m.info.parentID === account.turn)
-          .map(m => m.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim());
-        assert.ok(text.includes(account.stored_answer), "Prior answer did not survive recycling");
+        const readback = {};
+        if (typeof account.stored_answer === "string" && account.stored_answer.trim()) {
+          const text = own.filter(m => m.info.role === "assistant" && m.info.parentID === account.turn)
+            .map(m => m.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim());
+          assert.ok(text.includes(account.stored_answer), "Prior answer did not survive recycling");
+          readback.own_answer_matches = true;
+        } else {
+          assert.ok(prior.status === "failed" && account.prediction_error && account.prompt_submitted_through_ui);
+          const ownTurn = own.filter(m => m.info.role === "user" && m.parts.some(p =>
+            p.type === "text" && p.text.includes('polymer SMILES "' + actor.smiles + '"')));
+          assert.equal(ownTurn.length, 1, "The previously failed prediction turn did not survive recycling");
+          readback.prior_failed_turn_present = true;
+        }
         let denied = 0;
         for (const other of actors.filter(a => a !== actor)) {
           await read(actor, "/session/" + prior.accounts[other.tag].session, 404);
           denied++;
         }
-        report.prior_round_reads[actor.tag] = {own_answer_matches:true, foreign_denied:denied};
+        report.prior_round_reads[actor.tag] = {...readback, foreign_denied:denied};
       }
       await save();
     }
