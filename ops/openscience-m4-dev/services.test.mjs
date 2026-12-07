@@ -9,7 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { services } from "./services.mjs";
 
-test("the model stream closes when its workspace generation changes", { timeout: 12000 }, async (t) => {
+async function modelRelay(t, respond) {
   const dir = await mkdtemp(join(tmpdir(), "np-m4-stream-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = {
@@ -30,13 +30,7 @@ test("the model stream closes when its workspace generation changes", { timeout:
     until: Date.now() + 60000,
     page: { grant: "synthetic-login", active: new Set(), route: { tokenFile } },
   };
-  let requestHeaders;
-  const upstream = http.createServer((req, res) => {
-    requestHeaders = req.headers;
-    req.resume();
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    res.write("data: first\n\n");
-  });
+  const upstream = http.createServer(respond);
   const service = await services(config, async () => {});
   const server = http.createServer((req, res) => {
     service.model(req, res, turn, async () => Buffer.from("{}")).catch(() => res.destroy());
@@ -52,20 +46,35 @@ test("the model stream closes when its workspace generation changes", { timeout:
       return new Promise((done) => s.close(done));
     });
   }
-  const requestId = randomUUID();
-  const req = http.request({
-    host: "127.0.0.1",
-    port: server.address().port,
-    path: "/v1/chat/completions",
-    method: "POST",
-    headers: {
-      "x-m4-session": turn.session, "x-m4-turn": "msg_current", "x-m4-request": requestId,
-      "x-m4-turn-expires-ms": String(turn.until + 10000),
-    },
+  async function open(requestId) {
+    const req = http.request({
+      host: "127.0.0.1",
+      port: server.address().port,
+      path: "/v1/chat/completions",
+      method: "POST",
+      headers: {
+        "x-m4-session": turn.session, "x-m4-turn": "msg_current", "x-m4-request": requestId,
+        "x-m4-turn-expires-ms": String(turn.until + 10000),
+      },
+    });
+    const connected = once(req, "response");
+    req.end();
+    const [response] = await connected;
+    return response;
+  }
+  return { turn, tokenFile, open };
+}
+
+test("the model stream closes when its workspace generation changes", { timeout: 12000 }, async (t) => {
+  let requestHeaders;
+  const { turn, tokenFile, open } = await modelRelay(t, (req, res) => {
+    requestHeaders = req.headers;
+    req.resume();
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: first\n\n");
   });
-  const connected = once(req, "response");
-  req.end();
-  const [stream] = await connected;
+  const requestId = randomUUID();
+  const stream = await open(requestId);
   const closed = once(stream, "aborted");
   const [first] = await once(stream, "data");
   assert.equal(first.toString(), "data: first\n\n");
@@ -78,4 +87,22 @@ test("the model stream closes when its workspace generation changes", { timeout:
   await closed;
   assert.ok(Date.now() - start < 10000);
   assert.equal(turn.page.active.size, 0);
+});
+
+test("the relay forwards the unconfirmed request ID only for the matching model dispatch and status", async t => {
+  const header = "x-nexpoly-unconfirmed-model-request";
+  const matching = randomUUID(), other = randomUUID(), unrelatedStatus = randomUUID();
+  const { open } = await modelRelay(t, (req, res) => {
+    req.resume();
+    const request = req.headers["x-m4-request"];
+    res.writeHead(request === unrelatedStatus ? 401 : 422, { [header]: request === other ? matching : request });
+    res.end("{}");
+  });
+  for (const [id, status, expected] of [[matching, 422, matching], [other, 422, undefined], [unrelatedStatus, 401, undefined]]) {
+    const response = await open(id);
+    assert.equal(response.statusCode, status);
+    assert.equal(response.headers[header], expected);
+    response.resume();
+    await once(response, "end");
+  }
 });

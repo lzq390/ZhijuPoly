@@ -1,6 +1,7 @@
 // Only the trusted router supplies the handle. It never enters message parts, model input or MCP arguments.
 import { rememberPreparation } from "./draft-history.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 
 const requests = new AsyncLocalStorage();
 const forms = new AsyncLocalStorage();
@@ -41,7 +42,7 @@ function predictionReply(args, result) {
     const value = twoPlaces.format(data.predictions[property]), unit = data.units[property];
     lines.push(`The predicted ${property} is ${value}${unit ? " " + unit : ""}.`);
   }
-  return lines.join("\n\n");
+  return { text: lines.join("\n\n"), data };
 }
 
 function brokenPredictionText(text, finish) {
@@ -63,7 +64,12 @@ function brokenPredictionText(text, finish) {
 // immediate next model step can use a successful call from the same user turn.
 export function createPredictionRecovery() {
   let previous;
-  return async (processor, previousMessageID, getParts, writePart, writeMessage) => {
+  function matches(pending, message, previousMessageID) {
+    return pending && pending.message.id === previousMessageID && pending.message.sessionID === message.sessionID &&
+      pending.message.parentID === message.parentID && pending.message.providerID === message.providerID &&
+      pending.message.modelID === message.modelID;
+  }
+  const recover = async (processor, previousMessageID, getParts, writePart, writeMessage) => {
     const message = processor.message, pending = previous;
     previous = undefined;
     const saved = predictionReplies.get(processor);
@@ -74,13 +80,11 @@ export function createPredictionRecovery() {
       const tools = parts.filter(p => p.type === "tool");
       if (tools.length === 1 && tools[0].tool === "capability_gateway_" + predict &&
           tools[0].state.status === "completed" && tools[0].callID === saved.call) {
-        previous = { message, text: saved.text };
+        previous = { ...saved, message };
       }
       return;
     }
-    if (!pending || pending.message.id !== previousMessageID || pending.message.sessionID !== message.sessionID ||
-        pending.message.parentID !== message.parentID || pending.message.providerID !== message.providerID ||
-        pending.message.modelID !== message.modelID || !["stop", "length"].includes(message.finish)) return;
+    if (!matches(pending, message, previousMessageID) || !["stop", "length"].includes(message.finish)) return;
     const parts = await getParts(message.id);
     if (parts.some(p => p.type === "tool")) return;
     const texts = parts.filter(p => p.type === "text" && !p.synthetic && !p.ignored);
@@ -91,6 +95,40 @@ export function createPredictionRecovery() {
     message.finish = "stop";
     await writeMessage(message);
   };
+  recover.onError = async (message, previousMessageID, error, abort, getParts, writePart, newPartID) => {
+    const pending = previous;
+    const failure = error?.data;
+    const request = failure?.responseHeaders?.["x-nexpoly-unconfirmed-model-request"];
+    if (!matches(pending, message, previousMessageID) || abort.aborted || message.error || message.finish ||
+        error?.name !== "APIError" || failure?.statusCode !== 422 || failure.isRetryable !== false ||
+        !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(request ?? "")) return false;
+    let detail;
+    try { detail = JSON.parse(failure.responseBody).detail; } catch { return false; }
+    if (detail !== "Provider dispatch is unconfirmed; automatic retry is disabled") return false;
+
+    // Re-read the durable native part. Only the authenticated call observed by
+    // this live prompt loop can establish a fallback for its immediate successor.
+    const tools = (await getParts(previousMessageID)).filter(p => p.type === "tool");
+    const part = tools[0];
+    if (tools.length !== 1 || part.tool !== "capability_gateway_" + predict || part.callID !== pending.call ||
+        part.sessionID !== message.sessionID || part.messageID !== previousMessageID ||
+        part.state?.status !== "completed" || !isDeepStrictEqual(part.state.input, pending.args)) return false;
+    let data;
+    try { data = JSON.parse(part.state.output); } catch { return false; }
+    if (!isDeepStrictEqual(data, pending.data)) return false;
+    const parts = await getParts(message.id);
+    if (parts.some(p => p.type !== "step-start") || abort.aborted) return false;
+
+    previous = undefined;
+    await writePart({ type: "text", id: newPartID(), sessionID: message.sessionID, messageID: message.id,
+      text: pending.text, metadata: { nexpolyPredictionRecovery: {
+        source: "saved_native_prediction", callID: part.callID, toolMessageID: previousMessageID,
+        reason: "upstream_unavailable", modelRequestID: request,
+      } } });
+    message.finish = "stop";
+    return true;
+  };
+  return recover;
 }
 
 export async function toolsForTurn(input, jsonSchema) {
@@ -124,8 +162,8 @@ export async function toolsForTurn(input, jsonSchema) {
         const result = await rpc("call", { call: opts.toolCallId, tool: name, arguments: args });
         await rememberPreparation(name, result.structuredContent, session, input.processor.message.id, opts.toolCallId);
         if (name === predict && ["m4local", "m4local-responses"].includes(input.processor.message.providerID)) {
-          const text = predictionReply(args, result);
-          if (text) predictionReplies.set(input.processor, { call: opts.toolCallId, text });
+          const reply = predictionReply(args, result);
+          if (reply) predictionReplies.set(input.processor, { ...reply, call: opts.toolCallId, args });
         }
         return result;
       },

@@ -38,6 +38,37 @@ const sourcePrecision = /\b(?:(?:raw|exact|unrounded|elongated|full)[ -]+(?:valu
 const roundedPrecision = /\brounded(?:\s+value|\s+to\s+two\s+decimal\s+places)?\b|四舍五入(?:后)?|保留两位(?:小数)?/iu;
 const celsius = /^\s*(?:°\s*C(?![A-Za-z])|degrees?\s+Celsius\b|摄氏度)/iu;
 
+function joinTemperatureTableCells(text) {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const delimiter = lines[i].includes("|") ? "|" : "\t";
+    if (!lines[i].includes(delimiter)) continue;
+    const cells = line => (delimiter === "|" ? line.trim().replace(/^\||\|$/g, "") : line)
+      .split(delimiter).map(cell => cell.trim());
+    const header = cells(lines[i]).map(label => label.toLowerCase());
+    const valueColumn = header.indexOf("value"), unitColumn = header.indexOf("unit"), propertyColumn = header.indexOf("property");
+    if (header.length !== 3 || [valueColumn, unitColumn, propertyColumn].includes(-1)) continue;
+    if (delimiter === "|") {
+      const divider = cells(lines[i + 1] ?? "");
+      if (divider.length !== 3 || !divider.every(cell => /^:?-{3,}:?$/.test(cell))) continue;
+      i++;
+    }
+    // A rendered table separates cells with tabs. In Markdown the pipes must
+    // only join a number to the declared unit column of that same data row.
+    while (lines[i + 1]?.includes(delimiter)) {
+      const row = cells(lines[++i]);
+      assert.equal(row.length, 3, "Prediction table row does not match its header");
+      const label = row[propertyColumn], unit = row[unitColumn];
+      assert.equal(label.match(property)?.[0], label, "Prediction table row names another property");
+      assert.equal(unit.match(celsius)?.[0], unit, "Prediction table row must specify degrees Celsius");
+      assert.match(row[valueColumn], /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/iu,
+        "Prediction table row must contain one numeric measurement");
+      lines[i] = `${label}: ${row[valueColumn]} ${unit}`;
+    }
+  }
+  return lines.join("\n");
+}
+
 function withoutMaterial(text, expectedSmiles) {
   if (!expectedSmiles) return text;
   // Identifiers can contain digits, parentheses and literal Markdown asterisks.
@@ -64,6 +95,7 @@ export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles
   let text = source.normalize("NFKC").replaceAll("−", "-");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");
   text = withoutMaterial(text, expectedSmiles).replace(/\*\*|__|`/gu, "");
+  text = joinTemperatureTableCells(text);
   // A stated display precision or a single invocation is metadata, not a measurement.
   text = text.replace(/\b2(?=\s+decimal places\b)/giu, "two").replace(/保留\s*2\s*位/gu, "保留两位")
     .replace(/\b1(?=\s+(?:(?:property[ -])?prediction\s+|tool\s+)?calls?\b)/giu, "one");

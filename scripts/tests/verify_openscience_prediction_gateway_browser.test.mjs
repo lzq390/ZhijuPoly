@@ -4,6 +4,37 @@ import { readPredictionAnswer } from "../ci/openscience_prediction_answer.mjs";
 
 const answer = value => `The predicted glass transition temperature is ${value} °C.`;
 
+test("verifies the value and Celsius unit in the same Markdown or rendered table row", () => {
+  const expected = { value: "73.71", precision: "rounded_2dp" };
+  const check = text => readPredictionAnswer(text, 73.70632, "stop", "*CCCCC*");
+  const header = "| Property | Value | Unit |\n|---|---|---|";
+  const row = "| Glass transition temperature | 73.70632 | °C |";
+  const markdown = `**Glass transition temperature for \`*CCCCC*\`: 73.71 °C**
+
+Tool result (single call, only that property requested):
+
+${header}
+${row}
+
+Rounded to two decimals: **73.71 °C**`;
+  const rendered = markdown.replaceAll("**", "").replaceAll("`", "")
+    .replace(header, "Property\tValue\tUnit").replace(row, "Glass transition temperature\t73.70632\t°C");
+  assert.deepEqual(check(markdown), expected);
+  assert.deepEqual(check(rendered), expected);
+  assert.deepEqual(check("Unit | Value | Property\n:---|---:|---\n°C | 73.71 | Tg"), expected);
+  for (const source of [markdown, rendered]) {
+    const data = source === markdown ? row : "Glass transition temperature\t73.70632\t°C";
+    for (const invalid of [
+      data.replace("Glass transition temperature", "Boiling point"), data.replace("°C", "°F"),
+      data.replace("°C", "°C / °F"), data.replace("73.70632", "73.71632"), data.replace("73.70632", ""),
+      data.replace("73.70632", "73.71 °C (full value 73.70632)"),
+      data.replace("°C", "\n°C"), data.replace("°C", "") + "\n°C",
+    ]) assert.throws(() => check(source.replace(data, invalid)), assert.AssertionError, invalid);
+  }
+  assert.throws(() => check(markdown.replace("| Value | Unit |", "| Unit | Value |")), assert.AssertionError);
+  assert.throws(() => check(markdown.replace(header + "\n", "")), assert.AssertionError);
+});
+
 test("allows full native precision and correct decimal rounding, including a trailing zero", () => {
   for (const [native, shown, precision] of [
     [70.4328, "70.4328", "exact"], [70.4328, "70.432800", "exact"],

@@ -8,6 +8,37 @@ from openscience_m3_ledger import CALLS_SQL, other_counts_sql, pg_target, query,
 from openscience_m4_ledger import MODEL, match_provider_receipts
 
 
+def prediction_model_usage(state_dir, rows, call, model_id, workspace_user):
+    owner, login, session, turn = (call[k] for k in ("owner", "login", "session", "turn"))
+    require(rows and all((r["owner_id"], r["login_id"], r["workspace_session"], r["turn_id"],
+                          r["workspace_user_id"], r["model"]) == (owner, login, session, turn, workspace_user, model_id)
+                         for r in rows), "Model requests do not belong to the submitted prediction")
+    recovered = call.get("recovered_model_request")
+    if recovered:
+        require(any(r["request_id"] == recovered for r in rows), "Missing model request for the recovered answer")
+    actual, estimated = [], []
+    for r in rows:
+        if r["settlement"] == "actual":
+            require(r["input_tokens"] > 0 and r["output_tokens"] > 0, "Missing actual model usage")
+            actual.append(r)
+        else:
+            require(r["settlement"] == "estimated" and r["request_id"] == recovered and r["reason"] == "upstream_unavailable"
+                    and r["input_tokens"] is None and r["output_tokens"] is None
+                    and r["estimated_tokens"] == r["reserved_tokens"] > 0,
+                    "Unexplained model settlement in prediction turn")
+            estimated.append(r)
+    require(actual, "A real prediction must have receipted model usage")
+    upstream_ids = {}
+    matched = match_provider_receipts(state_dir, actual, upstream_ids=upstream_ids, unconfirmed=estimated)
+    return {
+        "model": model_id, "model_receipts": matched,
+        "model_input_tokens": sum(r["input_tokens"] for r in actual),
+        "model_output_tokens": sum(r["output_tokens"] for r in actual),
+        "model_estimates": len(estimated), "model_estimated_tokens": sum(r["estimated_tokens"] for r in estimated),
+        **({"upstream_request_ids": upstream_ids} if upstream_ids else {}),
+    }
+
+
 def main():
     spec = json.load(sys.stdin)
     pg = pg_target(spec)
@@ -91,21 +122,12 @@ def main():
                 and r["key_hash"] == hashlib.sha256(("openscience-" + op["operation_id"]).encode()).hexdigest(),
                 "Prediction result, native task, idempotency key or settlement mismatch")
         (model,) = query(pg, MODEL, {"workspace_session": session}, database)
-        require(model and all(x["owner_id"] == owner and x["login_id"] == login and x["turn_id"] == turn
-                              and x["model"] == model_id and x["settlement"] == "actual"
-                              and x["input_tokens"] > 0 and x["output_tokens"] > 0 for x in model),
-                "Real model request owner, turn, or settlement mismatch")
-        upstream_ids = {}
-        matched = match_provider_receipts(state, model, upstream_ids=upstream_ids)
         report[owner] = {
             "operation": op["operation_id"], "usage_operation": r["usage_operation_id"], "workspace_user": bindings[owner],
             "owner_and_login_verified": True, "native_http": r["native_status"], "browser_result_matches": r["browser_result_matches"],
             "quota_operations": op["linked_quota_rows"], "settlements": r["settlements"],
-            "model": model_id, "model_receipts": matched,
-            "model_input_tokens": sum(x["input_tokens"] for x in model), "model_output_tokens": sum(x["output_tokens"] for x in model),
+            **prediction_model_usage(state, model, c, model_id, bindings[owner]),
         }
-        if upstream_ids:
-            report[owner]["upstream_request_ids"] = upstream_ids
     require(len({r["usage_operation"] for r in report.values()}) == len(calls), "Duplicate native operation across accounts")
     if five:
         seen_upstream = [uid for row in report.values() for uid in row["upstream_request_ids"].values()]
@@ -126,9 +148,9 @@ def main():
         if len(calls) == 5:
             require(activity["native_operations"] == activity["quota_operations"] == 5,
                     "Additional native/usage operation outside the five submitted calls")
-            require({r["owner_id"]:r["requests"] for r in activity["model_requests"] if r["state"] == "actual"}
-                    == {owner:r["model_receipts"] for owner,r in report.items()}
-                    and all(r["state"] == "actual" for r in activity["model_requests"]),
+            expected = {(owner, status): row[key] for owner, row in report.items()
+                        for status, key in (("actual", "model_receipts"), ("estimated", "model_estimates")) if row[key]}
+            require({(r["owner_id"], r["state"]): r["requests"] for r in activity["model_requests"]} == expected,
                     "Misattributed, duplicate or unsettled model request")
         report = {"accounts":report, "site_activity":activity}
     print(json.dumps(report))

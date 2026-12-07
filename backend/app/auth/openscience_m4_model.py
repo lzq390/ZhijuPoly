@@ -644,7 +644,11 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             if code == 401:
                 raise HTTPException(401, "Workspace model turn expired") from None
             if code == 422:
-                raise HTTPException(422, "Provider dispatch is unconfirmed; automatic retry is disabled") from None
+                raise HTTPException(
+                    422,
+                    "Provider dispatch is unconfirmed; automatic retry is disabled",
+                    headers={"x-nexpoly-unconfirmed-model-request": str(request_id)},
+                ) from None
             raise HTTPException(code, "Local model worker unavailable") from None
 
         actual = None

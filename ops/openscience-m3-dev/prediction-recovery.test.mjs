@@ -30,7 +30,7 @@ function scenario(t, { providerID = "m4local", rpcResult = wire, owner = "A" } =
     return Response.json(url.endsWith("/catalog") ? { tools: [{ name: tool, inputSchema: {} }] } : rpcResult);
   });
   return {
-    first, second, records, writes, requests, release: () => fetch.mock.restore(),
+    first, second, records, writes, requests, recovery, release: () => fetch.mock.restore(),
     async execute() {
       withToolTurn({ req: { header: () => "handle-" + owner } }, () => rememberTurn(session, turn));
       const tools = await toolsForTurn({ processor: first, session: { id: session },
@@ -60,6 +60,55 @@ test("replaces a truncated protocol echo from the immediate next model step, pre
     await s.step(s.second, "first");
     assert.equal(s.writes.length, 2);
     assert.equal(s.requests.length, 2); // one catalog and one genuine prediction
+    s.release();
+  }
+});
+
+function unconfirmedError() {
+  return { name: "APIError", data: { statusCode: 422, isRetryable: false,
+    responseBody: '{"detail":"Provider dispatch is unconfirmed; automatic retry is disabled"}',
+    responseHeaders: { "x-nexpoly-unconfirmed-model-request": "856e4a0d-42e2-45a0-ac84-d6bf7fa32485" },
+  } };
+}
+
+test("a terminal unconfirmed model dispatch restores only the original saved native result", async t => {
+  for (const mismatch of ["", "session", "turn", "prior-step", "output", "args", "call", "aborted", "revoked",
+    "no-authority-id", "other-error", "partial-text", "replaced-tool"]) {
+    const s = scenario(t);
+    await s.execute();
+    const { first, second } = s;
+    const source = s.records.first[0];
+    Object.assign(source, { sessionID: first.message.sessionID, messageID: first.message.id });
+    Object.assign(source.state, { input: { smiles: "*CC*", properties: [tg, strength] }, output: JSON.stringify(native) });
+    await s.step(first);
+    delete second.message.finish;
+    s.records.second = [];
+    const abort = new AbortController(), error = unconfirmedError();
+    if (mismatch === "session") second.message.sessionID = "another-session";
+    if (mismatch === "turn") second.message.parentID = "another-turn";
+    if (mismatch === "output") source.state.output = JSON.stringify({ ...native, predictions: { [tg]: 74.60381 } });
+    if (mismatch === "args") source.state.input.smiles = "*CCC*";
+    if (mismatch === "call") source.callID = "another-call";
+    if (mismatch === "aborted") abort.abort();
+    if (mismatch === "revoked") error.data.statusCode = 401;
+    if (mismatch === "no-authority-id") error.data.responseHeaders = {};
+    if (mismatch === "other-error") error.data.responseBody = '{"detail":"Invalid model JSON"}';
+    if (mismatch === "partial-text") s.records.second.push({ type: "text", text: "partial answer" });
+    if (mismatch === "replaced-tool") source.tool = "different";
+    const run = () => s.recovery.onError(second.message, mismatch === "prior-step" ? "unrelated" : first.message.id,
+      error, abort.signal, id => s.records[id], p => s.records.second.push(p), () => "new-part");
+    assert.equal(await run(), !mismatch, mismatch);
+    assert.equal(s.requests.length, 2); // catalog and native call before the interruption
+    if (!mismatch) {
+      assert.equal(second.message.finish, "stop");
+      assert.equal(s.records.second[0].text, canonical);
+      assert.deepEqual(s.records.second[0].metadata.nexpolyPredictionRecovery, {
+        source: "saved_native_prediction", callID: "call-A", toolMessageID: first.message.id,
+        reason: "upstream_unavailable", modelRequestID: error.data.responseHeaders["x-nexpoly-unconfirmed-model-request"],
+      });
+      assert.equal(await run(), false);
+      assert.equal(s.records.second.length, 1);
+    } else assert.equal(second.message.finish, undefined);
     s.release();
   }
 });

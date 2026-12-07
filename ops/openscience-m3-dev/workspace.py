@@ -121,6 +121,10 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
         sources = dict(SOURCES)
         if m4:
             sources.update(
+                processor=(
+                    "session/processor.ts",
+                    "6d8b8a69ec43f3d2ba296588efe42cd2c45d3dd98af7400fecc40000f7f5a0ea",
+                ),
                 llm=(
                     "session/llm.ts",
                     "0c6478cbf5e4efbc87dade8c75105de339955f25a01a0023593ee8af8b2e8a62",
@@ -161,6 +165,14 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
                         raise ValueError("Unexpected November draft history hooks")
                     source = source.replace(get_messages, "getMessages: draftMessages")
                     source = source.replace(latest_user, "const user = await latestUser(sessionID)")
+            elif name == "processor":
+                source = anchor(source, "    busyStatus?:", """    recoverPredictionError?: (message: MessageV2.Assistant, error: ReturnType<typeof MessageV2.fromError>) => Promise<boolean>
+    busyStatus?:""")
+                source = anchor(source, "    let needsCompaction = false", "    let predictionRecovered = false\n    let needsCompaction = false")
+                source = anchor(source, "            if (!overflow) {", """            if (!overflow && !input.abort.aborted && input.recoverPredictionError)
+              predictionRecovered = await input.recoverPredictionError(input.assistantMessage, error)
+            if (!overflow && !predictionRecovered) {""")
+                source = anchor(source, '          if (blocked) return "stop"', '          if (blocked || predictionRecovered) return "stop"')
             elif name == "llm":
                 source = 'import { modelHeaders } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
@@ -196,6 +208,9 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
                 if m4:
                     source = 'import { createPredictionRecovery } from "/m3-code/instance.mjs"\n' + source
                     source = anchor(source, "    let step = 0", "    const recoverPrediction = createPredictionRecovery()\n    let step = 0")
+                    source = anchor(source, "      const processor = SessionProcessor.create({", """      const processor = SessionProcessor.create({
+        recoverPredictionError: (message, error) => recoverPrediction.onError(message, lastAssistant?.id, error, abort,
+          MessageV2.parts, Session.updatePart, () => Identifier.ascending("part")),""")
                     source = anchor(source, '      if (result === "stop") break\n      if (result === "overflow") {', """      if (result === "continue" && !abort.aborted) {
         await recoverPrediction(processor, lastAssistant?.id, MessageV2.parts, Session.updatePart, Session.updateMessage)
       }

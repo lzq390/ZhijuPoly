@@ -202,6 +202,24 @@ async function predict(actor) {
   assert.equal(messages.filter(m => m.info.role === "user").length, 1);
   assert.equal(part.state.input.smiles, smiles);
   assert.deepEqual(part.state.input.properties, [property]);
+  const assistants = messages.filter(m => m.info.role === "assistant" && m.info.parentID === turn.info.id);
+  const last = assistants.at(-1);
+  const recoveredParts = last.parts.filter(p => p.type === "text" && p.metadata?.nexpolyPredictionRecovery);
+  let recoveredRequest;
+  if (recoveredParts.length) {
+    assert.equal(recoveredParts.length, 1);
+    const [answer] = recoveredParts;
+    const recovery = answer.metadata.nexpolyPredictionRecovery;
+    assert.ok(!answer.synthetic && !answer.ignored && answer.text.trim() === finalText && finish === "stop");
+    assert.equal(recovery.source, "saved_native_prediction");
+    assert.equal(recovery.reason, "upstream_unavailable");
+    assert.equal(recovery.toolMessageID, part.messageID);
+    assert.equal(recovery.toolMessageID, assistants.at(-2)?.info.id);
+    assert.equal(recovery.callID, part.callID);
+    assert.match(recovery.modelRequestID, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i);
+    recoveredRequest = recovery.modelRequestID;
+    evidence.prediction_recovery = recovery;
+  }
   const result = JSON.parse(part.state.output);
   const value = result.predictions[property];
   assert.equal(result.units[property], "°C", "Unexpected native prediction unit");
@@ -225,7 +243,8 @@ async function predict(actor) {
     evidence.answer_error = error.message;
   }
   await save();
-  return { owner: actor.identity.user_id, login: actor.identity.session_id, session, turn: turn.info.id, call: part.callID, tg_c: value };
+  return { owner: actor.identity.user_id, login: actor.identity.session_id, session, turn: turn.info.id, call: part.callID,
+    tg_c: value, ...(recoveredRequest && { recovered_model_request: recoveredRequest }) };
 }
 
 try {

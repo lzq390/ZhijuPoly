@@ -81,6 +81,10 @@ export async function services(config, validate) {
       };
       for (const key of ["content-disposition", "retry-after"])
         if (source.headers[key]) headers[key] = source.headers[key];
+      const unconfirmed = source.headers["x-nexpoly-unconfirmed-model-request"];
+      if (service === "model" && source.statusCode === 422 && unconfirmed &&
+          unconfirmed === modelHeaders?.["x-m4-request"])
+        headers["x-nexpoly-unconfirmed-model-request"] = unconfirmed;
       res.writeHead(source.statusCode, headers);
       res.flushHeaders();
       await pipeline(source, res, { signal: controller.signal });

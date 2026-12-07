@@ -919,9 +919,13 @@ def test_external_ambiguous_dispatch_cannot_retry_even_with_fresh_id(ledger, mon
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://test") as client:
             call = lambda b: client.post(BASE + "/v1/responses", json=b)
             first = current["request_id"]
-            assert (await call(body)).status_code == 422
+            failed = await call(body)
+            assert failed.status_code == 422
+            assert failed.headers["x-nexpoly-unconfirmed-model-request"] == first
             current.update(request_id=str(uuid4()), turn_expires_ms=current["turn_expires_ms"]+10000)
-            assert (await call(body)).status_code == 422
+            duplicate = await call(body)
+            assert duplicate.status_code == 422
+            assert "x-nexpoly-unconfirmed-model-request" not in duplicate.headers
             assert opened == [first]
             # Different auxiliary work and a new, explicit user message remain admissible.
             current["request_id"] = str(uuid4())

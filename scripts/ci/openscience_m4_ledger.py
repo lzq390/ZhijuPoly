@@ -45,9 +45,10 @@ MODEL = """
 WITH s AS (SELECT :'spec'::jsonb v)
 SELECT coalesce(jsonb_agg(jsonb_build_object(
     'request_id',r.request_id,'owner_id',r.owner_id,'login_id',r.login_id,'workspace_session',r.workspace_session,
-    'turn_id',r.turn_id,'workspace_generation_fingerprint',r.workspace_generation_fingerprint,
+    'turn_id',r.turn_id,'workspace_user_id',r.workspace_user_id,'workspace_generation_fingerprint',r.workspace_generation_fingerprint,
     'model',r.model,'protocol',r.protocol,'settlement',r.state,
-    'input_tokens',r.input_tokens,'output_tokens',r.output_tokens
+    'input_tokens',r.input_tokens,'output_tokens',r.output_tokens,
+    'reason',r.reason,'estimated_tokens',r.estimated_tokens,'reserved_tokens',r.reserved_tokens
 )), '[]') FROM openscience_m4.model_requests r, s WHERE r.workspace_session=v->>'workspace_session';
 """
 
@@ -75,10 +76,17 @@ def check_plain_tool_activity(before, after):
     return {"session_tool_operations": 0, **deltas}
 
 
-def match_provider_receipts(state_dir, rows, *, upstream_ids=None):
+def match_provider_receipts(state_dir, rows, *, upstream_ids=None, unconfirmed=()):
     db = (Path(state_dir) / "m4-model-receipts" / "receipts.sqlite").resolve(strict=True)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
+        for row in unconfirmed:
+            request = (row["request_id"],)
+            require(conn.execute("SELECT 1 FROM receipts WHERE request_id=?", request).fetchone() is None,
+                    "An estimated request has a worker receipt and needs reconciliation")
+            if row["model"] == "deepseek-v4-flash-agent":
+                require(conn.execute("SELECT 1 FROM deepseek_provider_receipts WHERE request_id=?", request).fetchone() is None,
+                        "An estimated request has a supplier receipt and needs reconciliation")
         for row in rows:
             observed = conn.execute(
                 "SELECT input_tokens,output_tokens FROM receipts WHERE request_id=?",
