@@ -14,9 +14,16 @@ function decimalKey(token) {
   return (sign === "-" ? "-" : "") + significant + "e" + power;
 }
 
-function precisionOf(value, nativeValue) {
+function precisionOf(value, nativeValue, primary) {
   if (decimalKey(value) === decimalKey(String(nativeValue))) return "exact";
   if (/^[+-]?\d+\.\d{2}$/.test(value) && decimalKey(value) === decimalKey(twoPlaces.format(String(nativeValue)))) return "rounded_2dp";
+  // A tool may serialize the adjacent binary64 value to a simple decimal
+  // (e.g. 73.48111999999999 -> 73.48112). Only allow it as an annotation
+  // of an already verified two-decimal answer, and only within one ULP.
+  if (primary?.precision === "rounded_2dp" && nativeValue !== 0 &&
+      decimalKey(value) === decimalKey(nativeValue.toPrecision(15)) &&
+      Math.abs(Number(value) - nativeValue) <= 2 ** (Math.floor(Math.log2(Math.abs(nativeValue))) - 52))
+    return "native_display";
   assert.fail("Temperature differs from both the native value and its two-decimal rounding");
 }
 
@@ -71,7 +78,7 @@ export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles
     assert.doesNotMatch(before, /[A-Za-z0-9_.+-]$/, "Temperature is embedded in another token");
     const unit = celsius.exec(text.slice(index + value.length));
     assert.ok(unit, "Each temperature must be explicitly in degrees Celsius");
-    const precision = precisionOf(value, nativeValue);
+    const precision = precisionOf(value, nativeValue, primary);
     const descriptor = primary ? before : before.split(/[.!?;。！？；]/u).at(-1);
     assert.doesNotMatch(descriptor, otherProperty, "The reading names another property");
     assert.doesNotMatch(descriptor, uncertain, "The reading is negated, qualified as a limit, or ambiguous");
@@ -83,8 +90,9 @@ export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles
       // Prose attributing it to a source does not change the property, unit or value.
       assert.doesNotMatch(before, rangeConnector, "Two endpoints cannot confirm a scalar temperature");
     }
-    if (sourcePrecision.test(descriptor)) assert.equal(precision, "exact", "Source precision must equal the native result");
-    if (roundedPrecision.test(descriptor)) assert.match(value, /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
+    const precisionClause = descriptor.split(/[;；.!?。！？]/u).at(-1);
+    if (sourcePrecision.test(precisionClause)) assert.ok(["exact", "native_display"].includes(precision), "Source precision must equal the native result");
+    if (roundedPrecision.test(precisionClause)) assert.match(value, /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
     primary ??= { value, precision };
     previousEnd = index + value.length + unit[0].length;
   }

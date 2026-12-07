@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -213,11 +213,16 @@ async function predict(actor) {
     Object.assign(evidence, {stored_answer:finalText, visible_answer:visibleText, completed_epoch_ms:Date.now()});
     await save();
   }
-  const answer = readPredictionAnswer(finalText, value, finish, smiles);
-  const visible = readPredictionAnswer(visibleText, value, finish, smiles);
-  assert.equal(visible.value, answer.value, "The visible temperature differs from the assistant answer");
-  Object.assign(evidence, { rendered_value: visible.value, assistant_value: answer.value,
-    answer_precision: answer.precision, rendered_result: true });
+  try {
+    const answer = readPredictionAnswer(finalText, value, finish, smiles);
+    const visible = readPredictionAnswer(visibleText, value, finish, smiles);
+    assert.equal(visible.value, answer.value, "The visible temperature differs from the assistant answer");
+    Object.assign(evidence, { rendered_value: visible.value, assistant_value: answer.value,
+      answer_precision: answer.precision, rendered_result: true });
+  } catch (error) {
+    if (!five) throw error;
+    evidence.answer_error = error.message;
+  }
   await save();
   return { owner: actor.identity.user_id, login: actor.identity.session_id, session, turn: turn.info.id, call: part.callID, tg_c: value };
 }
@@ -251,6 +256,27 @@ try {
     const control = members.find(m => m.user_id === registry.candidate_owners.f.user_id);
     report.saturation = await verifyFullSite(suite, stack, registry, control, actors);
     await save();
+    if (values["five-round"] === "2") {
+      const prior = JSON.parse(await readFile(resolve(dirname(values.output), "round-1-browser.json")));
+      assert.equal(prior.site, stack.deployment);
+      assert.equal(prior.registry, registry.deployment);
+      report.prior_round_reads = {};
+      for (const actor of actors) {
+        const account = prior.accounts[actor.tag];
+        assert.equal(account.owner, actor.identity.user_id);
+        const own = await read(actor, "/session/" + account.session + "/message");
+        const text = own.filter(m => m.info.role === "assistant" && m.info.parentID === account.turn)
+          .map(m => m.parts.filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n").trim());
+        assert.ok(text.includes(account.stored_answer), "Prior answer did not survive recycling");
+        let denied = 0;
+        for (const other of actors.filter(a => a !== actor)) {
+          await read(actor, "/session/" + prior.accounts[other.tag].session, 404);
+          denied++;
+        }
+        report.prior_round_reads[actor.tag] = {own_answer_matches:true, foreign_denied:denied};
+      }
+      await save();
+    }
     // Keep all five workspaces online. Exercise paced and simultaneous submissions
     // separately against the same, unchanged model service concurrency limit.
     const groups = values["five-round"] === "1" ? [actors.slice(0, 3), actors.slice(3)] : [actors];
@@ -273,6 +299,7 @@ try {
     }
     report.verified_foreign_reads = calls.length * (actors.length - 1);
     assert.equal(failures.length, 0, "Prediction acceptance failed for " + failures.join(", "));
+    assert.ok(actors.every(a => report.accounts[a.tag].rendered_result), "A prediction answer did not match its tool result");
     assert.equal(report.saturation.simultaneous_private_read_writes, 5,
       "One or more admitted accounts could not write and read their private file during overload");
   } else {

@@ -41,6 +41,19 @@ test("checks both source and display precision when the same temperature is anno
   ]) assert.throws(() => readPredictionAnswer(invalid, 70.4328, "stop"), assert.AssertionError);
 });
 
+test("accepts binary64 display noise only in the annotation of a verified two-decimal answer", () => {
+  const native = 73.48111999999999;
+  const reply = "Glass transition temperature for `*CCCC*`: **73.48 °C** (tool value 73.48112 °C, rounded to two decimals).";
+  assert.equal(readPredictionAnswer(reply, native, "stop", "*CCCC*").value, "73.48");
+  const separate = "Glass transition temperature: 73.71 °C (rounded to two decimal places; raw value 73.70632 °C).";
+  assert.equal(readPredictionAnswer(separate, 73.70632, "stop").value, "73.71");
+  assert.throws(() => readPredictionAnswer(separate.replace("raw value", "rounded value"), 73.70632, "stop"));
+  for (const bad of [reply.replace("73.48112", "73.48113"), reply.replace("73.48 °C", "73.49 °C"),
+    reply.replace("73.48112", "73.481120000000001"), answer("73.48112")]) {
+    assert.throws(() => readPredictionAnswer(bad, native, "stop", "*CCCC*"), assert.AssertionError);
+  }
+});
+
 test("rejects close values, partial numbers, ambiguous readings and missing units", () => {
   for (const s of [
     answer("70.44"), answer("70.432"), answer("70.4300"), answer("170.43"),
