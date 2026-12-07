@@ -35,8 +35,8 @@ def private_content(path):
 def endpoints(manifest, phase, bindings):
     obj = json.loads(private_content(manifest))
     roles = [Path(row["mount"]).name.removeprefix(phase + "-") for row in bindings]
-    expected = tuple("abcdef"[:len(roles)])
-    if not 2 <= len(roles) <= 6 or sorted(roles) != list(expected):
+    expected = tuple("abcdefghijk"[:len(roles)])
+    if not 2 <= len(roles) <= 11 or sorted(roles) != list(expected):
         raise ValueError("Invalid NFS quota binding roster")
     slots = {f"{stage}-{role}" for stage in ("src", "dst") for role in expected}
     if (obj.get("format") != "nexpoly-m5-nfs-v1" or phase not in ("src", "dst")
@@ -85,7 +85,7 @@ def candidate_medium(endpoint):
     phase, role = endpoint["slot"].split("-")
     if phase == "src":
         root, device, serial = vm, "primary", "m5-" + role
-    elif config.get("restore_target") is True:
+    elif config.get("restore_target") is True or config.get("local_destinations") is True:
         root, device, serial = vm, "primary", "m5-restore-" + role
     else:
         root, device, serial = Path(config["backup_dir"]), "backup", "m5-restore-" + role
@@ -136,11 +136,11 @@ def ownership(registry):
 
 def claim_record(phase, deployment, root_hash, *uuids):
     if (phase not in ("src", "dst") or not re.fullmatch("[a-f0-9]{32}", deployment)
-            or not re.fullmatch("[a-f0-9]{64}", root_hash) or not 2 <= len(uuids) <= 6
+            or not re.fullmatch("[a-f0-9]{64}", root_hash) or not 2 <= len(uuids) <= 11
             or len(set(uuids)) != len(uuids) or any(str(UUID(value)) != value for value in uuids)):
         raise ValueError("Invalid M5 native registry claim")
     return {"phase": phase, "deployment": deployment, "registry_sha256": root_hash,
-            "filesystem_uuids": dict(zip("abcdef", uuids))}
+            "filesystem_uuids": dict(zip("abcdefghijk", uuids))}
 
 
 def apply_claim(directory, record, acquire):
@@ -178,7 +178,7 @@ def pinned_guest_claim(phase, deployment, root_hash, *, acquire, supplied_uuids=
     disk_pins = json.loads(Path("/etc/nexpoly-m5-disks.json").read_bytes())
     prefix = "m5-" if phase == "src" else "m5-restore-"
     roles = sorted(key.removeprefix("m5-restore-") for key in disk_pins if key.startswith("m5-restore-"))
-    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]) or set(disk_pins) != (
+    if not 2 <= len(roles) <= 11 or roles != list("abcdefghijk"[:len(roles)]) or set(disk_pins) != (
             {"m5-backup"} | {prefix + r for prefix in ("m5-", "m5-restore-") for r in roles}):
         raise ValueError("Invalid pinned NFS volume roster")
     uuids = [disk_pins[prefix + r] for r in roles]
@@ -204,7 +204,7 @@ def claim_pair(registry, endpoints, bindings, docker):
     ordered = sorted(endpoints, key=lambda key: endpoints[key]["slot"])
     first = endpoints[ordered[0]]
     phase = first["slot"][:3]
-    if [endpoints[key]["slot"] for key in ordered] != [phase + "-" + role for role in "abcdef"[:len(ordered)]]:
+    if [endpoints[key]["slot"] for key in ordered] != [phase + "-" + role for role in "abcdefghijk"[:len(ordered)]]:
         raise ValueError("Expected all distinct quota slots belonging to one phase")
     uuids = [bindings[key]["filesystem_uuid"] for key in ordered]
     owner = ownership(registry)
@@ -315,7 +315,7 @@ if __name__ == "__main__":
     for name in ("attest", "attest-owned", "claim", "check-claim"):
         item = commands.add_parser(name)
         if name.startswith("attest"):
-            item.add_argument("slot", choices=[f"{phase}-{r}" for phase in ("src", "dst") for r in "abcdef"])
+            item.add_argument("slot", choices=[f"{phase}-{r}" for phase in ("src", "dst") for r in "abcdefghijk"])
         else:
             item.add_argument("phase", choices=("src", "dst"))
         if name != "attest":

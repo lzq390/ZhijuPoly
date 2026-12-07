@@ -23,12 +23,13 @@ LEGACY_DRIVERS = {
     "744329b9c4cf2d9869c3eac09ece7ddad9953341862874b8f4eb0e9c74a9a7fb",
     "821bebc34f3746533fab68454ec99236af4a2af7833585234b0880babbcaeade",
     "33be08374d79a495c90efdf8cccb9db9c208e5ca08f5336700ff348fa12ad9cf",
+    "e3265d3ed0de46ca6fb61653f77c8d7e9672d41aaa8870dda2e7b27dde129480",
 }
 
 
 def export_slots(roles):
     roles = sorted(roles)
-    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]):
+    if not 2 <= len(roles) <= 11 or roles != list("abcdefghijk"[:len(roles)]):
         raise ValueError("Invalid registered NFS owners")
     return tuple(f"{phase}-{role}" for phase in ("src", "dst") for role in roles)
 

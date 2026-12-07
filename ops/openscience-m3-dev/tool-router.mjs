@@ -27,14 +27,13 @@ const ordered = (value) =>
       : value;
 const deny = (status, message) => Object.assign(Error(message), { status });
 
-// The five-user candidate shares one native CPU channel: two current
-// operations, one request per owner, and room for the other three owners.
-function candidatePredictionQueue() {
+// Capacity candidates share two native CPU slots and admit one request per owner.
+function candidatePredictionQueue(maxOwners) {
   const owners = new Set(), waiting = [];
   let active = 0;
   return async (owner, signal, dispatch) => {
     if (signal.aborted) throw deny(409, "prediction_cancelled");
-    if (owners.has(owner) || owners.size >= 5) throw deny(429, "prediction_capacity");
+    if (owners.has(owner) || owners.size >= maxOwners) throw deny(429, "prediction_capacity");
     owners.add(owner);
     let acquired = false;
     try {
@@ -97,13 +96,14 @@ async function unix(socketPath, method, path, headers, payload) {
     throw deny(r.statusCode >= 400 && r.statusCode < 500 ? r.statusCode : 503, "tool_upstream_refused");
   return JSON.parse(raw);
 }
-export async function toolRouter(config, auth, validate, services = null, { capacityFive = false } = {}) {
+export async function toolRouter(config, auth, validate, services = null, { capacityFive = false, predictionOwners = capacityFive ? 5 : 0 } = {}) {
   const ingress = config.gateway_socket ? (await readFile(config.ingress_file, "utf8")).trim() : null;
   const adapters = config.adapters ? await connectAdapters(config.adapters, unix) : null;
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
-  const schedulePrediction = capacityFive ? candidatePredictionQueue() : null;
+  if (![0, 5, 10].includes(predictionOwners)) throw Error("Invalid prediction capacity");
+  const schedulePrediction = predictionOwners ? candidatePredictionQueue(predictionOwners) : null;
   const gc = () => {
     for (const [k, t] of turns)
       if (t.until <= Date.now()) {

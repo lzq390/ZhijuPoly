@@ -53,10 +53,14 @@ def main():
     database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
     members = spec["members"]
     five = stack.get("capacity_five") is True
-    if five:
-        require(env == "deploy-m6" and stack["parent"] == "https://app.capacity5-m6.test:19060"
-                and members == stack["members"], "Wrong five-active site or roster")
-    require(len(members) == (6 if five else 2), "Unexpected number of enrolled test users")
+    ten = stack.get("capacity_ten") is True
+    require(not (five and ten), "Conflicting capacity profiles")
+    if five or ten:
+        parent = "https://app.capacity10-m6.test:19160" if ten else "https://app.capacity5-m6.test:19060"
+        require(env == "deploy-m6" and stack["parent"] == parent and members == stack["members"],
+                "Wrong capacity site or roster")
+    require(not ten or spec.get("cold_file_probe") is True, "Ten-user verification only supports a cold file probe")
+    require(len(members) == (11 if ten else 6 if five else 2), "Unexpected number of enrolled test users")
     owners = {m["username"]: m["user_id"] for m in members}
     bindings, counts = query(pg, """
         SELECT jsonb_object_agg(user_id::text, workspace_user_id)
@@ -64,7 +68,7 @@ def main():
     """ + other_counts_sql(owners), {"env": env}, database)
     require(bindings == {m["user_id"]: m["workspace_user_id"] for m in members}, "Unexpected active bindings")
     if spec.get("cold_file_probe"):
-        require(five, "A cold file probe requires the dedicated capacity site")
+        require(five or ten, "A cold file probe requires the dedicated capacity site")
         (activity,) = query(pg, """
             SELECT jsonb_build_object(
                 'model', (SELECT count(*) FROM openscience_m4.model_requests),

@@ -10,9 +10,9 @@ import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
 import { composerState, isSingleTestPrompt, newChatComposer, observeChat } from "./openscience_chat_diagnostics.mjs";
 import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
-import { loadRoles, verifyFullSite } from "./openscience_m6_five_browser.mjs";
+import { capacityRoles, verifyFullSite } from "./openscience_m6_five_browser.mjs";
 
-const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" }, "five-cold-files": { type: "boolean" } } });
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" }, "five-cold-files": { type: "boolean" }, "ten-cold-files": { type: "boolean" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const modelID = stack.model_id ?? "qwen2.5-7b";
@@ -21,13 +21,17 @@ const environment = stack.environment ?? "dev-m1";
 assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
 const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
-const coldFiles = Boolean(values["five-cold-files"]);
-const five = coldFiles || Boolean(values["five-round"]);
+const ten = Boolean(values["ten-cold-files"]);
+const five = Boolean(values["five-cold-files"] || values["five-round"]);
+const capacity = five || ten;
+const coldFiles = Boolean(values["five-cold-files"] || ten);
+assert.ok(!(five && ten), "Choose one capacity profile");
 assert.equal(five, stack.capacity_five === true, "Five-user tests require their own dedicated site");
-if (five) {
+assert.equal(ten, stack.capacity_ten === true, "Ten-user tests require their own dedicated site");
+if (capacity) {
   assert.ok((coldFiles ? !values["five-round"] : ["1", "2"].includes(values["five-round"])) && values.cold && !values["check-composer"]);
-  assert.equal(stack.parent, "https://app.capacity5-m6.test:19060");
-  assert.equal(registry.max_active, 5);
+  assert.equal(stack.parent, ten ? "https://app.capacity10-m6.test:19160" : "https://app.capacity5-m6.test:19060");
+  assert.equal(registry.max_active, ten ? 10 : 5);
   assert.equal(modelID, "deepseek-v4-flash-agent");
 }
 const report = { environment, site: stack.deployment, registry: registry.deployment, started: new Date().toISOString(),
@@ -40,9 +44,9 @@ const directory = "/openscience/files/general";
 const property = "Glass transition temperature";
 const tool = "capability_gateway_predict_polymer_properties";
 const output = await open(resolve(values.output), "wx", 0o600);
-const actors = (five ? loadRoles : ["a", "b"]).map((tag, index) => {
+const actors = (capacity ? capacityRoles.slice(0, registry.max_active) : ["a", "b"]).map((tag, index) => {
   const username = (environment === "deploy-m6" ? "deploy-user-" : "test-user-") + tag;
-  const member = five ? members.find(m => m.user_id === registry.candidate_owners[tag].user_id) : members.find(m => m.username === username);
+  const member = capacity ? members.find(m => m.user_id === registry.candidate_owners[tag].user_id) : members.find(m => m.username === username);
   assert.ok(member, "Missing enrolled test account " + username);
   return { member, tag, smiles: "*" + "C".repeat(index + 2) + "*" };
 });
@@ -98,7 +102,7 @@ async function login(actor) {
   actor.ready = performance.now();
   assert.ok(actor.ticket && actor.ticket <= actor.ready);
   report.accounts[actor.tag] = { owner: actor.identity.user_id, login_sha256: createHash("sha256").update(actor.identity.session_id).digest("hex"), ticket_to_health_ms: Math.round(actor.ready - actor.ticket) };
-  if (five) Object.assign(report.accounts[actor.tag], {ticket_epoch_ms: Math.round(performance.timeOrigin + actor.ticket), healthy_epoch_ms: Math.round(performance.timeOrigin + actor.ready)});
+  if (capacity) Object.assign(report.accounts[actor.tag], {ticket_epoch_ms: Math.round(performance.timeOrigin + actor.ticket), healthy_epoch_ms: Math.round(performance.timeOrigin + actor.ready)});
 }
 
 async function predict(actor) {
@@ -251,7 +255,7 @@ try {
   const baseline = coldFiles ? ledger({cold_file_probe:true}) : ledger();
   report.baseline = baseline;
   if (values.cold) {
-    assert.equal(registry.capacity.workspace_memory_mib, five ? 10720 : 4288);
+    assert.equal(registry.capacity.workspace_memory_mib, capacity ? registry.max_active * 2144 : 4288);
     for (const binding of Object.values(bindings)) {
       const holders = execFileSync("docker", ["ps", "-aq", "--filter", "volume=" + binding.volume], { encoding: "utf8" }).trim();
       assert.equal(holders, "", "Expected zero existing workspace containers");
@@ -264,16 +268,17 @@ try {
   for (const result of logins) if (result.status === "rejected") throw result.reason;
   if (values.cold) {
     const pair = Math.max(...actors.map(a => a.ready)) - Math.min(...actors.map(a => a.ticket));
-    if (five) report.first_ticket_to_all_healthy_ms = Math.round(pair);
+    if (capacity) report.first_ticket_to_all_healthy_ms = Math.round(pair);
     else report.first_ticket_to_both_healthy_ms = Math.round(pair);
     report.cold_handoffs_overlapped = Math.max(...actors.map(a => a.ticket)) < Math.min(...actors.map(a => a.ready));
     assert.ok(report.cold_handoffs_overlapped, "The cold handoffs did not overlap");
-    if (!five) assert.ok(pair <= 30000, "Dual cold handoff missed its 30-second budget");
+    if (!capacity) assert.ok(pair <= 30000, "Dual cold handoff missed its 30-second budget");
   }
   await save();
   const calls = [];
-  if (five) {
-    const control = members.find(m => m.user_id === registry.candidate_owners.f.user_id);
+  if (capacity) {
+    const controlOwner = registry.candidate_owners[capacityRoles[actors.length]].user_id;
+    const control = members.find(m => m.user_id === controlOwner);
     report.saturation = await verifyFullSite(suite, stack, registry, control, actors);
     await save();
     if (values["five-round"] === "2") {
@@ -330,7 +335,7 @@ try {
     report.verified_foreign_reads = calls.length * (actors.length - 1);
     assert.equal(failures.length, 0, "Prediction acceptance failed for " + failures.join(", "));
     if (!coldFiles) assert.ok(actors.every(a => report.accounts[a.tag].rendered_result), "A prediction answer did not match its tool result");
-    assert.equal(report.saturation.simultaneous_private_read_writes, 5,
+    assert.equal(report.saturation.simultaneous_private_read_writes, actors.length,
       "One or more admitted accounts could not write and read their private file during overload");
   } else {
     for (const actor of actors) calls.push(await predict(actor));
@@ -340,7 +345,7 @@ try {
     report.final_activity = ledger({cold_file_probe:true});
     assert.deepEqual(report.final_activity, baseline, "A cold file probe produced model, native or quota activity");
     assert.ok(Object.values(report.accounts).every(a => a.ticket_to_health_ms <= 30000),
-      "Five cold logins exceeded the 30-second readiness objective");
+      "A cold login exceeded the 30-second readiness objective");
     report.status = "cold_files_passed";
   } else if (values["check-composer"]) {
     report.interception = ledger({ baseline, empty_sessions: calls.map(call => call.session) });
@@ -366,7 +371,7 @@ try {
     report.logout_error = error.message;
     throw error;
   } finally {
-    if (five) {
+    if (capacity) {
       for (const actor of actors) {
         const account = report.accounts[actor.tag];
         if (account && actor.network) account.network = actor.network;

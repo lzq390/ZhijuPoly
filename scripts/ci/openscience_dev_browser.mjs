@@ -8,9 +8,16 @@ const require = createRequire(new URL("../../frontend/package.json", import.meta
 const { chromium } = require("playwright");
 const profiles = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url)));
 
+function browserProfile(stack) {
+  const profile = profiles[stack.environment ?? "dev-m1"];
+  const capacities = ["capacity_five", "capacity_ten"].filter(key => stack[key] === true);
+  assert.ok(capacities.length <= 1 && (!capacities.length || stack.environment === "deploy-m6"));
+  return capacities.length ? profile[capacities[0]] : profile;
+}
+
 export function enrolledMembers(stack) {
   if (stack.environment === "deploy-m6") {
-    const count = stack.capacity_five ? profiles["deploy-m6"].capacity_five.member_count : 2;
+    const count = browserProfile(stack).member_count ?? 2;
     assert.equal(stack.members?.length, count);
     for (const member of stack.members) assert.equal(member.workspace_user_id, member.user_id);
     for (const key of ["user_id", "username"]) assert.equal(new Set(stack.members.map(m => m[key])).size, count);
@@ -56,8 +63,7 @@ export async function developmentBrowser(state, stack, additional = []) {
   const candidates = [{ state, stack }, ...additional];
   const origins = [], pins = [];
   for (const site of candidates) {
-    const candidate = profiles[site.stack.environment ?? "dev-m1"];
-    const profile = site.stack.capacity_five ? candidate?.capacity_five : candidate;
+    const profile = browserProfile(site.stack);
     assert.ok(profile && site.stack.parent === profile.parent && site.stack.agent === profile.agent);
     origins.push(profile.parent, profile.agent);
     const cert = new X509Certificate(await readFile(resolve(site.state, "tls.crt")));
@@ -101,7 +107,7 @@ function siteControls(state, stack) {
     const members = enrolledMembers(stack);
     const index = members.findIndex(member => member.username === user);
     assert.notEqual(index, -1, "Login needs a member registered on this station");
-    const slot = "abcdef"[index];
+    const slot = "abcdefghijk"[index];
     if (credential !== undefined) assert.equal(credential, slot);
     const sidebar = p.locator(".np-sidebar-desktop");
     await sidebar.getByRole("button", { name: "游客账号菜单", exact: true }).click({ timeout: 25000 });

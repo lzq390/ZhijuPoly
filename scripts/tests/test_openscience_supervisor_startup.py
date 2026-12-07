@@ -81,29 +81,44 @@ class SupervisorStartupTest(unittest.TestCase):
                 server.result(timeout=5)
         self.assertFalse(self.address.exists())
 
-    def test_five_active_station_admits_five_lifecycle_and_five_write_checks_independently(self):
+    def test_capacity_station_admits_lifecycle_and_write_checks_independently(self):
+        for capacity in (5, 10):
+            with self.subTest(capacity=capacity):
+                socket_dir = None
+                if capacity == 10:
+                    # The short router path must work even for a registry too long for bind(2).
+                    parent = self.root
+                    self.root = parent / ("long-private-registry-" * 5)
+                    self.root.mkdir(mode=0o700)
+                    self.registry = manager.Registry(self.root)
+                    socket_dir = parent / "ws"
+                    socket_dir.symlink_to(self.root, target_is_directory=True)
+                    self.address = socket_dir / "supervisor.sock"
+                self.check_capacity_pools(capacity, socket_dir)
+
+    def check_capacity_pools(self, capacity, socket_dir):
         owners = {role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
-                  for uid, role in enumerate("abcdef", 210001)}
+                  for uid, role in enumerate("abcdefghijk"[:capacity + 1], 210001)}
         self.registry.data = {"format": 6, "deployment": uuid4().hex, "workspaces": {},
-                              "candidate_owners": owners, "max_active": 5}
+                              "candidate_owners": owners, "max_active": capacity}
         self.registry.save()
         users = [owner["user_id"] for owner in owners.values()]
         active = {"ensure": set(), "check-write": set()}
         entered = {op: threading.Event() for op in active}
-        sixth = {op: threading.Event() for op in active}
+        overflow = {op: threading.Event() for op in active}
         release, guard, listening = threading.Event(), threading.Lock(), threading.Event()
         handlers = {}
         dispatch = service.dispatch
 
         def received(root, request, *slots):
             if request["user_id"] == users[-1]:
-                sixth[request["operation"]].set()
+                overflow[request["operation"]].set()
             return dispatch(root, request, *slots)
 
         def run(root, operation, *args):
             with guard:
                 active[operation].add(args[-1])
-                if len(active[operation]) == 5:
+                if len(active[operation]) == capacity:
                     entered[operation].set()
             self.assertTrue(release.wait(5))
             return {"user": args[-1]}
@@ -113,18 +128,19 @@ class SupervisorStartupTest(unittest.TestCase):
         with (patch.object(service, "local_engine"), patch.object(service.signal, "signal", handlers.__setitem__),
               patch.object(service, "log_diagnostic", side_effect=lambda *a, **kw: listening.set()),
               patch.object(service, "dispatch", side_effect=received), patch.object(service, "manager", side_effect=run),
-              patch.object(service, "pilot_module", return_value=host), ThreadPoolExecutor(max_workers=13) as pool):
-            server = pool.submit(service.serve, self.root, 30)
+              patch.object(service, "pilot_module", return_value=host), ThreadPoolExecutor(max_workers=2 * capacity + 3) as pool):
+            server = pool.submit(service.serve, self.root, 30, socket_dir)
             try:
                 self.assertTrue(listening.wait(3))
+                self.assertTrue(self.address.samefile(self.root / "supervisor.sock"))
                 calls = []
                 for operation in active:
-                    calls.extend(pool.submit(self.request, user, operation, "deploy-m6") for user in users[:5])
+                    calls.extend(pool.submit(self.request, user, operation, "deploy-m6") for user in users[:capacity])
                     self.assertTrue(entered[operation].wait(3))
                     calls.append(pool.submit(self.request, users[-1], operation, "deploy-m6"))
-                    self.assertTrue(sixth[operation].wait(3))
+                    self.assertTrue(overflow[operation].wait(3))
                 with guard:
-                    self.assertTrue(all(started == set(users[:5]) for started in active.values()))
+                    self.assertTrue(all(started == set(users[:capacity]) for started in active.values()))
                 release.set()
                 self.assertTrue(all(call.result()["ok"] for call in calls))
             finally:

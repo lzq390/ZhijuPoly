@@ -43,12 +43,13 @@ class QuotaNfsTest(unittest.TestCase):
         self.ep = nfs.endpoints(self.path, "src", self.bindings)["dev-m1/test-user-a"]
         self.claim = nfs.claim_record("src", *nfs.ownership(self.registry), *(b["filesystem_uuid"] for b in self.bindings))
 
-    def test_claim_records_all_six_filesystems_and_rejects_aliases(self):
-        ids = [str(uuid4()) for _ in range(6)]
-        record = nfs.claim_record("src", *nfs.ownership(self.registry), *ids)
-        self.assertEqual(record["filesystem_uuids"], dict(zip("abcdef", ids)))
-        with self.assertRaises(ValueError):
-            nfs.claim_record("src", *nfs.ownership(self.registry), *ids[:5], ids[0])
+    def test_capacity_claim_records_all_filesystems_and_rejects_aliases(self):
+        for roles in ("abcdef", "abcdefghijk"):
+            ids = [str(uuid4()) for _ in roles]
+            record = nfs.claim_record("src", *nfs.ownership(self.registry), *ids)
+            self.assertEqual(record["filesystem_uuids"], dict(zip(roles, ids)))
+            with self.assertRaises(ValueError):
+                nfs.claim_record("src", *nfs.ownership(self.registry), *ids[:-1], ids[0])
 
     def write_manifest(self):
         self.path.write_text(json.dumps(self.manifest))

@@ -22,7 +22,7 @@ def run(*args):
 def volumes():
     spec = json.loads(Path("/inputs/spec.json").read_bytes())
     roles = sorted(spec["users"])
-    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]):
+    if not 2 <= len(roles) <= 11 or roles != list("abcdefghijk"[:len(roles)]):
         raise ValueError("Invalid registered storage owners")
     yield "m5-backup", Path("/backup")
     for stage, prefix in (("src", "m5-"), ("dst", "m5-restore-")):

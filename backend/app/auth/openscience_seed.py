@@ -7,7 +7,7 @@ from uuid import UUID
 
 import psycopg
 
-from app.auth.openscience_candidate import authority_environment, candidate_database, candidate_members, candidate_profile, validate_candidate_dsn
+from app.auth.openscience_candidate import SLOT_LABELS, authority_environment, candidate_database, candidate_members, candidate_profile, validate_candidate_dsn
 from app.auth.service import hash_password, verify_password
 
 
@@ -23,7 +23,7 @@ def verify_existing(conn, environment, members):
     if len(environments) != 1 or environments[0][0] != environment or type(environments[0][1]) is not bool:
         raise ValueError("Missing or mismatched deployment environment switch")
     expected = {UUID(member["user_id"]): (label, member)
-                for label, member in zip("abcdef"[:len(members)], members, strict=True)}
+                for label, member in zip(SLOT_LABELS[:len(members)], members, strict=True)}
     users = conn.execute("SELECT user_id,username,password_hash FROM auth.users WHERE NOT is_system").fetchall()
     if {user for user, _, _ in users} != expected.keys():
         raise ValueError("Existing deployment accounts differ from the enrolled owners")
@@ -71,7 +71,7 @@ def main(*, verify=False):
             expected = {(UUID(m["user_id"]), m["workspace_user_id"]) for m in members}
             if not set(registered) <= expected:
                 raise ValueError("Existing owner binding differs from the candidate registry")
-        for label, member in zip("abcdef"[:len(members)], members, strict=True):
+        for label, member in zip(SLOT_LABELS[:len(members)], members, strict=True):
             owner = UUID(member["user_id"])
             name = member["username"]
             workspace = member["workspace_user_id"]

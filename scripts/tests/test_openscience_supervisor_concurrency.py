@@ -739,7 +739,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.assertTrue(ws.registry.locks.lifecycle_held)
             return 100000
 
-        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+        with (patch.object(manager.Registry, "capacity_station_slots", return_value=5),
               patch.object(manager.Workspace, "quota_status"),
               patch.object(manager.Workspace, "verify_nfs_client", client),
               patch.object(manager.Workspace, "create_fixture", lambda ws: self.simulated_fixture(ws)),
@@ -792,7 +792,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
             self.assertIs(since, origins[0])
             raise manager.CapacityRefusal("global_disk", "workspace_disk_low_watermark")
 
-        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+        with (patch.object(manager.Registry, "capacity_station_slots", return_value=5),
               patch.object(manager.Workspace, "quota_status"), patch.object(manager.Workspace, "verify_nfs_client"),
               patch.object(manager.Registry, "check_disk_admission", water),
               patch.object(manager.Workspace, "create_fixture") as create):
@@ -826,7 +826,7 @@ class ColdStartLockScopeTest(unittest.TestCase):
                 raise manager.Problem("backend creation failed")
             return self.simulated_backend(ws, *args)
 
-        with (patch.object(manager.Registry, "five_active_station", return_value=True),
+        with (patch.object(manager.Registry, "capacity_station_slots", return_value=5),
               patch.object(manager.Workspace, "quota_status"), patch.object(manager.Workspace, "verify_nfs_client"),
               patch.object(manager.Registry, "check_disk_admission", lambda registry, **k: k["on_normal"]()),
               patch.object(manager.Workspace, "create_fixture", lambda ws: self.simulated_fixture(ws)),

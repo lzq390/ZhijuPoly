@@ -7,15 +7,22 @@ import re
 from uuid import UUID
 
 
+SLOT_LABELS = "abcdefghijk"
 PROFILES = json.loads(Path(__file__).with_name("openscience_candidates.json").read_bytes())
 
 
-def candidate_profile(environment, capacity_five=None):
+def candidate_profile(environment, capacity_five=None, capacity_ten=None):
     if capacity_five is None:
         capacity_five = os.environ.get("OPENSCIENCE_M6_CAPACITY_FIVE") == "1"
-    if capacity_five and environment != "deploy-m6":
-        raise ValueError("The five-active capacity profile requires a deployment candidate")
+    if capacity_ten is None:
+        capacity_ten = os.environ.get("OPENSCIENCE_M6_CAPACITY_TEN") == "1"
+    if capacity_five and capacity_ten:
+        raise ValueError("Choose only one capacity profile")
+    if (capacity_five or capacity_ten) and environment != "deploy-m6":
+        raise ValueError("A capacity profile requires a deployment candidate")
     profile = PROFILES[environment]
+    if capacity_ten:
+        return profile["capacity_ten"]
     return profile["capacity_five"] if capacity_five else profile
 
 
@@ -47,11 +54,11 @@ def validate_candidate_dsn(environment, dsn, role):
         raise ValueError("Use the candidate's private PostgreSQL socket and scoped role")
 
 
-def candidate_members(environment, path=None, *, capacity_five=None):
+def candidate_members(environment, path=None, *, capacity_five=None, capacity_ten=None):
     """Load enrolled owners in the same slot order as their private seed credentials."""
     if environment not in PROFILES:
         raise ValueError("Unknown OpenScience candidate")
-    profile = candidate_profile(environment, capacity_five)
+    profile = candidate_profile(environment, capacity_five, capacity_ten)
     count = profile.get("member_count", 2)
     if environment != "deploy-m6":
         if path is not None or "OPENSCIENCE_CANDIDATE_MEMBERS_FILE" in os.environ:

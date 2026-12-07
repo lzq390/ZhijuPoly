@@ -43,7 +43,7 @@ QUOTA_BACKEND = "ext4-user-quota"
 NFS_BACKEND = "nfs-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
-CANDIDATE_ROLES = "abcdef"
+CANDIDATE_ROLES = "abcdefghijk"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
                                   "offline-file", "abandon-pending-input"})
@@ -54,6 +54,10 @@ M3_MOUNTS = {"backend": "/m3-code", "fixture": "/m3-model.py"}
 DEFAULT_READY_SECONDS = 30
 DEFAULT_CAPACITY = {"workspace_memory_mib": 2 * PAIR_MEMORY_MIB, "host_memory_floor_mib": 16384,
                     "volume_free_floor_mib": 32768}
+# Ten active test owners share the host with the retained two-owner deployment.
+TEN_CAPACITY = {"workspace_memory_mib": 10 * PAIR_MEMORY_MIB,
+                "host_memory_floor_mib": DEFAULT_CAPACITY["host_memory_floor_mib"] + 2 * PAIR_MEMORY_MIB,
+                "volume_free_floor_mib": DEFAULT_CAPACITY["volume_free_floor_mib"] + 2 * VOLUME_RESERVE_MIB}
 RUNTIME = ["--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--log-opt", "max-size=2m", "--log-opt", "max-file=1"]
 ENV = {"HOME": "/openscience/home", "XDG_CONFIG_HOME": "/openscience/config", "XDG_STATE_HOME": "/openscience/state",
@@ -271,6 +275,21 @@ def host_available_mib():
     return int(match[1]) // 1024
 
 
+def check_ten_host_headroom(*media_free_mib):
+    local_engine()
+    root = Path(docker("info", "--format", "{{.DockerRootDir}}"))
+    if not root.is_absolute():
+        raise Problem("Cannot identify the local Docker data root")
+    fs = os.statvfs(root)
+    docker_free = fs.f_bavail * fs.f_frsize // 1024**2
+    required = TEN_CAPACITY["volume_free_floor_mib"] + 10 * VOLUME_RESERVE_MIB
+    if min((docker_free, *media_free_mib)) < required:
+        raise CapacityRefusal("volume_free", f"Ten-owner preflight requires {required} MiB on Docker and workspace media")
+    required = TEN_CAPACITY["host_memory_floor_mib"] + TEN_CAPACITY["workspace_memory_mib"]
+    if host_available_mib() < required:
+        raise CapacityRefusal("host_memory", f"Ten-owner preflight requires {required} MiB available")
+
+
 def validated_capacity(limits):
     if (not isinstance(limits, dict) or limits.keys() != DEFAULT_CAPACITY.keys()
             or any(type(value) is not int or value <= 0 for value in limits.values())):
@@ -354,7 +373,8 @@ class Registry:
             read_private = pilot_module("quota_nfs").private_content
             settings["candidate_owners"] = candidate_roster(json.loads(read_private(owner_file)),
                                                            json.loads(read_private(member_file)))
-        max_slots = len(settings["candidate_owners"]) if owner_file else 2
+        count = len(settings["candidate_owners"]) if owner_file else 2
+        max_slots = min(10, count)
         if not 1 <= args.max_active <= max_slots or not 1 <= args.idle_seconds <= 86400:
             raise Problem(f"Expected 1–{max_slots} active instances and 1–86400 idle seconds")
         software_image(args.image)
@@ -376,8 +396,9 @@ class Registry:
                 if hashlib.sha256(data).hexdigest() != expected:
                     raise Problem("Unexpected synthetic model template input")
                 write_atomic(self.root / name, data, 0o444)
+            capacity = TEN_CAPACITY if count == 11 and args.max_active == 10 else DEFAULT_CAPACITY
             self.data = {**settings, "format": 6 if owner_file else 1, "deployment": uuid4().hex, "workspaces": {},
-                         "capacity": DEFAULT_CAPACITY.copy()}
+                         "capacity": capacity.copy()}
             self.save()
         return {**{k: v for k, v in self.data.items() if k != "workspaces"}, "capacity": self.capacity()}
 
@@ -385,8 +406,11 @@ class Registry:
         # Format-1 registries predate admission budgets. Apply the same defaults on first use.
         return validated_capacity(self.data.get("capacity", DEFAULT_CAPACITY))
 
-    def five_active_station(self):
-        return len(self.data.get("candidate_owners", {})) == 6 and self.data.get("max_active") == 5
+    def capacity_station_slots(self):
+        maximum = self.data.get("max_active")
+        if maximum in (5, 10) and len(self.data.get("candidate_owners", {})) == maximum + 1:
+            return maximum
+        return 0
 
     def readiness_seconds(self):
         if self.data and self.data.get("format") in (2, 3, 4, 5):
@@ -1223,12 +1247,12 @@ class Workspace:
         # No resident to reserve or reclaim yet. The owner and configuration locks
         # protect these read-only checks. No stale registry may be saved on relock.
         locks = self.registry.locks
-        five_active = self.registry.five_active_station() and "disk_watermark" in self.registry.data
-        since = pilot_module("candidate_water").confirmation_origin(self.registry.root) if five_active else None
+        parallel_start = self.registry.capacity_station_slots() and "disk_watermark" in self.registry.data
+        since = pilot_module("candidate_water").confirmation_origin(self.registry.root) if parallel_start else None
         with locks.lifecycle_released():
             try:
                 self.quota_status()
-                if five_active:
+                if parallel_start:
                     # Read the owner's NFS marker on a read-only mount concurrently
                     # with other owners. Creating a resident still requires admission.
                     self.verify_nfs_client()
@@ -1238,7 +1262,7 @@ class Workspace:
                 raise CapacityRefusal("probe_unavailable", str(error)) from error
             # The water monitor serializes the live disk and kernel gate checks.
             # Let other owners create their admitted pair while this check runs.
-            if five_active:
+            if parallel_start:
                 # Wait for the guest outside lifecycle. The monitor hands off each
                 # positive decision by acquiring lifecycle nonblocking while it
                 # still protects that decision. Never wait for either lock while
@@ -1259,9 +1283,9 @@ class Workspace:
         # Charge live residents and measure both shared disks under the same
         # lock that creates the new resident. No slot was claimed during I/O.
         current.registry.admit_capacity(current, current.driver_free_mib)
-        if not five_active:
+        if not parallel_start:
             current.verify_nfs_client()
-        return current.start_pair(True, reserve_with_fixture=five_active)
+        return current.start_pair(True, reserve_with_fixture=parallel_start)
 
     def start_pair(self, unlocked_readiness, *, reserve_with_fixture=False):
         if "failed_generation" not in self.row:

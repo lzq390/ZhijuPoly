@@ -46,8 +46,8 @@ def main():
     spec = json.loads((guest.INPUTS / "spec.json").read_bytes())
     users = spec["users"]
     roles = sorted(users)
-    guest.check(spec["environment"] == "deploy-m6" and 2 <= len(roles) <= 6
-                and roles == list("abcdef"[:len(roles)]), "Unexpected candidate")
+    guest.check(spec["environment"] == "deploy-m6" and 2 <= len(roles) <= 11
+                and roles == list("abcdefghijk"[:len(roles)]), "Unexpected candidate")
     volumes = guest.mount_volumes(guest.blank_volumes(roles), [], users)
     for role, owner in users.items():
         mount = volumes["src", role]

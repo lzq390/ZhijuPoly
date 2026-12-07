@@ -105,7 +105,7 @@ def create_app():
     parent = checked_origin("OPENSCIENCE_M2_PARENT_ORIGIN", profile["parent"])
     agent = checked_origin("OPENSCIENCE_M2_AGENT_ORIGIN", profile["agent"])
     other_origins = {
-        site[key] for site in (*PROFILES.values(), PROFILES["deploy-m6"]["capacity_five"])
+        site[key] for site in (*PROFILES.values(), PROFILES["deploy-m6"]["capacity_five"], PROFILES["deploy-m6"]["capacity_ten"])
         if site is not profile for key in ("parent", "agent")
     }
     if parent in other_origins or agent in other_origins:

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-export const loadRoles = [..."abcde"];
+export const capacityRoles = [..."abcdefghijk"];
 
 // The control account is enrolled so that it reaches capacity admission.
-// It must never get a workspace while the five measured users are online.
+// It must never get a workspace while the measured users are online.
 function residentBackends(registry) {
   const args = ["ps", "--no-trunc", "--filter", "label=org.nexpoly.m1.deployment=" + registry.deployment,
     "--filter", "label=org.nexpoly.m1.role=backend", "--format", '{{.ID}} {{.Label "org.nexpoly.m1.workspace"}}'];
@@ -24,7 +24,7 @@ export async function verifyFullSite(suite, stack, registry, control, actors) {
           window.capacityRefusal = event.data.reason;
       });
     }, stack.agent);
-    const id = await suite.login(page, control.username, "f");
+    const id = await suite.login(page, control.username, capacityRoles[actors.length]);
     assert.equal(id.user_id, control.user_id);
     await page.waitForFunction(() => typeof window.capacityRefusal === "string", null, {timeout: 90000});
     const reason = await page.evaluate(() => window.capacityRefusal);
@@ -33,7 +33,7 @@ export async function verifyFullSite(suite, stack, registry, control, actors) {
 
     // All accounts write the same path with different content through their own
     // authenticated workspace frames. Verify after all writes have finished.
-    const name = "five-active-" + crypto.randomUUID() + ".txt";
+    const name = "capacity-" + crypto.randomUUID() + ".txt";
     async function file(actor, method) {
       const content = name + "-" + actor.tag;
       const started = performance.now();

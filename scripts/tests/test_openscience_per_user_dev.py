@@ -175,6 +175,36 @@ class ManagerTest(TestCase):
         with self.assertRaises(m1.Problem):
             m1.candidate_roster(owners, {**members, "members": members["members"][:-1]})
 
+    def test_ten_capacity_keeps_deploy_pair_headroom_and_refuses_eleventh_slot(self):
+        owners = {role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                  for uid, role in enumerate("abcdefghijk", 211000)}
+        members = {"environment": "deploy-m6", "members": [
+            {"user_id": row["user_id"], "workspace_user_id": row["user_id"]} for row in owners.values()]}
+        with TemporaryDirectory() as parent:
+            root = Path(parent) / "ws"
+            root.mkdir()
+            settings = SimpleNamespace(max_active=10, idle_seconds=90, image="pinned")
+            for key, body in (("candidate_owners", owners), ("candidate_members", members)):
+                path = Path(parent) / key
+                path.write_text(json.dumps(body))
+                path.chmod(0o600)
+                setattr(settings, key, path)
+            reg = m1.Registry(root)
+            with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+                reg.initialize(settings)
+            self.assertEqual(reg.capacity_station_slots(), 10)
+            self.assertEqual(reg.capacity(), dict(workspace_memory_mib=21440, host_memory_floor_mib=20672,
+                                                  volume_free_floor_mib=36864))
+            with patch.object(m1, "host_available_mib", return_value=42112):
+                reg.check_capacity(lambda: 57344, 10, reg.capacity())
+                with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                    reg.check_capacity(lambda: 57343, 10, reg.capacity())
+                with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                    reg.check_capacity(lambda: 57344, 11, reg.capacity())
+            settings.max_active = 11
+            with self.assertRaisesRegex(m1.Problem, "1–10"):
+                reg.initialize(settings)
+
     def test_pair_memory_host_headroom_and_disk_reserve_include_unknown_residents(self):
         other = "f" * 32  # Labeled container whose binding is absent from this copy of the registry.
         output = f"backend|{other}\nfixture|{other}\nvolume-check|{self.a.row['id']}"

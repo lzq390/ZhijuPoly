@@ -42,16 +42,17 @@ class ExportRefreshTest(unittest.TestCase):
         }))
         self.digest = exports.binding_digest(self.rows)
 
-    def test_six_owner_config_has_distinct_source_and_restore_exports(self):
-        slots = exports.export_slots("abcdef")
-        rows = {slot: {"mount": "/mnt/" + slot, "pseudo": "/m5-" + slot,
-                       "uid": 210000 + ord(slot[-1])} for slot in slots}
-        config = exports.export_config(rows)
-        self.assertEqual(config.count("EXPORT {"), 12)
-        self.assertIn("Export_Id = 112;", config)
-        del rows["dst-f"]
-        with self.assertRaisesRegex(ValueError, "roster"):
-            exports.export_config(rows)
+    def test_capacity_config_has_distinct_source_and_restore_exports(self):
+        for roles in ("abcdef", "abcdefghijk"):
+            slots = exports.export_slots(roles)
+            rows = {slot: {"mount": "/mnt/" + slot, "pseudo": "/m5-" + slot,
+                           "uid": 210000 + ord(slot[-1])} for slot in slots}
+            config = exports.export_config(rows)
+            self.assertEqual(config.count("EXPORT {"), len(slots))
+            self.assertIn(f"Export_Id = {100 + len(slots)};", config)
+            del rows["dst-" + roles[-1]]
+            with self.assertRaisesRegex(ValueError, "roster"):
+                exports.export_config(rows)
 
     def test_legacy_upgrade_and_interrupted_activation_retry(self):
         current = exports.export_config(self.rows)

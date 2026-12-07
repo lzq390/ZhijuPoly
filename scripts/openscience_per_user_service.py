@@ -188,11 +188,16 @@ def reaper(root, interval, stopping):
             log_diagnostic(f"Workspace sweep failed: {type(error).__name__}: {error}")
 
 
-def serve(root, interval):
+def serve(root, interval, socket_dir=None):
     # The supervisor must already own the private registry. Only one process
     # may own (and replace a stale socket at) this path.
     if root.is_symlink() or root.stat().st_uid != os.getuid() or stat.S_IMODE(root.stat().st_mode) != 0o700:
         raise ValueError("The initialized registry must be private to this Unix user")
+    if socket_dir is not None:
+        parent = socket_dir.parent
+        if (not socket_dir.is_symlink() or parent.resolve(strict=True) != parent or parent.stat().st_uid != os.getuid()
+                or stat.S_IMODE(parent.stat().st_mode) != 0o700 or not socket_dir.samefile(root)):
+            raise ValueError("Expected a private short alias for the same supervisor registry")
     local_engine()
     # Validate the shared configuration and static owner bindings. Each request
     # attests its own live storage; one unavailable volume must not prevent startup.
@@ -201,8 +206,8 @@ def serve(root, interval):
         candidate = bool(registry.data.get("candidate_owners"))
         # Size this station's process pools from its registered capacity. Disk
         # checks use a separate pool so a cold login cannot starve live writes.
-        five_active = registry.five_active_station()
-    address = root / "supervisor.sock"
+        slots = registry.capacity_station_slots()
+    address = (socket_dir or root) / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if address.is_socket():
@@ -234,8 +239,8 @@ def serve(root, interval):
                 try:
                     address.chmod(0o600)
                     server.registry = root
-                    server.lifecycle_slots = threading.BoundedSemaphore(5) if five_active else LIFECYCLE_SLOTS
-                    server.write_slots = threading.BoundedSemaphore(5) if five_active else WRITE_CHECK_WORKER
+                    server.lifecycle_slots = threading.BoundedSemaphore(slots) if slots else LIFECYCLE_SLOTS
+                    server.write_slots = threading.BoundedSemaphore(slots) if slots else WRITE_CHECK_WORKER
                     server.timeout = 0.5
                     log_diagnostic(f"M1 supervisor listening on {address}", stream=sys.stdout)
                     while not stopping.is_set():
@@ -252,12 +257,13 @@ def serve(root, interval):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--socket-dir", type=Path, help="Short alias for the same private registry directory")
     parser.add_argument("--sweep-seconds", type=int, default=30)
     args = parser.parse_args()
     if not 1 <= args.sweep_seconds <= 3600:
         parser.error("Expected a sweep interval of 1–3600 seconds")
     os.umask(0o077)
-    serve(args.state_dir, args.sweep_seconds)
+    serve(args.state_dir, args.sweep_seconds, args.socket_dir)
 
 
 if __name__ == "__main__":

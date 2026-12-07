@@ -131,11 +131,15 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (origin.origin !== c.public_origin || origin.port !== String(c.listen_port) ||
       !Array.isArray(parents) || !parents.length || parents.some(p => new URL(p).origin !== p || p === origin.origin) ||
       !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname)) throw Error("Invalid isolated router configuration")
+  const capacityProfiles = ["capacity_five", "capacity_ten"].filter(key => c[key] === true)
+  if (capacityProfiles.length > 1 || (capacityProfiles.length && c.environment !== "deploy-m6")) throw Error("Invalid capacity environment")
+  let predictionOwners = 0
   if (c.environment !== "dev-m1") {
     const candidates = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url), "utf8"))
     if (!Object.hasOwn(candidates, c.environment)) throw Error("Invalid isolated router environment")
-    if (c.capacity_five && c.environment !== "deploy-m6") throw Error("Invalid capacity environment")
-    const site = c.capacity_five ? candidates[c.environment].capacity_five : candidates[c.environment]
+    const base = candidates[c.environment]
+    const site = capacityProfiles.length ? base[capacityProfiles[0]] : base
+    if (capacityProfiles.length) predictionOwners = site.member_count - 1
     if (c.public_origin !== site.agent || parents.length !== 1 || parents[0] !== site.parent ||
         c.authority_url !== "http://127.0.0.1:" + site.authority_port ||
         (c.environment === "dev-m6" && (c.m3 || c.m4 || c.quota_files)) ||
@@ -320,7 +324,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m3 || m4) {
     const { toolRouter } = await import("../openscience-m3-dev/tool-router.mjs")
-    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {capacityFive:c.capacity_five === true})
+    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {predictionOwners})
     if (c.m3?.adapters) ({formAdapter} = await import("../openscience-m3-dev/adapter-router.mjs"))
   }
   async function forward(req, res, url, path, page) {
@@ -372,7 +376,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
         if (permissionReply) await tools.confirm(page, path, url.search, payload)
         const prompt = toolRequest && /^\/session\/(ses_[a-zA-Z0-9_-]+)\/(?:message|prompt_async)$/.exec(path)
         if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token, res)
-        if (toolRequest && c.capacity_five) {
+        if (toolRequest && predictionOwners) {
           const abort = /^\/session\/(ses_[a-zA-Z0-9_-]+)\/abort$/.exec(path)
           if (abort) tools.cancelPredictions(page, abort[1])
         }
