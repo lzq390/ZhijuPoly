@@ -6,7 +6,7 @@ export const loadRoles = [..."abcde"];
 // The control account is enrolled so that it reaches capacity admission.
 // It must never get a workspace while the five measured users are online.
 function residentBackends(registry) {
-  const args = ["ps", "-q", "--no-trunc", "--filter", "label=org.nexpoly.m1.deployment=" + registry.deployment,
+  const args = ["ps", "--no-trunc", "--filter", "label=org.nexpoly.m1.deployment=" + registry.deployment,
     "--filter", "label=org.nexpoly.m1.role=backend", "--format", '{{.ID}} {{.Label "org.nexpoly.m1.workspace"}}'];
   return execFileSync("docker", args, {encoding:"utf8", timeout:10000}).trim().split("\n").sort();
 }
