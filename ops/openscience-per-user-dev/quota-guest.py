@@ -117,11 +117,11 @@ def input_bindings():
     return users
 
 
-def blank_volumes():
+def blank_volumes(roles=ROLES):
     # A dedicated VM creates four brand-new whole disks using these serials. Validate the entire set first.
     disks = {}
     for phase, serial_prefix in (("src", "m5-"), ("dst", "m5-restore-")):
-        for role in ROLES:
+        for role in roles:
             serial = serial_prefix + role
             device = Path("/dev/disk/by-id/virtio-" + serial).resolve(strict=True)
             sysblock = Path("/sys/class/block") / device.name

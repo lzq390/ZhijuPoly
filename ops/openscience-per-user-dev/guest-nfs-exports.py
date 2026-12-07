@@ -19,10 +19,18 @@ SLOTS = ("src-a", "src-b", "dst-a", "dst-b")
 # The first dev VM enumerated metadata() in insertion order. Its four export
 # IDs match the subsequent checked-in driver and the exact legacy config below.
 LEGACY_DRIVERS = {
+    "96d93aff55e4d266a44b1899179eb423ef50d9be56829e80ad049a7cc1383fba",
     "744329b9c4cf2d9869c3eac09ece7ddad9953341862874b8f4eb0e9c74a9a7fb",
     "821bebc34f3746533fab68454ec99236af4a2af7833585234b0880babbcaeade",
     "33be08374d79a495c90efdf8cccb9db9c208e5ca08f5336700ff348fa12ad9cf",
 }
+
+
+def export_slots(roles):
+    roles = sorted(roles)
+    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]):
+        raise ValueError("Invalid registered NFS owners")
+    return tuple(f"{phase}-{role}" for phase in ("src", "dst") for role in roles)
 
 
 def metadata():
@@ -32,7 +40,7 @@ def metadata():
     spec = json.loads(Path("/inputs/spec.json").read_bytes())
     pins = json.loads(Path("/etc/nexpoly-m5-disks.json").read_bytes())
     rows = {}
-    for slot in SLOTS:
+    for slot in export_slots(spec["users"]):
         stage, role = slot.split("-")
         owner = spec["users"][role]
         disk = MOUNTS / slot
@@ -74,7 +82,10 @@ def export_config(rows, *, legacy=False):
     slots = "" if legacy else "Slot_Table_Size = 1; "
     config += "NFSv4 { " + slots + "Minor_Versions = 1; Graceless = true; Delegations = false; Only_Numeric_Owners = true; }\n"
     attributes = "" if legacy else " Attr_Expiration_Time = 0;\n"
-    for export_id, slot in enumerate(SLOTS, 101):
+    slots = export_slots(slot[4:] for slot in rows if slot.startswith("src-"))
+    if set(slots) != set(rows):
+        raise ValueError("Unexpected NFS export roster")
+    for export_id, slot in enumerate(slots, 101):
         row = rows[slot]
         config += f"""EXPORT {{
  Export_Id = {export_id};

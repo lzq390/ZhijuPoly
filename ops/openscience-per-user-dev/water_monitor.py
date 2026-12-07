@@ -63,7 +63,7 @@ def checked_sample(policy, sample):
         or type(sample["total_bytes"]) is not int
         or not 0 <= sample["available_bytes"] <= sample["total_bytes"]
         or policy["recover_bytes"] >= sample["total_bytes"]
-        or set(sample["workspaces"]) != {"a", "b"}
+        or set(sample["workspaces"]) != set(policy["claim"]["filesystem_uuids"])
         or any(
             sample["workspaces"][r]["filesystem_uuid"] != u
             for r, u in policy["claim"]["filesystem_uuids"].items()

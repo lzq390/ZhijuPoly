@@ -20,9 +20,13 @@ def run(*args):
 
 
 def volumes():
+    spec = json.loads(Path("/inputs/spec.json").read_bytes())
+    roles = sorted(spec["users"])
+    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]):
+        raise ValueError("Invalid registered storage owners")
     yield "m5-backup", Path("/backup")
     for stage, prefix in (("src", "m5-"), ("dst", "m5-restore-")):
-        for role in ("a", "b"):
+        for role in roles:
             yield prefix + role, MOUNTS / f"{stage}-{role}"
 
 
@@ -79,13 +83,13 @@ def install():
 def remount():
     run("udevadm", "settle", "--timeout=30")
     pins = json.loads(CONFIG.read_text())
+    mount(Path("/dev/disk/by-label/M5INPUT"), Path("/inputs"), "ro,nodev,nosuid,noexec")
     if set(pins) != {serial for serial, _ in volumes()}:
         raise ValueError("Incomplete retained M5 disk binding")
     mounts = [(device(serial), target, serial) for serial, target in volumes()]
     for node, _, serial in mounts:
         if disk_uuid(node) != pins[serial]:
             raise ValueError(f"Retained M5 UUID differs for {serial}")
-    mount(Path("/dev/disk/by-label/M5INPUT"), Path("/inputs"), "ro,nodev,nosuid,noexec")
     for module in ("quota_tree", "quota_v2"):
         if not (Path("/sys/module") / module).is_dir():
             run("insmod", f"/inputs/{module}.ko")

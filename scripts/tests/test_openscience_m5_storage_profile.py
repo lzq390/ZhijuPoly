@@ -16,6 +16,16 @@ import water_pool
 
 
 class StorageProfileTest(unittest.TestCase):
+    def test_six_registered_accounts_reserve_source_restore_and_full_backup_space(self):
+        roles = "abcdef"
+        source, archive = Path("/target"), Path("/backup")
+        layout = vm.disk_layout(source, archive, roles=roles)
+        self.assertEqual(len(layout), 13)
+        self.assertEqual(layout["m5-backup"], (archive / "m5-backup.raw", 16 * vm.offline.GIB))
+        for role in roles:
+            self.assertEqual(layout["m5-" + role], (source / f"m5-{role}.raw", 3 * vm.offline.GIB))
+            self.assertEqual(layout["m5-restore-" + role], (archive / f"m5-restore-{role}.raw", 3 * vm.offline.GIB))
+
     def test_split_candidate_rejects_replaced_or_crossed_disks(self):
         with TemporaryDirectory() as tmp, patch.object(vm, "secondary", return_value=("primary-id", "backup-id")):
             root = Path(tmp)

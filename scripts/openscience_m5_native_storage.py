@@ -137,7 +137,7 @@ def prepare(vm, package_dir):
         )
     else:
         rows = install(vm, package_dir)
-    if set(rows) != {"src-a", "src-b", "dst-a", "dst-b"}:
+    if set(rows) != set(expected_slots(vm)):
         raise ValueError("Unexpected guest quota exports")
     if path.exists():
         run_id = current["run_id"]
@@ -189,6 +189,11 @@ def read(vm):
     return data
 
 
+def expected_slots(vm):
+    roles = json.loads((vm / "vm.json").read_bytes()).get("roles", ["a", "b"])
+    return runpy.run_path(str(OPS / "guest-nfs-exports.py"))["export_slots"](roles)
+
+
 def volumes(config):
     manager.local_engine()
     for slot, row in config["workspaces"].items():
@@ -214,7 +219,7 @@ def volumes(config):
 
 def refresh_exports(vm, config):
     expected = config["workspaces"]
-    if set(expected) != {"src-a", "src-b", "dst-a", "dst-b"}:
+    if set(expected) != set(expected_slots(vm)):
         raise ValueError("Expected the four retained workspace exports")
     manager.local_engine()
     rows = {}

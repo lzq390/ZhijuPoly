@@ -44,8 +44,10 @@ def connect(vm, guest, packages):
     native.start(vm, info)
     for phase in ("src", "dst"):
         bindings = []
-        for role in "ab":
-            row = info["workspaces"][phase + "-" + role]
+        for slot in sorted(info["workspaces"]):
+            if not slot.startswith(phase + "-"):
+                continue
+            row = info["workspaces"][slot]
             bindings.append({key: row[key] for key in ("environment", "user_id", "workspace", "uid", "generation",
                                                         "mount", "filesystem_uuid")})
         write_atomic(vm / "native" / (phase + "-bindings.json"), json.dumps(bindings).encode(), 0o600)
@@ -92,7 +94,7 @@ def paused_relay(vm, info):
 
 def checkpoint(vm, registry, report, guest):
     info = native.read(vm)
-    require_space(report["host_free_bytes"]["backup"], launcher.CANDIDATE_BACKUP_BYTES, 16 * launcher.offline.GIB)
+    require_space(report["host_free_bytes"]["backup"], report["virtual_disk_bytes"][launcher.offline.BACKUP_DISK], 16 * launcher.offline.GIB)
     with offline_registry(registry) as db:
         db.check_format()
         endpoints = db.data.get("nfs_endpoints", {})
@@ -102,7 +104,8 @@ def checkpoint(vm, registry, report, guest):
         claim = db.data["native_claim"]
         if claim["phase"] != "src":
             raise ValueError("Expected the claimed candidate source")
-        for role in "ab":
+        roles = sorted(db.data["candidate_owners"])
+        for role in roles:
             row = info["workspaces"]["src-" + role]
             owner = db.data["candidate_owners"][role]
             key = "deploy-m6/" + owner["user_id"]
@@ -112,7 +115,7 @@ def checkpoint(vm, registry, report, guest):
                     or endpoints[key]["volume"] != row["volume"]):
                 raise ValueError("Registered source owner or volume differs")
         guest.run("python3", "-IB", "/opt/nexpoly/ops/openscience-per-user-dev/quota_nfs.py", "check-claim",
-                  "src", claim["deployment"], claim["registry_sha256"], *(claim["filesystem_uuids"][r] for r in "ab"),
+                  "src", claim["deployment"], claim["registry_sha256"], *(claim["filesystem_uuids"][r] for r in roles),
                   capture_output=True)
         unused_volumes(info, must_exist=True)
         program = (native.OPS / "quota-candidate-checkpoint.py").read_bytes()

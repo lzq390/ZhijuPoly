@@ -64,7 +64,6 @@ Path('/run/m5-provision.json').write_text(json.dumps(result, sort_keys=True))
 
 
 CANDIDATE_BACKUP_BYTES = 5 * offline.GIB
-SECONDARY_DISKS = {"m5-restore-a", "m5-restore-b", offline.BACKUP_DISK}
 
 
 def device(path):
@@ -80,13 +79,21 @@ def secondary(path, primary):
     return separate_disks(device(primary), device(path))
 
 
-def disk_layout(work, archive, *, restore_target=False):
+def candidate_backup_bytes(count):
+    if count == 2:
+        return CANDIDATE_BACKUP_BYTES
+    # Include one full archive per registered owner and the guest backup reserve.
+    required = count * 2_000_000_000 + 512 * 1024**2
+    return 1 << (required - 1).bit_length()
+
+
+def disk_layout(work, archive, *, restore_target=False, roles=("a", "b")):
     layout = {}
-    for serial in offline.DATA_DISKS:
-        directory = archive if archive and serial in SECONDARY_DISKS and not restore_target else work
+    for serial in [prefix + r for prefix in ("m5-", "m5-restore-") for r in roles]:
+        directory = archive if archive and serial.startswith("m5-restore-") and not restore_target else work
         layout[serial] = (directory / (serial + ".raw"), offline.DISK_BYTES)
     layout[offline.BACKUP_DISK] = ((archive or work) / (offline.BACKUP_DISK + ".raw"),
-                                   CANDIDATE_BACKUP_BYTES if archive else offline.BACKUP_BYTES)
+                                   candidate_backup_bytes(len(roles)) if archive else offline.BACKUP_BYTES)
     return layout
 
 
@@ -96,17 +103,16 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
         or offline.file_digest(base) != offline.image_lock()["sha256"]
     ):
         raise ValueError("Guest base image must match the repository lock")
-    # Bound maximum growth from the root overlay and each of the five sparse disks.
-    if shutil.disk_usage(work).free < 66 * offline.GIB:
-        raise ValueError("Need 66 GiB scratch space including the 32 GiB host reserve")
     inputs = work / "inputs"
     inputs.mkdir()
+    roles = ("a", "b")
     if owners:
         with private_file(owners) as handle:
             rows = validate_candidate_owners(json.load(handle))
+        roles = tuple(sorted(rows))
         archive.mkdir(mode=0o700)
         secondary(archive, work)
-        secondary_bytes = CANDIDATE_BACKUP_BYTES + (0 if restore_target else 2 * offline.DISK_BYTES)
+        secondary_bytes = candidate_backup_bytes(len(roles)) + (0 if restore_target else len(roles) * offline.DISK_BYTES)
         require_space(available_bytes(archive), secondary_bytes, 16 * offline.GIB)
         spec = {"version": 1, "environment": "deploy-m6", "hard_limit_bytes": 2_000_000_000,
                 "users": {r: {**row, "registered_generation": 0} for r, row in rows.items()}}
@@ -115,6 +121,11 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
         (inputs / "spec.json").write_text(json.dumps(spec, sort_keys=True))
     else:
         stage_inputs(inputs, registry, packages, evidence)
+    layout = disk_layout(work, archive, restore_target=restore_target, roles=roles)
+    primary_disks = sum(size for path, size in layout.values() if path.parent == work)
+    # Reserve root overlay, pinned source disks and the shared host floor.
+    scratch = max(34 * offline.GIB, 20 * offline.GIB + primary_disks)
+    require_space(available_bytes(work), scratch, 32 * offline.GIB)
     offline.guest_kernel(base, work, inputs, modules)
     ops = offline.ROOT / "ops/openscience-per-user-dev"
     for src, dst in [
@@ -158,7 +169,7 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
         str(work / "system.qcow2"),
         "20G",
     )
-    for path, size in disk_layout(work, archive, restore_target=restore_target).values():
+    for path, size in layout.values():
         with path.open("xb") as handle:
             handle.truncate(size)
     (work / "user-data").write_text(BOOT)
@@ -187,11 +198,11 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
         str(work / "inputs.iso"),
         str(inputs),
     )
-    pin_existing(work, base, port, archive, restore_target=restore_target)
+    pin_existing(work, base, port, archive, restore_target=restore_target, roles=roles)
     launch(work, port)
 
 
-def pin_existing(work, base, port, archive=None, *, restore_target=False):
+def pin_existing(work, base, port, archive=None, *, restore_target=False, roles=("a", "b")):
     data = {
         "format": "nexpoly-m5-isolated-browser-v1",
         "storage": DEDICATED,
@@ -205,10 +216,11 @@ def pin_existing(work, base, port, archive=None, *, restore_target=False):
     if restore_target:
         data["restore_target"] = True
     if archive:
+        data["roles"] = list(roles)
         data["backup_dir"] = str(archive)
         disks = secondary(archive, work)
         data["host_disks"] = {role: row for role, row in zip(("primary", "backup"), disks)}
-        data["disk_inodes"] = {k: path.stat().st_ino for k, (path, size) in disk_layout(work, archive, restore_target=restore_target).items()}
+        data["disk_inodes"] = {k: path.stat().st_ino for k, (path, size) in disk_layout(work, archive, restore_target=restore_target, roles=roles).items()}
     pin = work / "vm.json"
     with storage_lock(work):
         if pin.exists() or pin.is_symlink():
@@ -262,7 +274,10 @@ def resume(work):
 
 def checked_layout(work, config):
     archive = Path(config["backup_dir"]) if "backup_dir" in config else None
-    layout = disk_layout(work, archive, restore_target=config.get("restore_target") is True)
+    roles = config.get("roles", ["a", "b"])
+    if not isinstance(roles, list) or not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]):
+        raise ValueError("Unexpected retained quota volume roster")
+    layout = disk_layout(work, archive, restore_target=config.get("restore_target") is True, roles=roles)
     if archive:
         disks = secondary(archive, work)
         if config["host_disks"] != dict(zip(("primary", "backup"), disks)):

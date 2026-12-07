@@ -34,16 +34,21 @@ def private_content(path):
 
 def endpoints(manifest, phase, bindings):
     obj = json.loads(private_content(manifest))
+    roles = [Path(row["mount"]).name.removeprefix(phase + "-") for row in bindings]
+    expected = tuple("abcdef"[:len(roles)])
+    if not 2 <= len(roles) <= 6 or sorted(roles) != list(expected):
+        raise ValueError("Invalid NFS quota binding roster")
+    slots = {f"{stage}-{role}" for stage in ("src", "dst") for role in expected}
     if (obj.get("format") != "nexpoly-m5-nfs-v1" or phase not in ("src", "dst")
             or obj.get("ssh_alias") != "m5-quota-guest" or not re.fullmatch("[0-9a-f]{12}", obj["run_id"])
             or type(obj["port"]) is not int or not 1024 <= obj["port"] <= 65535
-            or obj["port"] == 9011 or set(obj["workspaces"]) != set(SLOTS)):
-        raise ValueError("Expected the private four-volume M5 NFS pilot manifest")
+            or obj["port"] == 9011 or set(obj["workspaces"]) != slots):
+        raise ValueError("Expected the NFS manifest for all registered quota volumes")
     config_hash = hashlib.sha256(private_content(obj["ssh_config"])).hexdigest()
     result = {}
     for b in bindings:
         slot = Path(b["mount"]).name
-        if (slot not in {phase + "-a", phase + "-b"}
+        if (slot not in {phase + "-" + role for role in expected}
                 or (b["environment"] == "dev-m1" and b["user_id"] != "test-user-" + slot[-1])):
             raise ValueError("Volume slot and registered quota owner differ")
         row = obj["workspaces"][slot]
@@ -129,13 +134,13 @@ def ownership(registry):
     return (registry.data["deployment"], hashlib.sha256(os.fsencode(registry.root.resolve())).hexdigest())
 
 
-def claim_record(phase, deployment, root_hash, a_uuid, b_uuid):
+def claim_record(phase, deployment, root_hash, *uuids):
     if (phase not in ("src", "dst") or not re.fullmatch("[a-f0-9]{32}", deployment)
-            or not re.fullmatch("[a-f0-9]{64}", root_hash) or a_uuid == b_uuid
-            or any(str(UUID(value)) != value for value in (a_uuid, b_uuid))):
+            or not re.fullmatch("[a-f0-9]{64}", root_hash) or not 2 <= len(uuids) <= 6
+            or len(set(uuids)) != len(uuids) or any(str(UUID(value)) != value for value in uuids)):
         raise ValueError("Invalid M5 native registry claim")
     return {"phase": phase, "deployment": deployment, "registry_sha256": root_hash,
-            "filesystem_uuids": {"a": a_uuid, "b": b_uuid}}
+            "filesystem_uuids": dict(zip("abcdef", uuids))}
 
 
 def apply_claim(directory, record, acquire):
@@ -172,7 +177,11 @@ def apply_claim(directory, record, acquire):
 def pinned_guest_claim(phase, deployment, root_hash, *, acquire, supplied_uuids=None):
     disk_pins = json.loads(Path("/etc/nexpoly-m5-disks.json").read_bytes())
     prefix = "m5-" if phase == "src" else "m5-restore-"
-    uuids = [disk_pins[prefix + r] for r in "ab"]
+    roles = sorted(key.removeprefix("m5-restore-") for key in disk_pins if key.startswith("m5-restore-"))
+    if not 2 <= len(roles) <= 6 or roles != list("abcdef"[:len(roles)]) or set(disk_pins) != (
+            {"m5-backup"} | {prefix + r for prefix in ("m5-", "m5-restore-") for r in roles}):
+        raise ValueError("Invalid pinned NFS volume roster")
+    uuids = [disk_pins[prefix + r] for r in roles]
     if supplied_uuids is not None and list(supplied_uuids) != uuids:
         raise ValueError("Claim request differs from the durable quota disk UUIDs")
     return apply_claim(CLAIMS, claim_record(phase, deployment, root_hash, *uuids), acquire)
@@ -195,8 +204,8 @@ def claim_pair(registry, endpoints, bindings, docker):
     ordered = sorted(endpoints, key=lambda key: endpoints[key]["slot"])
     first = endpoints[ordered[0]]
     phase = first["slot"][:3]
-    if [endpoints[key]["slot"] for key in ordered] != [phase + "-a", phase + "-b"]:
-        raise ValueError("Expected the two distinct quota slots belonging to one phase")
+    if [endpoints[key]["slot"] for key in ordered] != [phase + "-" + role for role in "abcdef"[:len(ordered)]]:
+        raise ValueError("Expected all distinct quota slots belonging to one phase")
     uuids = [bindings[key]["filesystem_uuid"] for key in ordered]
     owner = ownership(registry)
     record = claim_record(phase, *owner, *uuids)
@@ -270,7 +279,7 @@ def client_args(endpoint, binding, mount):
 
 
 def guest_attestation(slot):
-    # The caller supplies only one of four fixed slots. Read identity from the sealed guest input.
+    # Resolve the requested export against the sealed guest roster.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
     from openscience_per_user_dev import inspect_quota_volume
 
@@ -283,10 +292,11 @@ def guest_attestation(slot):
     binding.update(mount=str(mount), filesystem_uuid=disk_pins[serial])
     service_root = Path("/opt/nexpoly-m5-nfs")
     exports = runpy.run_path(str(service_root / "guest.py"))
-    rows = {s: {"mount": str(Path(GUEST_ROOT) / s), "pseudo": "/m5-" + s, "uid": users[s[-1]]["uid"]} for s in SLOTS}
+    slots = [f"{stage}-{role}" for stage in ("src", "dst") for role in sorted(users)]
+    rows = {s: {"mount": str(Path(GUEST_ROOT) / s), "pseudo": "/m5-" + s, "uid": users[s[-1]]["uid"]} for s in slots}
     config = service_root / "ganesha.conf"
     if config.read_text() != exports["export_config"](rows):
-        raise ValueError("Configured NFS exports differ from the four registered quota disks")
+        raise ValueError("Configured NFS exports differ from the registered quota disks")
     pid = subprocess.check_output(["systemctl", "show", "m5-native-nfs.service", "-p", "MainPID", "--value"], text=True, timeout=5).strip()
     if not pid.isdecimal() or int(pid) <= 1:
         raise ValueError("The private NFS server is unavailable")
@@ -305,14 +315,14 @@ if __name__ == "__main__":
     for name in ("attest", "attest-owned", "claim", "check-claim"):
         item = commands.add_parser(name)
         if name.startswith("attest"):
-            item.add_argument("slot", choices=SLOTS)
+            item.add_argument("slot", choices=[f"{phase}-{r}" for phase in ("src", "dst") for r in "abcdef"])
         else:
             item.add_argument("phase", choices=("src", "dst"))
         if name != "attest":
             item.add_argument("deployment")
             item.add_argument("root_hash")
         if name in ("claim", "check-claim"):
-            item.add_argument("uuids", nargs=2)
+            item.add_argument("uuids", nargs="+")
     args = parser.parse_args()
     if args.command.startswith("attest"):
         result = guest_attestation(args.slot)
