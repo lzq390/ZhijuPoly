@@ -1,10 +1,10 @@
 # M6 十户独立候选准备与冷测
 
-截至 2026-12-07，已在 `~/.local/state/nexpoly-m6-ten-prep-20261207` 生成 A–K 十一组独立账号、工作区标识、UID/GID 和空注册表。模板固定在 `8ba48a6932ec`。真实十户验收尚未开始。以下建卷、起站和冷测命令供五户冷启动验收通过且现场容量达标后执行，仅面向这个独立候选。部署 A/B 已计入预留。
+截至 2026-12-07，已在 `~/.local/state/nexpoly-m6-ten-prep-20261207` 生成 A–K 十一组独立账号、工作区标识、UID/GID 和空注册表。模板固定在 `8ba48a6932ec`。同日晚间，独立站以分盘冷测版本 `926b820` 完成两轮；本页保留原 `8ba48a6` 的常规准备步骤。已实测站点的源卷、恢复卷和归档均要保留。下述首次建卷命令仅用于新的空候选，勿对已封存站点重复执行。部署 A/B 已计入预留。[十户实测和分盘口径](openscience-m6-ten-cold-20261207.md)
 
 ## 冻结版本与容量闸门
 
-在同一个 Bash 会话中复用已准备的 `owners.json`、`members.json`、`ws/registry.json` 和固定版本的代码目录。另建站点时才使用 `prepare --station 新名称`。此版本已核对 561 个前端依赖的版本及完整性标识，并实测 Node 22.23.2、Vite 7.3.6、Playwright 1.63.0 和 Chromium 153.0.8010.12。
+在同一个 Bash 会话中复用已准备的 `owners.json`、`members.json`、`ws/registry.json` 和固定版本的代码目录。另建站点时使用 `prepare --station nexpoly-m6-ten-新名称` 并将下方 `station` 指向新目录。此版本已核对 561 个前端依赖的版本及完整性标识，并实测 Node 22.23.2、Vite 7.3.6、Playwright 1.63.0 和 Chromium 153.0.8010.12。
 
 ```bash
 set -euo pipefail
@@ -30,6 +30,10 @@ media=(--storage-parent "$target" --backup-parent "$station" --layout local-dest
 | 两种布局运行时 | 56 GiB | 按轮记录 | Docker 数据盘和已绑定源卷所在盘分别达到 56 GiB，MemAvailable 至少 42,112 MiB |
 
 建站还要满足运行门槛及两块物理介质独立。十户实例预算为 21,440 MiB，共享宿主机内存保留 20,672 MiB，卷盘保留 36,864 MiB。预检返回 `2` 时查看 `blockers`，释放余量后重查。[容量预检与冷测入口](../../scripts/ci/verify_openscience_m6_ten_capacity.py)
+
+分盘零计费冷测可在 `926b820` 及之后的版本显式设置 `OPENSCIENCE_M6_TEN_SPLIT_COLD=1`。只有能由真实块设备确认 Docker 和工作区位于不同物理盘时，才按系统盘 46 GiB、工作区盘 56 GiB 运行。设备相同仍执行原门槛，无法验证物理设备时拒绝。两种模式均保留 42,112 MiB 宿主内存门槛、目标盘 32/36 GiB 水位和每户 2,000,000,000 字节硬配额。
+
+本机曾只核对已安装的 561 个包，遗漏了锁文件中的四个必需包，浏览器虽能启动，前端页面却无法加载。准备运行目录时应完整安装锁文件要求的依赖。之后以实际浏览器访问候选网页，确认十个访客页面均能看见登录菜单、应用模块可加载，再从零驻留开始计时。
 
 ## 新卷、站点与水位
 
@@ -63,7 +67,7 @@ python3 -B scripts/openscience_m2_dev.py --environment deploy-m6 --capacity-ten 
   --m3-gateway-image "$gateway" --m4 --m4-deepseek-config "$provider" >"$ev/ten-launch.log" 2>&1 &
 ```
 
-等候新站 `site/running.json`。确认 `capacity_ten` 为真、模型为 `deepseek-v4-flash-agent`，网关镜像和模型路由摘要与部署候选一致。站点使用独立 PG、证书和浏览器来源，端口为 19160–19163。总开关初始关闭。宿主水位注册需要新站 supervisor 在线，先登记目标盘，再初始化并绑定此站专属的回执库。
+等候新站 `site/running.json`。确认 `capacity_ten` 为真、模型为 `deepseek-v4-flash-agent`，网关镜像和模型路由摘要与部署候选一致。站点使用独立 PG、证书和浏览器来源，端口为 19160–19163。总开关初始关闭。冻结实测版 `926b820` 启动时已要求注册表为格式 5，故实测先用独立存储主管为格式 4 的已登记卷安装水位，并在该主管退出后启动网页站。后续修复 `3bb7d7a` 允许网页启动器识别格式 4 的有效源卷；冷测仍需已安装水位的格式 5。常规流程先登记目标盘，再初始化并绑定此站专属的回执库。
 
 ```bash
 jq -e --slurpfile deployed "$deployment" '

@@ -1,0 +1,463 @@
+{
+  "five_reference": "167dc62",
+  "ten_revision": "926b820f97a794cb05996eba744f05e0bdd80ae3",
+  "bootstrap_compatibility_followup": "3bb7d7a",
+  "scope": "two ten-owner cold browser and file rounds; no prediction submissions",
+  "method": "individual first ticket request to personal authenticated health read; nearest rank P95, milliseconds",
+  "capacity": {
+    "workspace_memory_mib": 21440,
+    "host_memory_floor_mib": 20672,
+    "volume_free_floor_mib": 36864
+  },
+  "cold_profile_preflight": {
+    "at_utc": "2026-12-07T09:40:31.929032+00:00",
+    "mode": "provision",
+    "layout": "local-destinations",
+    "docker_root": "/var/lib/docker",
+    "physical_media_distinct": true,
+    "disk_policy": "split_cold",
+    "standard_docker_required_bytes": 60129542144,
+    "source_slots": 2,
+    "candidate_slots": 10,
+    "roles": "abcdefghijk",
+    "archive_image_bytes": 34359738368,
+    "candidate_capacity": {
+      "workspace_memory_mib": 21440,
+      "host_memory_floor_mib": 20672,
+      "volume_free_floor_mib": 36864
+    },
+    "host_memory_mib": {
+      "available": 182689,
+      "required": 42112
+    },
+    "disks": {
+      "docker": {
+        "available_bytes": 52754849792,
+        "required_bytes": 49392123904,
+        "shortfall_bytes": 0
+      },
+      "target": {
+        "available_bytes": 329718444032,
+        "required_bytes": 60129542144,
+        "shortfall_bytes": 0
+      },
+      "target_build": {
+        "available_bytes": 329718444032,
+        "required_bytes": 126701535232,
+        "shortfall_bytes": 0
+      },
+      "backup_build": {
+        "available_bytes": 52754849792,
+        "required_bytes": 51539607552,
+        "shortfall_bytes": 0
+      }
+    },
+    "blockers": [],
+    "ready": true
+  },
+  "standard_profile_preflight": {
+    "at_utc": "2026-12-07T09:38:22.930196+00:00",
+    "mode": "provision",
+    "layout": "local-destinations",
+    "docker_root": "/var/lib/docker",
+    "physical_media_distinct": true,
+    "source_slots": 2,
+    "candidate_slots": 10,
+    "roles": "abcdefghijk",
+    "archive_image_bytes": 34359738368,
+    "candidate_capacity": {
+      "workspace_memory_mib": 21440,
+      "host_memory_floor_mib": 20672,
+      "volume_free_floor_mib": 36864
+    },
+    "host_memory_mib": {
+      "available": 178574,
+      "required": 42112
+    },
+    "disks": {
+      "docker": {
+        "available_bytes": 52756066304,
+        "required_bytes": 60129542144,
+        "shortfall_bytes": 7373475840
+      },
+      "target": {
+        "available_bytes": 315967266816,
+        "required_bytes": 60129542144,
+        "shortfall_bytes": 0
+      },
+      "target_build": {
+        "available_bytes": 315967266816,
+        "required_bytes": 126701535232,
+        "shortfall_bytes": 0
+      },
+      "backup_build": {
+        "available_bytes": 52756066304,
+        "required_bytes": 51539607552,
+        "shortfall_bytes": 0
+      }
+    },
+    "blockers": [
+      "docker"
+    ],
+    "ready": false
+  },
+  "prerequisites": {
+    "enrolled_members": 11,
+    "private_source_volumes": 11,
+    "private_restore_volumes": 11,
+    "hard_bytes_per_owner": 2000000000,
+    "setup_failures_before_a_valid_cold_sample": 2,
+    "complete_required_frontend_packages": 565,
+    "missing_before": 4,
+    "frontend_lock_sha256": "59e2f571c0b4aa71213fdaa9c8742f0f66eddb7099498d327dbbcaac9e5acbe0",
+    "all_ten_guest_menus_verified_before_cold_logins": true
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "status": "failed",
+      "failed_assertion": "A cold login exceeded the 30-second readiness objective",
+      "start_utc": "2026-12-07T09:54:13.972Z",
+      "end_utc": "2026-12-07T09:55:30.924Z",
+      "p95_ms": 49946,
+      "p50_ms": 39074.5,
+      "over_30000_ms": 8,
+      "first_ticket_to_last_ready_ms": 52295,
+      "accounts": {
+        "A": {
+          "ticket_to_health_ms": 35923,
+          "ticket_to_backend_created_ms": 23139.175,
+          "backend_create_to_health_ms": 12783.825,
+          "ticket_to_fixture_created_ms": 22773.94,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "B": {
+          "ticket_to_health_ms": 25674,
+          "ticket_to_backend_created_ms": 16982.421,
+          "backend_create_to_health_ms": 8691.579,
+          "ticket_to_fixture_created_ms": 16365.577,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "C": {
+          "ticket_to_health_ms": 39247,
+          "ticket_to_backend_created_ms": 27707.171,
+          "backend_create_to_health_ms": 11539.829,
+          "ticket_to_fixture_created_ms": 27346.378,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "D": {
+          "ticket_to_health_ms": 33863,
+          "ticket_to_backend_created_ms": 21794.185,
+          "backend_create_to_health_ms": 12068.815,
+          "ticket_to_fixture_created_ms": 21414.258,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "E": {
+          "ticket_to_health_ms": 48894,
+          "ticket_to_backend_created_ms": 37537.574,
+          "backend_create_to_health_ms": 11356.426,
+          "ticket_to_fixture_created_ms": 37068.895,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "F": {
+          "ticket_to_health_ms": 43379,
+          "ticket_to_backend_created_ms": 31604.557,
+          "backend_create_to_health_ms": 11774.443,
+          "ticket_to_fixture_created_ms": 31172.907,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "G": {
+          "ticket_to_health_ms": 49946,
+          "ticket_to_backend_created_ms": 38967.904,
+          "backend_create_to_health_ms": 10978.096,
+          "ticket_to_fixture_created_ms": 38514.334,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "H": {
+          "ticket_to_health_ms": 38902,
+          "ticket_to_backend_created_ms": 26438.184,
+          "backend_create_to_health_ms": 12463.816,
+          "ticket_to_fixture_created_ms": 26027.126,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "I": {
+          "ticket_to_health_ms": 44986,
+          "ticket_to_backend_created_ms": 33206.662,
+          "backend_create_to_health_ms": 11779.338,
+          "ticket_to_fixture_created_ms": 32728.408,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "J": {
+          "ticket_to_health_ms": 29821,
+          "ticket_to_backend_created_ms": 18511.486,
+          "backend_create_to_health_ms": 11309.514,
+          "ticket_to_fixture_created_ms": 18164.658,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        }
+      },
+      "overflow": "workspace_capacity",
+      "control_pair_created": false,
+      "retained_residents": 10,
+      "private_writes_and_reads": 10,
+      "cold_handoffs_overlapped": true,
+      "activity_delta": {
+        "model": 0,
+        "quota": 0,
+        "native": 0,
+        "settles": 0
+      },
+      "independent_receipt_counts_verified_zero": true,
+      "resources": {
+        "sampled_peak_active": 10,
+        "samples": 363,
+        "workspace_peak_bytes": 2640695296,
+        "workspace_plus_controls_peak_bytes": 3020656640,
+        "min_disk_available_bytes": {
+          "docker": 51948728320,
+          "target": 305164517376
+        },
+        "min_host_available_bytes": 170361278464,
+        "main_engine_m1_m2_oom_events": 0,
+        "host_oom_delta": 0,
+        "peak_cgroup_oom_or_kill": 0,
+        "min_guest_backup_free_bytes": 33484648448,
+        "water_states": [
+          "normal"
+        ],
+        "water_sequences": [
+          0
+        ],
+        "reclaim_seconds": 283.011
+      },
+      "remaining_containers_after_reclaim": 0,
+      "evidence_sha256": {
+        "browser": "5eba3d241e20162ec06b2f6c86b25367096d5cc6cd370a5453f5e516ea41e5b0",
+        "summary": "ff875a910af3a13d066f6a97c55a3a273eddc8b535fff9d82e7d080f48f6cc9a",
+        "intent": "0b380b07a6ce6696de07e2f54d5a6f5be390c855d3e33505fca4dcc003040db7",
+        "exit": "e1652b8966b0b6d513a425c4742487c2069fd99d5130bfb67ce2280416324da2",
+        "observer": "2ab300d9715877e3d52728686ea431f30efbf0e589a38ff32f5a807c98e4c2f7"
+      }
+    },
+    {
+      "round": 2,
+      "status": "failed",
+      "failed_assertion": "A cold login exceeded the 30-second readiness objective",
+      "start_utc": "2026-12-07T10:00:18.112Z",
+      "end_utc": "2026-12-07T10:01:28.425Z",
+      "p95_ms": 42462,
+      "p50_ms": 31667.5,
+      "over_30000_ms": 6,
+      "first_ticket_to_last_ready_ms": 46247,
+      "accounts": {
+        "A": {
+          "ticket_to_health_ms": 23813,
+          "ticket_to_backend_created_ms": 13298.144,
+          "backend_create_to_health_ms": 10514.856,
+          "ticket_to_fixture_created_ms": 12840.766,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "B": {
+          "ticket_to_health_ms": 28273,
+          "ticket_to_backend_created_ms": 16741.658,
+          "backend_create_to_health_ms": 11531.342,
+          "ticket_to_fixture_created_ms": 16371.761,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "C": {
+          "ticket_to_health_ms": 42462,
+          "ticket_to_backend_created_ms": 33048.277,
+          "backend_create_to_health_ms": 9413.723,
+          "ticket_to_fixture_created_ms": 32586.978,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "D": {
+          "ticket_to_health_ms": 41579,
+          "ticket_to_backend_created_ms": 32129.929,
+          "backend_create_to_health_ms": 9449.071,
+          "ticket_to_fixture_created_ms": 31660.409,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "E": {
+          "ticket_to_health_ms": 23864,
+          "ticket_to_backend_created_ms": 14720.649,
+          "backend_create_to_health_ms": 9143.351,
+          "ticket_to_fixture_created_ms": 14340.39,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "F": {
+          "ticket_to_health_ms": 27006,
+          "ticket_to_backend_created_ms": 16312.712,
+          "backend_create_to_health_ms": 10693.288,
+          "ticket_to_fixture_created_ms": 15928.009,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "G": {
+          "ticket_to_health_ms": 31452,
+          "ticket_to_backend_created_ms": 21363.235,
+          "backend_create_to_health_ms": 10088.765,
+          "ticket_to_fixture_created_ms": 20943.788,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "H": {
+          "ticket_to_health_ms": 37779,
+          "ticket_to_backend_created_ms": 28272.028,
+          "backend_create_to_health_ms": 9506.972,
+          "ticket_to_fixture_created_ms": 27798.259,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "I": {
+          "ticket_to_health_ms": 36699,
+          "ticket_to_backend_created_ms": 26806.224,
+          "backend_create_to_health_ms": 9892.776,
+          "ticket_to_fixture_created_ms": 26355.966,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        },
+        "J": {
+          "ticket_to_health_ms": 31883,
+          "ticket_to_backend_created_ms": 20422.955,
+          "backend_create_to_health_ms": 11460.045,
+          "ticket_to_fixture_created_ms": 20029.922,
+          "write_status": 200,
+          "read_status": 200,
+          "read_own_content": true
+        }
+      },
+      "overflow": "workspace_capacity",
+      "control_pair_created": false,
+      "retained_residents": 10,
+      "private_writes_and_reads": 10,
+      "cold_handoffs_overlapped": true,
+      "activity_delta": {
+        "model": 0,
+        "quota": 0,
+        "native": 0,
+        "settles": 0
+      },
+      "independent_receipt_counts_verified_zero": true,
+      "resources": {
+        "sampled_peak_active": 10,
+        "samples": 371,
+        "workspace_peak_bytes": 2618449920,
+        "workspace_plus_controls_peak_bytes": 2994954240,
+        "min_disk_available_bytes": {
+          "docker": 51945574400,
+          "target": 303705710592
+        },
+        "min_host_available_bytes": 172286472192,
+        "main_engine_m1_m2_oom_events": 0,
+        "host_oom_delta": 0,
+        "peak_cgroup_oom_or_kill": 0,
+        "min_guest_backup_free_bytes": 33484648448,
+        "water_states": [
+          "normal"
+        ],
+        "water_sequences": [
+          0
+        ],
+        "reclaim_seconds": 297.402
+      },
+      "remaining_containers_after_reclaim": 0,
+      "evidence_sha256": {
+        "browser": "a33a982e4df81c2d00732774468e07a73b3d0b342dcc539ee143062ae724b9b2",
+        "summary": "edf33999b746b1bdbb98222536e7daa262251f7971fc482fbcf938c9826d6ef0",
+        "intent": "1ebec6fc7f8caa8b4db40660d03cb2a0d0e7ab98e3a0b6f41968b8e3615bc468",
+        "exit": "4bbc55c031c498a5b736b4debbf2da57510d9efee7f92e08a22ce2f8839023f6",
+        "observer": "2cec91913d8e28fe67a3bd68d3844febc17edd53ad7cd4edd114f9a33ba5c35e"
+      }
+    }
+  ],
+  "aggregate": {
+    "observations": 20,
+    "p95_ms": 48894,
+    "median_ms": 36311.0,
+    "over_30000_ms": 14,
+    "private_writes_and_reads": 20
+  },
+  "closure": {
+    "at": "2026-12-07T10:08:53.385092+00:00",
+    "guest_off": true,
+    "relay_off": true,
+    "oncall_off": true,
+    "ports_free": true,
+    "retained_media": 23,
+    "site_no_labeled_containers": true
+  },
+  "protected_deployment": {
+    "slots": 2,
+    "workspace_memory_mib": 4288,
+    "enrolled": [
+      "A",
+      "B"
+    ],
+    "before_after_checks": {
+      "metadata": true,
+      "sources": true,
+      "restore_and_backup": true,
+      "source_deployment": true,
+      "site_deployment": true,
+      "pg": true,
+      "hashes": true,
+      "protected_engine": true,
+      "active_config": true,
+      "source_oncall": true,
+      "source_ledger": true,
+      "source_worker_receipts": true,
+      "source_supplier_receipts": true
+    }
+  },
+  "candidate_sealed_zero_activity": {
+    "model": 0,
+    "quota": 0,
+    "native": 0,
+    "settles": 0,
+    "gate_open": false,
+    "quota_events": 0,
+    "worker_receipts": 0,
+    "provider_receipts": 0
+  },
+  "archive_sha256": {
+    "candidate.pgdump": "c98a8cd6ae11105d1f554835af0a5b1d4c8c229dc8b916177b69f37727fa9754",
+    "evidence.tar.gz": "e13a2416ea794ce1b20889a3666c7991c0e101e35443f6fd13662be9c5a71030",
+    "manifest.json": "3590b604fec86b39526e9a3badc060c12c46ff61e0a65e68fe9525019347452e",
+    "receipts.sqlite": "e5d86a514d91db5d17565f9f1116bf73d25ca0e49af9cf2a4ee81e49ad6a8699"
+  },
+  "archive_verified_evidence_files": 94
+}
