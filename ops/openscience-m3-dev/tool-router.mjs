@@ -26,6 +26,51 @@ const ordered = (value) =>
         )
       : value;
 const deny = (status, message) => Object.assign(Error(message), { status });
+
+// The five-user candidate shares one native CPU channel: two current
+// operations, one request per owner, and room for the other three owners.
+function candidatePredictionQueue() {
+  const owners = new Set(), waiting = [];
+  let active = 0;
+  return async (owner, signal, dispatch) => {
+    if (signal.aborted) throw deny(409, "prediction_cancelled");
+    if (owners.has(owner) || owners.size >= 5) throw deny(429, "prediction_capacity");
+    owners.add(owner);
+    let acquired = false;
+    try {
+      await new Promise((resolve, reject) => {
+        let timer;
+        function enter() {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", cancelled);
+          acquired = true;
+          active++;
+          resolve();
+        }
+        function remove(error) {
+          const index = waiting.indexOf(enter);
+          if (index < 0) return;
+          waiting.splice(index, 1);
+          clearTimeout(timer);
+          signal.removeEventListener("abort", cancelled);
+          reject(error);
+        }
+        const cancelled = () => remove(deny(409, "prediction_cancelled"));
+        if (active < 2) return enter();
+        waiting.push(enter);
+        signal.addEventListener("abort", cancelled, { once: true });
+        timer = setTimeout(() => remove(deny(429, "prediction_queue_timeout")), 20_000);
+      });
+      return await dispatch();
+    } finally {
+      owners.delete(owner);
+      if (acquired) {
+        active--;
+        waiting.shift()?.();
+      }
+    }
+  };
+}
 async function bytes(stream, limit) {
   const parts = [];
   let count = 0;
@@ -52,12 +97,13 @@ async function unix(socketPath, method, path, headers, payload) {
     throw deny(r.statusCode >= 400 && r.statusCode < 500 ? r.statusCode : 503, "tool_upstream_refused");
   return JSON.parse(raw);
 }
-export async function toolRouter(config, auth, validate, services = null) {
+export async function toolRouter(config, auth, validate, services = null, { capacityFive = false } = {}) {
   const ingress = config.gateway_socket ? (await readFile(config.ingress_file, "utf8")).trim() : null;
   const adapters = config.adapters ? await connectAdapters(config.adapters, unix) : null;
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
+  const schedulePrediction = capacityFive ? candidatePredictionQueue() : null;
   const gc = () => {
     for (const [k, t] of turns)
       if (t.until <= Date.now()) {
@@ -81,17 +127,32 @@ export async function toolRouter(config, auth, validate, services = null) {
     if (!msg.result || msg.error) throw deny(502, "tool_protocol_failed");
     return msg.result;
   }
-  function begin(page, session, credential) {
+  function begin(page, session, credential, browserResponse) {
     gc();
     const handle = randomBytes(32).toString("base64url");
+    const prediction = schedulePrediction ? new AbortController() : null;
+    if (prediction && browserResponse) {
+      // A successful prompt_async response ends normally while its turn
+      // continues. An abandoned browser request cancels the pending dispatch.
+      const closed = () => { if (!browserResponse.writableFinished) prediction.abort(); };
+      browserResponse.once("close", closed);
+      if (browserResponse.destroyed) closed();
+    }
     turns.set(handle, {
       page,
       session,
+      prediction,
       credential: sha(credential),
       until: Date.now() + 15 * 60_000,
       calls: new Map(),
     });
     return handle;
+  }
+  function cancelPredictions(page, session) {
+    if (!schedulePrediction) return;
+    for (const t of turns.values()) {
+      if (t.page.owner === page.owner && t.session === session) t.prediction.abort();
+    }
   }
   async function original(t) {
     if (!t || t.until <= Date.now()) throw deny(401, "turn_expired");
@@ -182,6 +243,32 @@ export async function toolRouter(config, auth, validate, services = null) {
     }
     if (req.url === "/prepare") return { operation_id: op.id };
     if (data.tool === "dft_job_submit" && !op.confirmed) throw deny(403, "human_confirmation_required");
+    if (schedulePrediction && data.tool === "predict_polymer_properties") {
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, t.prediction.signal]);
+      const cancel = () => controller.abort();
+      res.once("close", cancel);
+      t.page.active.add(controller);
+      function connected() {
+        if (signal.aborted || res.destroyed || t.page.clientClosed) throw deny(409, "prediction_cancelled");
+      }
+      try {
+        connected();
+        return await schedulePrediction(user, signal, async () => {
+          await original(t);
+          connected();
+          if (op.dispatched) throw deny(409, "prediction_already_dispatched");
+          op.dispatched = true;
+          return nativeCall(t, op, data, hash, connected);
+        });
+      } finally {
+        t.page.active.delete(controller);
+        res.removeListener("close", cancel);
+      }
+    }
+    return nativeCall(t, op, data, hash);
+  }
+  async function nativeCall(t, op, data, hash, connected) {
     const grant = await auth("delegations", {
       agent_session: t.page.grant,
       operation_id: op.id,
@@ -195,6 +282,13 @@ export async function toolRouter(config, auth, validate, services = null) {
       turn_expires_ms: t.until,
       ...(["dft_job_status", "dft_job_result"].includes(data.tool) ? { job_id: data.arguments.job_id } : {}),
     });
+    if (connected) {
+      // Delegation is asynchronous. Recheck the original login, workspace
+      // generation, cancellation and transport immediately before delivery.
+      await original(t);
+      connected();
+      if (Date.now() >= grant.valid_until * 1000) throw deny(401, "tool_lease_expired");
+    }
     const result = await mcp(
       "tools/call",
       { name: data.tool, arguments: data.arguments },
@@ -298,6 +392,7 @@ export async function toolRouter(config, auth, validate, services = null) {
   }
   return {
     begin,
+    cancelPredictions,
     form,
     confirm,
     close() {

@@ -320,7 +320,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m3 || m4) {
     const { toolRouter } = await import("../openscience-m3-dev/tool-router.mjs")
-    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4)
+    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {capacityFive:c.capacity_five === true})
     if (c.m3?.adapters) ({formAdapter} = await import("../openscience-m3-dev/adapter-router.mjs"))
   }
   async function forward(req, res, url, path, page) {
@@ -371,7 +371,11 @@ export async function startRouter(c, loadUi = pinnedUi) {
         if (form) Object.assign(headers, await tools.form(page, form, payload, token))
         if (permissionReply) await tools.confirm(page, path, url.search, payload)
         const prompt = toolRequest && /^\/session\/(ses_[a-zA-Z0-9_-]+)\/(?:message|prompt_async)$/.exec(path)
-        if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token)
+        if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token, res)
+        if (toolRequest && c.capacity_five) {
+          const abort = /^\/session\/(ses_[a-zA-Z0-9_-]+)\/abort$/.exec(path)
+          if (abort) tools.cancelPredictions(page, abort[1])
+        }
         const up = http.request({socketPath:page.route.socket,path:path+url.search,method:req.method,
           headers:{...headers,authorization:"Bearer " + token},agent:false,signal:controller.signal})
         up.on("error", () => {})  // The response iterator handles errors after headers arrive.
