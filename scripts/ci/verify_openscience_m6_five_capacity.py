@@ -59,7 +59,10 @@ def main():
                              "--state", str(state), "--output", str(browser_path), "--cold", "--five-round", str(args.round)],
                             timeout=1500, check=False)
     closed = time.monotonic()
-    while container_ids(reg["deployment"]) and time.monotonic() - closed < reg["idle_seconds"] + 210:
+    # Cancellation and removal run in the supervisor for each resident. Observe
+    # the last fixture's actual disappearance even when five drains queue.
+    deadline = closed + reg["idle_seconds"] + reg["max_active"] * 90
+    while container_ids(reg["deployment"]) and time.monotonic() < deadline:
         time.sleep(2)
     remaining = container_ids(reg["deployment"])
     browser = read(browser_path)
