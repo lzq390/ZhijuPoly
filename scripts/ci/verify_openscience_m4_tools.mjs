@@ -163,6 +163,11 @@ async function predict(actor) {
   while (Date.now() < deadline) {
     messages = await read(actor, "/session/" + session + "/message");
     turn = messages.find(m => m.info.role === "user" && m.parts.some(p => p.type === "text" && p.text.trim() === prompt));
+    if (five && !turn) {
+      const denied = actor.network.find(e => e.method === "POST" && e.http >= 400 &&
+        ["/session/:id/prompt_async", "/session/:id/message"].includes(e.path));
+      if (denied) throw Error("Workspace rejected the submitted turn: HTTP " + denied.http + " " + (denied.error ?? ""));
+    }
     if (turn) {
       const assistants = messages.filter(m => m.info.role === "assistant" && m.info.parentID === turn.info.id);
       assert.ok(assistants.every(m => !m.info.error && m.info.modelID === modelID && m.info.providerID === body.model.providerID),
@@ -268,6 +273,8 @@ try {
     }
     report.verified_foreign_reads = calls.length * (actors.length - 1);
     assert.equal(failures.length, 0, "Prediction acceptance failed for " + failures.join(", "));
+    assert.equal(report.saturation.simultaneous_private_read_writes, 5,
+      "One or more admitted accounts could not write and read their private file during overload");
   } else {
     for (const actor of actors) calls.push(await predict(actor));
     for (const [i, actor] of actors.entries()) await read(actor, "/session/" + calls[1 - i].session, 404);

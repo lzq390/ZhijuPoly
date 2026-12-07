@@ -49,14 +49,26 @@ export async function verifyFullSite(suite, stack, registry, control, actors) {
         const r = await fetch("/openscience-api/file/content?" + query, options);
         return {status:r.status, value:await r.json()};
       }, {method, name, content});
-      assert.equal(response.status, 200);
-      if (method === "GET") assert.equal(response.value.content, content);
+      const reason = response.value?.error;
+      if (method === "GET" && response.status === 200)
+        assert.equal(response.value.content, content, "Unexpected content at the private file path");
+      return {status:response.status, ...(typeof reason === "string" && {reason:reason.slice(0,100)})};
     }
-    await Promise.all(actors.map(a => file(a, "PUT")));
-    await Promise.all(actors.map(a => file(a, "GET")));
+    const writes = await Promise.all(actors.map(a => file(a, "PUT")));
+    const checks = {};
+    for (const [i,a] of actors.entries()) {
+      checks[a.tag] = {write:writes[i]};
+      if (writes[i].status === 200) checks[a.tag].read = await file(a, "GET");
+      const health = await a.frame.evaluate(async () => {
+        const r = await fetch("/openscience-api/global/health?directory=/openscience/files/general");
+        return {status:r.status, healthy:(await r.json()).healthy === true};
+      });
+      checks[a.tag].health = health;
+    }
     await suite.logout(page, control.username);
     assert.deepEqual(residentBackends(registry), before);
-    return {control:control.user_id, reason, retained_residents:before.length, simultaneous_private_read_writes:actors.length};
+    return {control:control.user_id, reason, retained_residents:before.length, files:checks,
+      simultaneous_private_read_writes:Object.values(checks).filter(c => c.read?.status === 200 && c.health.healthy).length};
   } finally {
     await ctx.close();
   }
