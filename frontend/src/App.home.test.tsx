@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import App from "./App";
 import { AuthProvider } from "./auth/AuthProvider";
 import * as authLock from "./auth/authMutationLock";
@@ -147,7 +148,7 @@ describe("智聚万物首页", () => {
     expect(screen.getByTitle("智聚万物智能体工作台").getAttribute("src")).toBe(WORKSPACE_URL);
   });
 
-  function renderPrivateResearchTools(reuseFrame?: string) {
+  function renderPrivateResearchTools(reuseFrame?: string, strict = false) {
     const origin = "https://agent.example.test";
     window.history.replaceState({}, "", "/research-tools");
     vi.stubEnv("VITE_OPENSCIENCE_PER_USER", "true");
@@ -162,7 +163,8 @@ describe("智聚万物首页", () => {
       return Response.json({authenticated:true, user:{id:account, username:account, must_change_password:false},
         session_id:`login-${account}`, csrf_token:"csrf", account_type:"member", capabilities:{"openscience.use":true}});
     });
-    render(<AuthProvider><App /></AuthProvider>);
+    const app = <AuthProvider><App /></AuthProvider>;
+    render(strict ? <StrictMode>{app}</StrictMode> : app);
     return {origin, fetch, submitted, switchAccount(next: string) { account = next; fireEvent(window, new Event("focus")); }};
   }
 
@@ -173,6 +175,46 @@ describe("智聚万物首页", () => {
     fireEvent.click(screen.getByRole("button", {name:"智能助手"}));
     await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2));
     expect(screen.getByTitle(initial.title)).not.toBe(initial);
+  });
+
+  it.each(["commit", "redirect", "switchAccount"])("十户签票与离场动画重叠，提交前的处理为 %s", async action => {
+    const {fetch, submitted, switchAccount} = renderPrivateResearchTools("true", true);
+    const assistant = await screen.findByRole("button", {name:"智能助手"});
+    const content = document.querySelector<HTMLElement>('[data-module-content="researchTools"]')!;
+    const animation = {cancel: vi.fn(), onfinish: null as (() => void) | null};
+    content.animate = vi.fn(() => animation as unknown as Animation);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const tickets = () => fetch.mock.calls.filter(([url]) => String(url).endsWith("/workspace-ticket"));
+    expect(tickets()).toHaveLength(0);
+    fireEvent.click(assistant);
+    await waitFor(() => expect(tickets()).toHaveLength(1));
+    expect(window.location.pathname).toBe("/research-tools");
+    expect(content.dataset.modulePhase).toBe("exiting");
+    expect(screen.queryByTitle("智聚万物智能体工作台")).toBeNull();
+    expect(submitted).not.toHaveBeenCalled();
+    if (action === "switchAccount") {
+      switchAccount("second");
+      await waitFor(() => expect(content.isConnected).toBe(false));
+      expect(window.location.pathname).toBe("/research-tools");
+      expect(submitted).not.toHaveBeenCalled();
+      return;
+    }
+    if (action === "redirect") {
+      window.history.pushState({}, "", "/help/usage");
+      fireEvent(window, new PopStateEvent("popstate"));
+    } else {
+      fireEvent.click(assistant);
+    }
+    act(() => animation.onfinish?.());
+    if (action === "redirect") {
+      expect(window.location.pathname).toBe("/help/usage");
+      expect(screen.queryByTitle("智聚万物智能体工作台")).toBeNull();
+      expect(submitted).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+      expect(window.location.pathname).toBe("/");
+    }
+    expect(tickets()).toHaveLength(1);
   });
 
   it("隔离模式首次点击才申请工作区，返回时保留页面并等待本次授权复核", async () => {

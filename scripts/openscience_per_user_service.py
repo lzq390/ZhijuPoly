@@ -118,11 +118,12 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
             return {"released": True}
         if op == "attach":
             started = time.monotonic()
-            result = prepared.attach(request["environment"], request["user_id"])
+            stages = {}
+            result = prepared.attach(request["environment"], request["user_id"], stages=stages)
             log_diagnostic(json.dumps({"event": "openscience_prepared_handoff",
                                        "outcome": "hit" if result is not None else "fallback",
                                        "eligible": request["environment"] == "deploy-m6" and request["user_id"] in prepared.owners,
-                                       "check_ms": round((time.monotonic() - started) * 1000)}))
+                                       "check_ms": round((time.monotonic() - started) * 1000), "stages_ms": stages}))
             if result is not None:
                 return result
             return manager(root, "ensure", *args[1:])

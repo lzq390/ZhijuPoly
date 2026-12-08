@@ -134,9 +134,9 @@ function staticPath(path) {
     if (directory === "/openscience/files/general" || directory.startsWith("/openscience/files/projects/")) return "/index.html"
   }
 }
-async function pinnedUi(uiRoot, parents) {
+async function pinnedUi(uiRoot, parents, prioritizeSessions) {
   const boot = await readFile(resolve(HERE, "m2-browser.js"))
-  const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents)
+  const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents, prioritizeSessions)
   const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>", '<head><script src="/_nexpoly/browser.js"></script>')
   return {boot, index, patchedApp}
 }
@@ -168,7 +168,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
   if (authorityKey.length < 32) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents)
+  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, c.capacity_ten === true)
   const developmentAssets = new Map()
   let index = baseIndex
   if (c.m3?.adapters) {

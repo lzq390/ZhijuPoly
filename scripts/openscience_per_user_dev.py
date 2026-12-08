@@ -842,20 +842,57 @@ class Workspace:
             return None
         fields = result.splitlines()
         labels = json.loads(fields[0]) or {}
-        if any(labels.get(k) != v for k, v in self.labels(role).items()):
-            raise Problem(f"Conflicting {kind} ownership or generation: {name}")
         if volume:
+            if any(labels.get(k) != v for k, v in self.labels(role).items()):
+                raise Problem(f"Conflicting volume ownership or generation: {name}")
             driver = docker("volume", "inspect", "--format", "{{.Driver}} {{json .Options}}", name)
             if driver not in ("local null", "local {}"):
                 raise Problem("Expected a private Docker local volume with default options")
             return name
+        return self.verified_container(role, name, labels, fields[1], fields[2], fields[3],
+                                       fields[4] if len(fields) > 4 else None)
+
+    def verified_container(self, role, name, labels, container_id, state, image, pid):
+        if any(labels.get(k) != v for k, v in self.labels(role).items()):
+            raise Problem(f"Conflicting container ownership or generation: {name}")
         wanted = self.registry.data["image"] if role == "backend" else PYTHON
-        if fields[3] != wanted:
+        if image != wanted:
             raise Problem("Unexpected workspace software image")
-        result = {"id": fields[1], "state": fields[2]}
-        if role == "backend" and self.quota_binding and result["state"] == "running":
-            result["pid"] = int(fields[4])
+        result = {"id": container_id, "state": state}
+        if role == "backend" and self.quota_binding and state == "running":
+            result["pid"] = int(pid)
         return result
+
+    def inspect_resident_pair(self):
+        # One typed snapshot per named container. Avoid fetching or logging unrelated
+        # inspect fields such as the application environment or health probe output.
+        fields = {"name": "Name", "labels": "Config.Labels", "id": "Id", "state": "State.Status",
+                  "image": "Image", "pid": "State.Pid", "started": "State.StartedAt", "mounts": "Mounts",
+                  "network": "HostConfig.NetworkMode", "user": "Config.User", "ports": "HostConfig.PortBindings",
+                  "cmd": "Config.Cmd"}
+        parts = ['"' + key + '":{{json .' + attr + '}}' for key, attr in fields.items()]
+        # Docker omits this key on the network companion, which has no healthcheck.
+        parts.append('"health":{{json (index .Config "Healthcheck")}}')
+        # Only variable names are needed to enforce the original BUN_JSC_ restriction.
+        parts.append('"env": [{{range .Config.Env}}{{json (index (split . "=") 0)}},{{end}}null]')
+        fmt = "{" + ",".join(parts) + "}"
+        output = docker("container", "inspect", "--format", fmt, self.backend, self.fixture, timeout=5)
+        rows = [json.loads(line) for line in output.splitlines()]
+        if len(rows) != 2 or {row["name"] for row in rows} != {"/" + self.backend, "/" + self.fixture}:
+            raise Problem("Resident inspection returned a different container pair")
+        by_name = {row["name"]: row for row in rows}
+        pair = []
+        for role, name in (("backend", self.backend), ("fixture", self.fixture)):
+            row = by_name["/" + name]
+            if not row["started"] or not row["id"] or row["state"] != "running":
+                raise Problem("Expected a running resident pair")
+            row["env"] = [key for key in row["env"] if key is not None]
+            pair.append(self.verified_container(role, name, row["labels"] or {}, row["id"], row["state"],
+                                                row["image"], row["pid"]))
+        if pair[0]["id"] == pair[1]["id"]:
+            raise Problem("Expected distinct backend and fixture")
+        starts = tuple(by_name["/" + name]["started"] for name in (self.backend, self.fixture))
+        return pair[0], pair[1], starts, {row["id"]: row for row in rows}
 
     @property
     def secret_dir(self):
@@ -1127,19 +1164,26 @@ class Workspace:
         if self.quota_binding:
             self.verify_live_quota_mount(backend)
 
-    def verify_pair_layout(self, backend, fixture, *, require_current=True):
+    def verify_pair_layout(self, backend, fixture, *, require_current=True, inspected=None):
         def info(container):
-            fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
             verify_runtime = self.quota_binding and container is backend and require_current
-            if verify_runtime:
-                fmt += "\n{{json .Config.Cmd}}\n{{json .Config.Env}}\n{{json .Config.Healthcheck}}"
-            mounts, network, user, ports, *extra = docker("container", "inspect", "--format", fmt, container["id"]).splitlines()
-            if verify_runtime:
-                cmd, env, health = map(json.loads, extra)
-                if (cmd != self.backend_command() or any(item.startswith("BUN_JSC_") for item in env) or not health
-                        or health.get("Test") != ["CMD-SHELL", QUOTA_HEALTH_CMD]):
-                    raise Problem("Quota backend runtime settings changed; recycle this workspace and ensure it again")
-            return {m["Destination"]: m for m in json.loads(mounts)}, network, user, json.loads(ports)
+            if inspected is not None:
+                row = inspected[container["id"]]
+                mounts, network, user, ports = row["mounts"], row["network"], row["user"], row["ports"]
+                cmd, env, health = row["cmd"], row["env"], row["health"]
+            else:
+                fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
+                if verify_runtime:
+                    fmt += "\n{{json .Config.Cmd}}\n{{json .Config.Env}}\n{{json .Config.Healthcheck}}"
+                output = docker("container", "inspect", "--format", fmt, container["id"])
+                raw_mounts, network, user, raw_ports, *extra = output.splitlines()
+                mounts, ports = json.loads(raw_mounts), json.loads(raw_ports)
+                if verify_runtime:
+                    cmd, env, health = map(json.loads, extra)
+            if verify_runtime and (cmd != self.backend_command() or any(item.startswith("BUN_JSC_") for item in env)
+                                   or not health or health.get("Test") != ["CMD-SHELL", QUOTA_HEALTH_CMD]):
+                raise Problem("Quota backend runtime settings changed; recycle this workspace and ensure it again")
+            return {m["Destination"]: m for m in mounts}, network, user, ports
         mounts, net, user, ports = info(backend)
         fm, fnet, fuser, fports = info(fixture)
         if (net != "container:" + fixture["id"] or fnet != "none" or user != self.identity

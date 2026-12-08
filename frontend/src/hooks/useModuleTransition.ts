@@ -9,6 +9,8 @@ export type ModuleNavigationRequest = {
   href: string;
   kind?: "module" | "command";
   source?: "navigation" | "state" | "history";
+  /** Start work once the leave guard approves. The disposer discards uncommitted work. */
+  prepare?: () => (() => void) | void;
 };
 type ModuleTransitionSnapshot = {
   phase: ModulePhase;
@@ -45,7 +47,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   currentModule.current = activeModule;
   const mounted = useRef(true);
   const sequence = useRef(0);
-  const pending = useRef<{ id: number; request: R; approved: boolean; committed: boolean } | null>(null);
+  const pending = useRef<{ id: number; request: R; approved: boolean; committed: boolean; discard?: (() => void) | void } | null>(null);
   const phaseRef = useRef<ModulePhase>("idle");
   // Only AppShell subscribes to visual changes. Running a fade must not render
   // all business pages again at every phase; App renders only on route commits.
@@ -161,11 +163,13 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     try {
       unseenEntry.current = options.current.commit(transaction.request, unseenEntry.current && transaction.request.source !== "history");
     } catch (error) {
+      transaction.discard?.();
       currentModule.current = from;
       console.error("Module navigation could not be committed", error);
       finish();
       return;
     }
+    transaction.discard = undefined; // The committed destination now owns its preparation.
     setCommitRevision((value) => value + 1);
   }
 
@@ -248,6 +252,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     const transaction = pending.current;
     if (!transaction) return;
     transaction.approved = true;
+    transaction.discard = transaction.request.prepare?.();
     setExitRevision((value) => value + 1);
     focusOnFinish.current = true;
     if (transaction.request.target.id === currentModule.current) {
@@ -298,6 +303,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       sequence.current += 1;
       cancelGuard.current?.();
       cancelGuard.current = null;
+      pending.current?.discard?.();
       pending.current = null;
       focusOnFinish.current = false;
       restore();
@@ -326,7 +332,9 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
           selectedCurrentModule();
           return;
         }
+        previous.discard?.();
         previous.request = request;
+        previous.discard = previous.approved ? request.prepare?.() : undefined;
         setPendingTarget(request.target);
         return;
       }
@@ -409,6 +417,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       document.removeEventListener("visibilitychange", visibility);
       cancelGuard.current?.();
       cancelGuard.current = null;
+      pending.current?.discard?.();
       pending.current = null;
       window.clearTimeout(feedbackTimer.current);
       stopVisual();

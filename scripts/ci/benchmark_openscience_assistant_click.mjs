@@ -92,6 +92,7 @@ async function sessionProbe(a, seed) {
     const url = new URL("/openscience-api/session", location.origin);
     url.searchParams.set("directory", "/openscience/files/general");
     const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(seed ? 90000 : 30000) };
+    const requested = performance.timeOrigin + performance.now();
     const resp = await fetch(url, options);
     if (!resp.ok) throw Error("Session list HTTP " + resp.status);
     const list = await resp.json();
@@ -107,7 +108,7 @@ async function sessionProbe(a, seed) {
       if (row.title !== own || !row.id) throw Error("Seed session did not persist");
     } else if (!matches.length) throw Error("Run --seed before measuring this site");
     if (mode === "isolated" && list.some(s => s.title !== own && titles.includes(s.title))) throw Error("Foreign marker in private workspace");
-    return { at: performance.timeOrigin + performance.now(), doc: performance.timeOrigin };
+    return { at: performance.timeOrigin + performance.now(), requested, doc: performance.timeOrigin };
   }, { titles: testTitles, tagIndex: actors.indexOf(a), seed, mode, origin: agent }, { timeout });
 }
 async function arm(a) {
@@ -119,6 +120,13 @@ async function arm(a) {
       const t = window.__npClickTrial;
       t.click = performance.timeOrigin + e.timeStamp;
       t.previousFrame = oldFrame;
+      const ticketUrl = location.origin + "/api/v1/openscience/workspace-ticket";
+      const ticketStart = new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) {
+          if (entry.name === ticketUrl) t.ticketStart ??= performance.timeOrigin + entry.startTime;
+        }
+      });
+      ticketStart.observe({type:"resource"});
       const stampHistory = () => {
         if (!t.snapshot || document.querySelector(selector) !== t.snapshotFrame) return;
         const labels = document.querySelectorAll(".np-sidebar-desktop .np-sidebar-session__main .np-sidebar-list-item__title");
@@ -140,7 +148,7 @@ async function arm(a) {
         stampHistory();
       }
       window.addEventListener("message", snapshot);
-      t.stop = () => {window.removeEventListener("message", snapshot); historyObserver.disconnect();};
+      t.stop = () => {window.removeEventListener("message", snapshot); historyObserver.disconnect(); ticketStart.disconnect();};
       const note = () => {
         if (button.getAttribute("aria-current") !== "page") return;
         observer.disconnect();
@@ -240,21 +248,26 @@ async function measure(a, phase, result) {
     ]);
     const rendered = await history.jsonValue();
     const t = await a.page.evaluate(() => {
-      const {click, navigation_feedback} = window.__npClickTrial;
+      const {click, navigation_feedback, ticketStart} = window.__npClickTrial;
       window.__npClickTrial.stop();
-      return {click, navigation_feedback};
+      return {click, navigation_feedback, ticketStart};
     });
     assert.ok(t.click, "No trusted sidebar click");
     const elapsed = Math.max(session.at, input.at, rendered) - t.click;
     assert.ok(elapsed >= 0 && elapsed <= timeout, "Interactive deadline exceeded");
     Object.assign(result, { click_epoch_ms:ms(t.click), navigation_feedback_ms:t.navigation_feedback ? ms(t.navigation_feedback-t.click) : null,
+      ticket_request_start_ms:t.ticketStart === undefined ? null : ms(t.ticketStart-t.click),
+      verification_request_start_ms:ms(session.requested-t.click),
       verified_session_list_ms:ms(session.at-t.click), visible_history_ms:ms(rendered-t.click), workspace_ready_ms:ms(Math.max(rendered,session.at)-t.click), typed_ms:ms(input.at-t.click),
       setup_dismissed_ms: input.dismissed === null ? null : ms(input.dismissed-t.click), interactive_ms:ms(elapsed),
       same_document:phase === "return" ? session.doc === a.firstDoc : null });
     result.network = net(a, a.eventIndex, t.click);
     assert.ok(!result.network.some(e => e.type === "prompt_submit"), "Benchmark submitted a model prompt");
     if (mode === "isolated") {
-      if (phase === "first") assert.ok(result.network.some(e => e.type === "ticket" && e.status === 200), "No successful fresh ticket");
+      if (phase === "first") {
+        const tickets = result.network.filter(e => e.type === "ticket");
+        assert.ok(tickets.length === 1 && tickets[0].status === 200, "Expected a single successful fresh ticket");
+      }
       else {
         assert.ok(result.same_document && !result.network.some(e => e.type === "ticket"), "Warm return remounted the private workspace");
         assert.ok(result.network.some(e => e.type === "status" && e.status === 200), "Warm return did not revalidate");

@@ -69,6 +69,24 @@ function setup(check?: () => Promise<void | boolean>) {
 }
 
 describe("serial module transition", () => {
+  it("prepares only after guard approval and discards an abandoned preparation", async () => {
+    let resolve!: (allowed: boolean) => void;
+    const h = setup(() => new Promise<boolean>(done => { resolve = done; }));
+    const discard = vi.fn();
+    const prepare = vi.fn(() => discard);
+    h.go("b", {prepare, kind: "command"});
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () => resolve(false));
+    expect(prepare).not.toHaveBeenCalled();
+    h.go("b", {prepare, kind: "command"});
+    await act(async () => resolve(true));
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(h.committed).not.toHaveBeenCalled();
+    act(() => h.control.cancel());
+    expect(discard).toHaveBeenCalledOnce();
+    expect(h.committed).not.toHaveBeenCalled();
+  });
+
   it("keeps the old route for 400ms, paints a 200ms blank, then fades the new page from zero for 400ms", () => {
     const h = setup();
     const content = screen.getByTestId("content");

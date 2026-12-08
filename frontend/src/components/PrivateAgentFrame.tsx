@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Ref } from "react";
-import { privateFetch } from "../auth/session";
+import { assertSessionEpoch, getSessionEpoch, privateFetch } from "../auth/session";
 import { withAuthMutationLock } from "../auth/authMutationLock";
 import { randomId } from "../auth/randomId";
 import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
@@ -7,6 +7,7 @@ import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
 type Props = {
   url: string;
   homeRequest?: number;
+  takeTicket?: () => PreparedWorkspaceTicket | null;
   iframeRef?: Ref<HTMLIFrameElement>;
   onLoad?: () => void;
   onVerified?: () => void;
@@ -26,7 +27,33 @@ function browserGroup(signal: AbortSignal) {
   }, signal);
 }
 
-export function PrivateAgentFrame({ url, homeRequest, iframeRef, onLoad, onVerified, onUnavailable }: Props) {
+async function requestWorkspaceTicket(signal: AbortSignal, epoch: number) {
+  const browser = await browserGroup(signal);
+  signal.throwIfAborted();
+  assertSessionEpoch(epoch);
+  const response = await privateFetch(`${import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}/openscience/workspace-ticket`, {
+    method: "POST", body: "{}", headers: { "Content-Type": "application/json" }, signal,
+  });
+  if (!response.ok) {
+    await response.text();
+    throw new Error(response.status === 403 ? "当前账号未获准使用此工作区。" : "无法取得工作区票据，请重试。");
+  }
+  const data = await response.json();
+  return { browser, data };
+}
+
+export function prepareWorkspaceTicket() {
+  const controller = new AbortController();
+  const epoch = getSessionEpoch();
+  const result = requestWorkspaceTicket(controller.signal, epoch);
+  // A cancelled navigation may have no frame to observe its rejection.
+  void result.catch(() => {});
+  return { controller, epoch, result };
+}
+
+export type PreparedWorkspaceTicket = ReturnType<typeof prepareWorkspaceTicket>;
+
+export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onLoad, onVerified, onUnavailable }: Props) {
   const reusable = homeRequest !== undefined;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [name] = useState(() => "nexpoly-agent-" + randomId());
@@ -43,7 +70,7 @@ export function PrivateAgentFrame({ url, homeRequest, iframeRef, onLoad, onVerif
   verified.current = onVerified;
   const verifyLoadedFrame = useRef<() => void>(() => {});
   useEffect(() => {
-    const controller = new AbortController();
+    let controller = new AbortController();
     const origin = new URL(url).origin;
     let handoff = "";
     let context = "";
@@ -144,16 +171,15 @@ export function PrivateAgentFrame({ url, homeRequest, iframeRef, onLoad, onVerif
     window.addEventListener("pageshow", restored);
     document.addEventListener("visibilitychange", visibility);
     void (async () => {
-      const signal = controller.signal;
-      const browser = await browserGroup(signal);
-      const response = await privateFetch(`${import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}/openscience/workspace-ticket`, {
-        method: "POST", body: "{}", headers: { "Content-Type": "application/json" }, signal,
-      });
-      if (!response.ok) {
-        await response.text();
-        throw new Error(response.status === 403 ? "当前账号未获准使用此工作区。" : "无法取得工作区票据，请重试。");
-      }
-      const data = await response.json();
+      // StrictMode reconnects mount effects synchronously. Only the live frame
+      // may claim the ticket that its owner's navigation has already requested.
+      await Promise.resolve();
+      if (!active) return;
+      const prepared = takeTicket?.();
+      if (prepared) controller = prepared.controller;
+      const epoch = prepared?.epoch ?? getSessionEpoch();
+      const { browser, data } = await (prepared?.result ?? requestWorkspaceTicket(controller.signal, epoch));
+      assertSessionEpoch(epoch);
       if (!active || !frame.current) return;
       const exchange = new URL("/_nexpoly/auth/exchange", origin);
       if (data.exchange_url !== exchange.href || !data.ticket || !data.handoff_id) throw new Error("工作区来源验证失败。");
@@ -186,7 +212,7 @@ export function PrivateAgentFrame({ url, homeRequest, iframeRef, onLoad, onVerif
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [attempt, name, url, reusable]);
+  }, [attempt, name, url, reusable, takeTicket]);
   useEffect(() => { if (homeRequest !== undefined) verifyLoadedFrame.current(); }, [homeRequest]);
   const waiting = !cleanupUrl && (!destination || (reusable && confirmedRequest !== homeRequest));
   return <>

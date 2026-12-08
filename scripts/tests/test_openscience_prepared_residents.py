@@ -12,6 +12,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import openscience_prepared_residents as prepared
 import openscience_prewarm_ten as cli
+import openscience_per_user_dev as manager
 from openscience_per_user_dev import pilot_module
 from openscience_per_user_service import dispatch, sweep
 
@@ -34,6 +35,9 @@ class PreparedTest(unittest.TestCase):
         self.ws.row = {"generation": 1, "id": "ws-a", "uid": 201}
         self.ws.volume = "volume-a"
         self.roles = {role: {"state": "running", "id": role} for role in ("backend", "fixture")}
+        self.starts = ("backend-start", "fixture-start")
+        self.ws.inspect_resident_pair.side_effect = lambda: (self.roles["backend"].copy(), self.roles["fixture"].copy(),
+                                                            self.starts, {})
         self.ws.resource.side_effect = lambda role: self.roles[role].copy()
         self.ws.removal_pending.return_value = False
         self.ws.owner_probe.side_effect = nullcontext
@@ -79,6 +83,9 @@ class PreparedTest(unittest.TestCase):
         self.ws.row["generation"] += 1
         self.assertIsNone(self.attach())
         self.ws.row["generation"] -= 1
+        self.starts = ("backend-start", "restarted-fixture")
+        self.assertIsNone(self.attach())
+        self.starts = ("backend-start", "fixture-start")
         self.roles["backend"]["pid"] = 123
         self.assertIsNone(self.attach())
         del self.roles["backend"]["pid"]
@@ -146,7 +153,9 @@ class PreparedTest(unittest.TestCase):
             full.assert_called_once()
         rows = [json.loads(call.args[0]) for call in logged.call_args_list]
         self.assertEqual([row["outcome"] for row in rows], ["hit", "fallback"])
-        self.assertTrue(all(set(row) == {"event", "outcome", "eligible", "check_ms"} and row["eligible"] for row in rows))
+        self.assertTrue(all(set(row) == {"event", "outcome", "eligible", "check_ms", "stages_ms"}
+                            and row["eligible"] for row in rows))
+        self.assertEqual(set(rows[0]["stages_ms"]), {"locks", "pair", "volume", "live_probe", "water", "touch"})
 
     def test_cannot_prepare_without_original_live_quota_binding(self):
         bad = {**self.row, "quota": {**self.row["quota"], "filesystem_uuid": "other-fs"}}
@@ -190,6 +199,49 @@ class PreparedTest(unittest.TestCase):
             record["resident_confirmation"]["started"] = stamp
             pool.space.return_value = {"available_bytes": 10}
             self.assertFalse(water.readable_resident(self.registry))
+
+
+class PairSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = object.__new__(manager.Workspace)
+        self.ws.registry = Mock(data={"image": "app", "template_version": "v"})
+        self.ws.env, self.ws.deployment, self.ws.uid = "deploy-m6", "test", "201"
+        self.ws.backend, self.ws.fixture, self.ws.row = "backend-name", "fixture-name", {"generation": 3, "id": "ws"}
+        self.ws.quota_binding = {"uid": 201}
+        self.rows = [
+            {"name": "/" + getattr(self.ws, role), "id": role, "image": image, "state": "running",
+             "labels": self.ws.labels(role), "pid": 100 + i, "started": "start" + role, "env": ["PATH", None]}
+            for i, (role, image) in enumerate((("backend", "app"), ("fixture", manager.PYTHON)))
+        ]
+
+    def inspect(self):
+        with patch.object(manager, "docker", return_value="\n".join(map(json.dumps, reversed(self.rows)))) as call:
+            result = self.ws.inspect_resident_pair()
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.args[-2:], (self.ws.backend, self.ws.fixture))
+            return result
+
+    def test_maps_each_checked_role_and_its_own_live_layout_by_identity(self):
+        backend, fixture, starts, rows = self.inspect()
+        self.assertEqual(backend, {"id": "backend", "state": "running", "pid": 100})
+        self.assertEqual(fixture, {"id": "fixture", "state": "running"})
+        self.assertEqual(starts, ("startbackend", "startfixture"))
+        self.assertEqual(rows["backend"]["env"], ["PATH"])
+        for row in rows.values():
+            row.update(mounts=[], network="none", user="1", ports={}, cmd=self.ws.backend_command(),
+                       health={"Test": ["CMD-SHELL", manager.QUOTA_HEALTH_CMD]})
+        rows["backend"]["env"].append("BUN_JSC_test")
+        with self.assertRaisesRegex(manager.Problem, "runtime settings"):
+            self.ws.verify_pair_layout(backend, fixture, inspected=rows)
+
+    def test_missing_conflicting_or_stopped_container_fails_closed(self):
+        original = self.rows[1].copy()
+        for change in ({"labels": self.ws.labels("backend")}, {"state": "exited"}, {"started": ""},
+                       {"name": "/other"}, {"id": "backend"}, {"image": "wrong"}):
+            with self.subTest(change=change):
+                self.rows[1] = {**original, **change}
+                with self.assertRaises(manager.Problem):
+                    self.inspect()
 
 
 class ConnectTest(unittest.TestCase):

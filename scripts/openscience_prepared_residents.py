@@ -56,6 +56,7 @@ class Resident:
     binding: tuple
     backend: dict
     fixture: dict
+    starts: tuple
 
 
 class PreparedResidents:
@@ -76,7 +77,7 @@ class PreparedResidents:
         with locked_registry(self.root, False, operation="ensure", workspace=(DEPLOY_ENV, owner)) as registry:
             workspace = registry.workspace(DEPLOY_ENV, owner)
             with workspace.owner_probe():
-                backend, fixture = workspace.resource("backend"), workspace.resource("fixture")
+                backend, fixture, starts, _ = workspace.inspect_resident_pair()
                 quota = result["quota"]
                 if not backend or not fixture:
                     raise Problem("Prepared resident pair was removed before registration")
@@ -95,7 +96,7 @@ class PreparedResidents:
                     docker("exec", backend["id"], "python3", "-ISB", "-c", WARM_GENERAL_SESSIONS, timeout=30)
                     warm_ms = round((time.monotonic() - started) * 1000)
                 with self.guard:
-                    self.records[owner] = Resident(clock() + seconds, inputs(workspace), backend, fixture)
+                    self.records[owner] = Resident(clock() + seconds, inputs(workspace), backend, fixture, starts)
                 return warm_ms
 
     def release(self, environment, owner):
@@ -117,7 +118,16 @@ class PreparedResidents:
                     and not (workspace.control / "draining").exists()
                     and workspace.resource("fixture") == entry.fixture and not workspace.removal_pending(backend))
 
-    def attach(self, environment, owner):
+    def attach(self, environment, owner, *, stages=None):
+        previous = time.monotonic()
+
+        def finished(name):
+            nonlocal previous
+            if stages is not None:
+                current = time.monotonic()
+                stages[name] = round((current - previous) * 1000, 1)
+                previous = current
+
         if environment != DEPLOY_ENV or owner not in self.owners:
             return None
         entry = self.record(owner)
@@ -133,25 +143,32 @@ class PreparedResidents:
                 # configuration and probe locks still exclude offline operations and
                 # cross-owner reclaim. The lifecycle lock is reacquired for the touch.
                 with workspace.owner_probe():
-                    backend, fixture = workspace.resource("backend"), workspace.resource("fixture")
-                    if backend != entry.backend or fixture != entry.fixture or workspace.removal_pending(backend, fixture):
+                    finished("locks")
+                    backend, fixture, starts, inspected = workspace.inspect_resident_pair()
+                    if (backend != entry.backend or fixture != entry.fixture or starts != entry.starts
+                            or workspace.removal_pending(backend, fixture)):
                         return None
                     workspace.verify_template_files()
-                    workspace.verify_pair_layout(backend, fixture)
+                    workspace.verify_pair_layout(backend, fixture, inspected=inspected)
+                    finished("pair")
                     nfs = pilot_module("quota_nfs")
                     nfs.inspect_volume(workspace.nfs, workspace.quota_binding, docker)
+                    finished("volume")
                     # Verify the live mount and both authenticated backend endpoints in one
                     # exec under the owner's UID. A slow/unhealthy resident falls back.
                     check = nfs.CLIENT_CHECK + "\nsys.argv = [sys.argv[0], '2']\n" + READY
                     docker("exec", backend["id"], "python3", "-ISB", "-c", check,
                            *nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT), timeout=5)
+                    finished("live_probe")
                     if not pilot_module("candidate_water").readable_resident(registry):
                         return None
+                    finished("water")
                 if self.record(owner) is not entry:
                     return None
                 workspace = workspace.reload_generation()
                 workspace.row["last_activity"] = time.time()
                 workspace.registry.save()
+                finished("touch")
                 return {**workspace.container_state(backend), "storage_backend": NFS_BACKEND, "prepared": True}
         except Exception as error:
             log_diagnostic(f"Prepared workspace requires full verification: {type(error).__name__}")

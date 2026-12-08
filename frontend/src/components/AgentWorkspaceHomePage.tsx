@@ -1,4 +1,4 @@
-import { PrivateAgentFrame, privateWorkspaceEnabled, reusePrivateWorkspace } from "./PrivateAgentFrame";
+import { PrivateAgentFrame, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./PrivateAgentFrame";
 import { isLocalOnly } from "../auth/access";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
@@ -106,6 +106,7 @@ type AgentWorkspaceHomePageProps = {
   onUnavailable?: () => void;
   src?: string;
   reloadKey?: number;
+  takeTicket?: () => PreparedWorkspaceTicket | null;
 };
 
 function PreservedQuestion({ draft, onClear }: { draft: string; onClear: () => void }) {
@@ -149,6 +150,7 @@ function IdentityWorkspace({
   onUnavailable,
   src = agentWorkspaceUrl(),
   reloadKey = 0,
+  takeTicket,
   localOnly
 }: AgentWorkspaceHomePageProps & { localOnly: boolean }) {
   const [draft, setDraft] = useState("");
@@ -174,7 +176,7 @@ function IdentityWorkspace({
       {privateMode && !trustedRouter ? <div role="alert">个人工作区地址未配置或无效。</div>
       : workspaceUrl && privateMode ? <PrivateAgentFrame
         key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
-        url={workspaceUrl} homeRequest={reusable ? reloadKey : undefined} iframeRef={iframeRef}
+        url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined} homeRequest={reusable ? reloadKey : undefined} iframeRef={iframeRef}
         onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable} /> : workspaceUrl ? <iframe
         key={reloadKey}
         ref={iframeRef}
