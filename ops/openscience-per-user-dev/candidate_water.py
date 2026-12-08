@@ -94,6 +94,7 @@ class CandidatePool:
         # A failed host stat must still disallow allocation independently on each guest disk.
         if mode == "open":
             self.space()
+        started = time.clock_gettime(time.CLOCK_BOOTTIME)
         reply = self.guest(mode)
         sample = {**self.space(), "workspaces": reply["workspaces"]}
         if reply["errors"]:
@@ -106,6 +107,9 @@ class CandidatePool:
                 or row["user_hard_bytes"] != 2_000_000_000
             ):
                 raise ValueError("Different source UID or hard quota")
+        if mode == "open" and len(self.keys) == 11:
+            sample["resident_confirmation"] = {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                                               "started": started}
         return sample
 
     def sample(self):
@@ -203,6 +207,29 @@ def installation_failure(pool):
     previous = water_monitor.previous_observation(pool.control, pool.monitor_policy)
     return water_monitor.record_observation(
         pool.control, pool.monitor_policy, previous, "unavailable", "installation_unverified"
+    )
+
+
+def readable_resident(registry):
+    """Check the last kernel confirmation for an existing read route. Never grants allocation."""
+    pool = CandidatePool(registry, registry.data["disk_watermark"])
+    if not polling(registry.root) or not installation_matches(pool):
+        return False
+    current = water_monitor.previous_observation(pool.control, pool.monitor_policy, replay=False)
+    if (current.get("write_allowed") is not True or current.get("state") != "normal" or current.get("reason")
+            or not all(current.get(key) == value for key, value in pool.policy.items())):
+        return False
+    confirmation = current.get("resident_confirmation", {})
+    if (confirmation.get("boot") != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            or not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - confirmation["started"] < LEASE_SECONDS / 2):
+        return False
+    space = pool.space()
+    rows = current["workspaces"]
+    water_monitor.checked_sample(pool.monitor_policy, {**space, "workspaces": rows})
+    return space["available_bytes"] > pool.policy["low_bytes"] and all(
+        row["group_gate"] == "open" and row["group_hard_kib"] == row["group_hard_inodes"] == 0
+        and row["user_hard_bytes"] == 2_000_000_000 and row["uid"] == registry.data["candidate_owners"][role]["uid"]
+        for role, row in rows.items()
     )
 
 

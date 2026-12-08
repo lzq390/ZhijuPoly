@@ -1,0 +1,91 @@
+"""Prepare A–J on the isolated ten-user station before any browser requests a ticket."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import time
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS / "ci"))
+from verify_openscience_m6_ten_capacity import ACTIVE, ROLES, isolated, require
+from openscience_prepared_residents import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS
+
+
+def connect_supervisor(deadline):
+    # Linux nonblocking AF_UNIX connect reports EAGAIN when an older supervisor's
+    # listen queue fills. Retry only before any operation has been submitted.
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ten-user supervisor connection deadline expired")
+        client = socket.socket(socket.AF_UNIX)
+        try:
+            client.settimeout(remaining)
+            client.connect("supervisor.sock")
+            return client
+        except BlockingIOError:
+            client.close()
+            time.sleep(min(0.03, remaining))
+        except BaseException:
+            client.close()
+            raise
+
+
+def prepare(role, binding, timeout, hold_seconds, release):
+    start = time.monotonic()
+    deadline = start + timeout
+    request = {"operation": "release-prepared" if release else "prepare", "environment": "deploy-m6", "user_id": binding["user_id"]}
+    if not release:
+        request["hold_seconds"] = str(hold_seconds)
+    with connect_supervisor(deadline) as client:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ten-user preparation deadline expired")
+        client.settimeout(remaining)
+        client.sendall(json.dumps(request).encode() + b"\n")
+        with client.makefile("rb") as reply:
+            data = json.loads(reply.readline(16385))
+    if data.get("ok") is not True:
+        raise ValueError(f"Preparation failed for {role}: {data.get('error')}")
+    row = data["result"]
+    if release:
+        require(row == {"released": True}, "Expected confirmation of release")
+        return {"role": role, "released": True}
+    require(row["environment"] == "deploy-m6" and row["state"] == "running" and row["user_id"] == binding["user_id"]
+            and row["workspace"] == binding["workspace"] and row["uid"] == binding["uid"]
+            and row["storage_backend"] == "nfs-ext4-user-quota", f"Unexpected prepared workspace for {role}")
+    return {"role": role, "container_id": row["container_id"], "generation": row["generation"],
+            "prepare_seconds": round(time.monotonic() - start, 3)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--hold-seconds", type=int, default=DEFAULT_HOLD_SECONDS,
+                        help="Bounded residency from each owner's preparation (default 300s, maximum 900s)")
+    parser.add_argument("--release", action="store_true", help="Drop the holds and resume regular idle reclamation")
+    parser.add_argument("--parallel", type=int, default=2, help="Preparation workers (default two for the storage VM)")
+    args = parser.parse_args()
+    if not 1 <= args.hold_seconds <= MAX_HOLD_SECONDS or not 1 <= args.parallel <= ACTIVE:
+        parser.error("Expected a preparation window of 1–900s and 1–10 workers")
+    stack, registry = isolated(args.state.resolve(strict=True))
+    # The Unix sockaddr limit also applies to Python clients; the private registry
+    # already owns the listener. A relative socket name avoids long checkout paths.
+    os.chdir(stack["registry"])
+    roles = ROLES[:ACTIVE]
+    with ThreadPoolExecutor(args.parallel) as pool:
+        futures = [pool.submit(prepare, role, registry["candidate_owners"][role], stack["startup_timeout_seconds"],
+                               args.hold_seconds, args.release)
+                   for role in roles]
+        result = [job.result() for job in futures]
+    if not args.release:
+        require(len({row["container_id"] for row in result}) == ACTIVE, "Duplicate prepared container")
+    print(json.dumps({"released" if args.release else "prepared": result}))
+
+
+if __name__ == "__main__":
+    main()

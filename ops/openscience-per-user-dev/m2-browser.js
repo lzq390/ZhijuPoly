@@ -106,6 +106,7 @@
   let timer;
   let counter = 0;
   let parentNonce = "";
+  let returnHome = false;
   function arm() {
     clearTimeout(timer);
     timer = setTimeout(expire, Math.max(0, deadline - performance.now()));
@@ -131,6 +132,12 @@
           if (!document.hidden) {
             document.documentElement.style.visibility = "";
             if (parentNonce && parentOrigin && parent !== window) {
+              if (returnHome && location.pathname !== "/") {
+                // Update the SPA in place. The parent has already recorded this navigation.
+                history.replaceState(history.state, "", "/");
+                window.dispatchEvent(new PopStateEvent("popstate", {state: history.state}));
+              }
+              returnHome = false;
               parent.postMessage({ type: "nexpoly:openscience:verified", page_context: page, nonce: parentNonce }, parentOrigin);
               parentNonce = "";
             }
@@ -148,6 +155,7 @@
     if (event.source !== parent || event.origin !== parentOrigin || data?.type !== "nexpoly:openscience:recheck" ||
         data.page_context !== page || typeof data.nonce !== "string") return;
     parentNonce = data.nonce;
+    returnHome = data.returnHome === true;
     void check();
   });
   window.addEventListener("pagehide", conceal);

@@ -1,0 +1,315 @@
+// Ten real sidebar clicks on the independent capacity site. Run --seed once per
+// site before measuring. It creates ten named empty sessions without submitting a prompt.
+// Run again with a new --output for each round; the process fails on any missing sample.
+import assert from "node:assert/strict";
+import { open, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { developmentBrowser, enrolledMembers } from "./openscience_dev_browser.mjs";
+
+const { values } = parseArgs({ options: {
+  state: { type: "string" }, mode: { type: "string" }, output: { type: "string" },
+  "loopback-ip": { type: "string" }, seed: { type: "boolean" }, help: { type: "boolean" },
+} });
+if (values.help) {
+  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed] [--loopback-ip 127.0.0.1|127.0.0.2]");
+  process.exit(0);
+}
+assert.ok(values.state && values.output && ["shared", "isolated"].includes(values.mode));
+const state = resolve(values.state);
+const stack = JSON.parse(await readFile(resolve(state, "running.json")));
+assert.ok(stack.capacity_ten && stack.environment === "deploy-m6");
+const { parent, agent } = stack;
+const mode = values.mode, ip = values["loopback-ip"] ?? (mode === "shared" ? "127.0.0.2" : "127.0.0.1");
+assert.equal(ip, mode === "shared" ? "127.0.0.2" : "127.0.0.1", "Shared and isolated trials use distinct loopback addresses");
+const members = enrolledMembers(stack);
+const actors = "abcdefghij".split("").map((tag, index) => ({ tag, member: members[index] }));
+assert.equal(new Set(actors.map(a => a.member.user_id)).size, 10);
+const titlePrefix = "NexPoly click benchmark " + stack.deployment + " ";
+const testTitles = actors.map(a => titlePrefix + a.tag);
+const timeout = 90000, frameSelector = 'iframe[title="智聚万物智能体工作台"]';
+const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
+const report = { started: new Date().toISOString(), mode, loopback_ip: ip, seed: !!values.seed,
+  planned_users: actors.length, parent, agent, rounds: {}, setup: {} };
+const output = await open(resolve(values.output), "wx", 0o600);
+let suite;
+const now = () => performance.timeOrigin + performance.now();
+const ms = v => Number(v.toFixed(2));
+const assistant = a => a.page.locator(".np-sidebar-desktop").getByRole("button", {name: "智能助手", exact: true});
+const toolsButton = a => a.page.locator(".np-sidebar-desktop").getByRole("button", {name: "实验工具", exact: true});
+function errorText(err) {
+  // Error messages from the browser may contain query strings. Never serialize ticket URLs.
+  return String(err?.message ?? err).split("\n")[0].replace(/https?:\/\/\S+/g, "[url]").slice(0, 220);
+}
+function category(request) {
+  const url = new URL(request.url());
+  if (url.origin === parent && url.pathname === "/api/v1/openscience/workspace-ticket") return "ticket";
+  if (url.origin !== agent) return;
+  if (url.pathname.startsWith("/_nexpoly/")) return url.pathname.split("/")[2];
+  if (request.resourceType() === "document") return "workspace_document";
+  if (url.pathname === "/openscience-api/session" && request.method() === "GET") return "session_list";
+  if (/\/session\/[^/]+\/(prompt_async|message)$/.test(url.pathname) && request.method() === "POST") return "prompt_submit";
+}
+async function setup(a) {
+  const ctx = await suite.device();
+  a.page = await ctx.newPage();
+  a.page.setDefaultTimeout(timeout);
+  a.events = [];
+  const pending = new WeakMap();
+  a.page.on("request", req => {
+    const type = category(req);
+    if (!type) return;
+    const entry = { type, start: now() };
+    pending.set(req, entry); a.events.push(entry);
+  });
+  a.page.on("response", resp => {
+    const e = pending.get(resp.request());
+    if (e) Object.assign(e, {status: resp.status(), response: now()});
+  });
+  a.page.on("requestfailed", req => {
+    const e = pending.get(req);
+    if (e) e.failed = true;
+  });
+  await a.page.goto(parent + "/research-tools", { waitUntil: "domcontentloaded" });
+  const identity = await suite.login(a.page, a.member.username, a.tag);
+  assert.equal(identity.user_id, a.member.user_id);
+  assert.equal(new URL(a.page.url()).pathname, "/research-tools");
+  await toolsButton(a).waitFor();
+}
+async function sessionProbe(a, seed) {
+  // The server-provided production script is also present on the shared release.
+  // Ignore the about:blank and ticket-exchange documents during handoff.
+  const doc = a.page.frameLocator(frameSelector).locator('html:has(script[src*="index-production"])');
+  return doc.evaluate(async (_, { titles, tagIndex, seed, mode, origin }) => {
+    if (location.origin !== origin) throw Error("Wrong OpenScience origin");
+    const url = new URL("/openscience-api/session", location.origin);
+    url.searchParams.set("directory", "/openscience/files/general");
+    const options = { credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(seed ? 90000 : 30000) };
+    const resp = await fetch(url, options);
+    if (!resp.ok) throw Error("Session list HTTP " + resp.status);
+    const list = await resp.json();
+    if (!Array.isArray(list)) throw Error("Invalid session list");
+    const own = titles[tagIndex];
+    const matches = list.filter(s => s.title === own);
+    if (matches.length > 1) throw Error("Duplicate benchmark session");
+    if (seed && !matches.length) {
+      const created = await fetch(url, {...options, method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({title:own})});
+      if (!created.ok) throw Error("Seed session HTTP " + created.status);
+      const row = await created.json();
+      if (row.title !== own || !row.id) throw Error("Seed session did not persist");
+    } else if (!matches.length) throw Error("Run --seed before measuring this site");
+    if (mode === "isolated" && list.some(s => s.title !== own && titles.includes(s.title))) throw Error("Foreign marker in private workspace");
+    return { at: performance.timeOrigin + performance.now(), doc: performance.timeOrigin };
+  }, { titles: testTitles, tagIndex: actors.indexOf(a), seed, mode, origin: agent }, { timeout });
+}
+async function arm(a) {
+  await assistant(a).evaluate((button, {origin, title, selector, privateWorkspace}) => {
+    window.__npClickTrial = {};
+    const oldFrame = document.querySelector(selector);
+    button.addEventListener("click", e => {
+      if (!e.isTrusted) return;
+      const t = window.__npClickTrial;
+      t.click = performance.timeOrigin + e.timeStamp;
+      t.previousFrame = oldFrame;
+      const stampHistory = () => {
+        if (!t.snapshot || document.querySelector(selector) !== t.snapshotFrame) return;
+        const labels = document.querySelectorAll(".np-sidebar-desktop .np-sidebar-session__main .np-sidebar-list-item__title");
+        if (Array.from(labels).some(el => el.textContent === title && el.getClientRects().length)) {
+          t.history ??= performance.timeOrigin + performance.now();
+          historyObserver.disconnect();
+        }
+      };
+      const historyObserver = new MutationObserver(stampHistory);
+      historyObserver.observe(document.body, {childList:true,attributes:true,subtree:true});
+      function snapshot(event) {
+        const frame = document.querySelector(selector);
+        if (event.origin !== origin || !frame || event.source !== frame.contentWindow || (!privateWorkspace && frame === oldFrame)) return;
+        if (privateWorkspace && event.data?.type === "nexpoly:openscience:verified") t.verified = true;
+        if ((privateWorkspace && !t.verified) || event.data?.namespace !== "openscience.zhijupoly" || event.data?.version !== 1 ||
+          event.data?.type !== "general.sessions.snapshot" || !event.data?.sessions?.some(s => s.title === title)) return;
+        t.snapshotFrame = frame;
+        t.snapshot = performance.timeOrigin + performance.now();
+        stampHistory();
+      }
+      window.addEventListener("message", snapshot);
+      t.stop = () => {window.removeEventListener("message", snapshot); historyObserver.disconnect();};
+      const note = () => {
+        if (button.getAttribute("aria-current") !== "page") return;
+        observer.disconnect();
+        requestAnimationFrame(() => { t.navigation_feedback = performance.timeOrigin + performance.now(); });
+      };
+      const observer = new MutationObserver(note);
+      observer.observe(button, { attributes: true, attributeFilter:["aria-current"] });
+      note();
+    }, {capture:true, once:true});
+  }, {origin:agent, title:titlePrefix+a.tag, selector:frameSelector, privateWorkspace:mode === "isolated"});
+}
+async function failureState(a) {
+  return a.page.evaluate(({selector, title}) => {
+    const f = document.querySelector(selector);
+    const trial = window.__npClickTrial;
+    return { foreground: !document.hidden, assistant_path: location.pathname === "/",
+      has_frame: !!f, frame_hidden: !f || !f.getClientRects().length,
+      original_frame_replaced: !!f && !!trial?.previousFrame && f !== trial.previousFrame,
+      marker_snapshot_received: !!trial?.snapshot, marker_rendered: !!trial?.history,
+      marker_in_sidebar: [...document.querySelectorAll(".np-sidebar-desktop .np-sidebar-list-item__title")].some(el => el.textContent === title),
+      retry_offered: [...document.querySelectorAll('[role="alert"] button')].some(el => el.textContent === "重试") };
+  }, {selector:frameSelector,title:titlePrefix+a.tag}).catch(() => null);
+}
+async function inputProbe(a) {
+  const pane = a.page.frameLocator(frameSelector), editor = pane.locator(editorSelector);
+  // On a fresh browser the real release can open its model setup dialog in
+  // front of the editor. Follow the same on-screen opt-out in either trial arm.
+  const skip = pane.getByRole("dialog").getByRole("button", {name: /^Not now(?:\s|$)/i});
+  let dismissed = null;
+  await a.page.addLocatorHandler(skip, async () => {
+    await skip.click();
+    dismissed = await a.page.evaluate(() => performance.timeOrigin + performance.now());
+  }, {times:1});
+  try { await editor.click(); }
+  finally { await a.page.removeLocatorHandler(skip); }
+  // Capture the actual native input event timestamp inside the workspace renderer.
+  const marker = "timing-" + a.tag;
+  await editor.evaluate((el, marker) => {
+    delete el.dataset.benchmarkInputAt;
+    const onInput = () => {
+      if (el.innerText.trim() === marker) {
+        el.dataset.benchmarkInputAt = String(performance.timeOrigin + performance.now());
+        el.removeEventListener("input", onInput);
+      }
+    };
+    el.addEventListener("input", onInput);
+  }, marker);
+  await editor.fill(marker);
+  const typed = await editor.evaluate(el => ({ text: el.innerText.trim(), at: Number(el.dataset.benchmarkInputAt) }));
+  assert.equal(typed.text, marker);
+  assert.ok(Number.isFinite(typed.at));
+  await editor.fill("");
+  return {at:typed.at, dismissed};
+}
+async function prepareBeforeClick(a, phase) {
+  assert.ok(a.prepared, "Login/setup failed");
+  if (phase === "return") {
+    assert.ok(a.firstOk, "First click failed");
+    await toolsButton(a).click();
+  }
+  // The route commits before the module gap and entry animation have finished.
+  // Both clicks must begin on the fully displayed research tools page.
+  await a.page.waitForFunction(() => location.pathname === "/research-tools" &&
+    !!document.querySelector('main[aria-busy="false"] [data-module-content="researchTools"][data-module-phase="idle"]')?.getClientRects().length,
+  null, {timeout, polling:"raf"});
+  assert.notEqual(await assistant(a).getAttribute("aria-current"), "page");
+  a.eventIndex = a.events.length;
+  if (phase === "first" && mode === "isolated") {
+    assert.ok(!a.events.some(e => e.type === "ticket"), "Private ticket was issued before first click");
+    assert.equal(await a.page.locator(frameSelector).count(), 0, "Private frame mounted before first click");
+  }
+  await arm(a);
+}
+async function waitForActiveDocument(a) {
+  // The shared UI remounts its document on navigation. A hidden preloaded
+  // frame may still exist immediately after click and must never satisfy this trial.
+  await a.page.waitForFunction(({selector, remount}) => {
+    const el = document.querySelector(selector), trial = window.__npClickTrial;
+    return el && trial?.click && (!remount || el !== trial.previousFrame) && el.getClientRects().length;
+  }, {selector: frameSelector, remount: mode === "shared"}, {timeout, polling:"raf"});
+}
+function net(a, from, click) {
+  return (a.events ?? []).slice(from).map(e => ({ type:e.type, start_ms: ms(e.start-click),
+    ...(e.response ? {headers_ms:ms(e.response-click),status:e.status} : {}), ...(e.failed ? {failed:true} : {}) }));
+}
+async function measure(a, phase, result) {
+  const started = now();
+  try {
+    await assistant(a).click();
+    await waitForActiveDocument(a);
+    const [session, input, history] = await Promise.all([
+      sessionProbe(a, false), inputProbe(a), a.page.waitForFunction(selector => {
+        const t = window.__npClickTrial;
+        return t.snapshotFrame === document.querySelector(selector) && t.history;
+      }, frameSelector, {timeout, polling:"raf"}),
+    ]);
+    const rendered = await history.jsonValue();
+    const t = await a.page.evaluate(() => {
+      const {click, navigation_feedback} = window.__npClickTrial;
+      window.__npClickTrial.stop();
+      return {click, navigation_feedback};
+    });
+    assert.ok(t.click, "No trusted sidebar click");
+    const elapsed = Math.max(session.at, input.at, rendered) - t.click;
+    assert.ok(elapsed >= 0 && elapsed <= timeout, "Interactive deadline exceeded");
+    Object.assign(result, { click_epoch_ms:ms(t.click), navigation_feedback_ms:t.navigation_feedback ? ms(t.navigation_feedback-t.click) : null,
+      verified_session_list_ms:ms(session.at-t.click), visible_history_ms:ms(rendered-t.click), workspace_ready_ms:ms(Math.max(rendered,session.at)-t.click), typed_ms:ms(input.at-t.click),
+      setup_dismissed_ms: input.dismissed === null ? null : ms(input.dismissed-t.click), interactive_ms:ms(elapsed),
+      same_document:phase === "return" ? session.doc === a.firstDoc : null });
+    result.network = net(a, a.eventIndex, t.click);
+    assert.ok(!result.network.some(e => e.type === "prompt_submit"), "Benchmark submitted a model prompt");
+    if (mode === "isolated") {
+      if (phase === "first") assert.ok(result.network.some(e => e.type === "ticket" && e.status === 200), "No successful fresh ticket");
+      else {
+        assert.ok(result.same_document && !result.network.some(e => e.type === "ticket"), "Warm return remounted the private workspace");
+        assert.ok(result.network.some(e => e.type === "status" && e.status === 200), "Warm return did not revalidate");
+      }
+    } else assert.ok(!result.network.some(e => e.type === "ticket"), "Shared baseline entered private handoff");
+    if (phase === "first") { a.firstDoc = session.doc; a.firstOk = true; }
+    result.ok = true;
+  } catch (err) {
+    result.error = errorText(err);
+    result.ui = await failureState(a);
+    const t = await a.page.evaluate(() => window.__npClickTrial?.click).catch(() => null);
+    if (t) result.click_epoch_ms = ms(t);
+    result.network = net(a, a.eventIndex, t || started);
+  } finally { result.observed_wall_ms = ms(now() - started); }
+}
+function summary(all) {
+  const rows = Object.values(all), good = rows.filter(r=>r.ok).map(r=>r.interactive_ms).sort((a,b)=>a-b);
+  const rank = Math.ceil(.95 * rows.length), clicks = rows.map(r=>r.click_epoch_ms).filter(Number.isFinite);
+  return { successes:good.length, attempted:rows.length, success_fraction:good.length/rows.length,
+    p95_all_ms:good.length >= rank ? good[rank-1] : null, p95_explanation:"nearest rank; failed attempts exceed any successful latency",
+    p50_success_ms:good.length ? good[Math.ceil(.5 * good.length)-1] : null,
+    p95_success_ms:good.length ? good[Math.ceil(.95 * good.length)-1] : null,
+    click_spread_ms:clicks.length > 1 ? ms(Math.max(...clicks)-Math.min(...clicks)) : null,
+    first_click_to_all_interactive_ms:good.length === rows.length ? ms(Math.max(...rows.map(r=>r.click_epoch_ms+r.interactive_ms))-Math.min(...clicks)) : null };
+}
+async function collect(phase) {
+  const accounts = Object.fromEntries(actors.map(a=>[a.tag, {ok:false}]));
+  const preparation = await Promise.allSettled(actors.map(a=>prepareBeforeClick(a,phase)));
+  await Promise.all(actors.map(async (a,i) => {
+    const r = preparation[i];
+    if (r.status === "rejected") accounts[a.tag].error = errorText(r.reason);
+    else await measure(a,phase,accounts[a.tag]);
+  }));
+  report.rounds[phase] = { accounts, summary:summary(accounts) };
+}
+try {
+  suite = await developmentBrowser(state, stack, [], {loopbackIp:ip,nativeCache:true});
+  report.browser = suite.browser.version();
+  await Promise.all(actors.map(async a => {
+    try { await setup(a); a.prepared = true; report.setup[a.tag] = {ok:true}; }
+    catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+  }));
+  if (values.seed) {
+    await Promise.all(actors.filter(a=>a.prepared).map(async a => {
+      try {
+        await prepareBeforeClick(a, "first");
+        await assistant(a).click();
+        await waitForActiveDocument(a);
+        await sessionProbe(a, true);
+      }
+      catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+    }));
+    report.ok = Object.values(report.setup).every(r=>r.ok);
+  } else {
+    await collect("first"); await collect("return");
+    report.ok = Object.values(report.rounds).every(r=>r.summary.successes === actors.length);
+  }
+} catch (err) { report.ok = false; report.error = errorText(err); }
+finally {
+  await suite?.browser.close();
+  report.ended = new Date().toISOString();
+  await output.writeFile(JSON.stringify(report,null,2)+"\n");
+  await output.close();
+}
+console.log(JSON.stringify({ok:report.ok,output:values.output,summary:Object.fromEntries(Object.entries(report.rounds).map(([k,v])=>[k,v.summary]))}));
+if (!report.ok) process.exitCode = 1;

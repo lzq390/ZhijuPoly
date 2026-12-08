@@ -1064,6 +1064,7 @@ def run_stack(args, stack):
             "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
             "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
             "VITE_OPENSCIENCE_PER_USER": "true",
+            "VITE_OPENSCIENCE_REUSE_FRAME": "true" if capacity_ten else "false",
             "VITE_SERVER_MONITORING_ENABLED": "false",
             "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
             "DEV_PROXY_TARGET": authority_url,

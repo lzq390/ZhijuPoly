@@ -147,6 +147,101 @@ describe("智聚万物首页", () => {
     expect(screen.getByTitle("智聚万物智能体工作台").getAttribute("src")).toBe(WORKSPACE_URL);
   });
 
+  function renderPrivateResearchTools(reuseFrame?: string) {
+    const origin = "https://agent.example.test";
+    window.history.replaceState({}, "", "/research-tools");
+    vi.stubEnv("VITE_OPENSCIENCE_PER_USER", "true");
+    vi.stubEnv("VITE_OPENSCIENCE_REUSE_FRAME", reuseFrame);
+    vi.stubEnv("VITE_OPENSCIENCE_ROUTER_URL", origin);
+    vi.spyOn(authLock, "withAuthMutationLock").mockImplementation(async work => work());
+    const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    let account = "member";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+      if (String(url).endsWith("/workspace-ticket"))
+        return Response.json({ticket:"ticket", handoff_id:"handoff", exchange_url:origin + "/_nexpoly/auth/exchange"});
+      return Response.json({authenticated:true, user:{id:account, username:account, must_change_password:false},
+        session_id:`login-${account}`, csrf_token:"csrf", account_type:"member", capabilities:{"openscience.use":true}});
+    });
+    render(<AuthProvider><App /></AuthProvider>);
+    return {origin, fetch, submitted, switchAccount(next: string) { account = next; fireEvent(window, new Event("focus")); }};
+  }
+
+  it.each([undefined, "false"])("隔离候选在复用配置为 %s 时仍预加载并在点击时重新挂载", async reuseFrame => {
+    const {submitted} = renderPrivateResearchTools(reuseFrame);
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    const initial = screen.getByTitle("智聚万物智能体工作台");
+    fireEvent.click(screen.getByRole("button", {name:"智能助手"}));
+    await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2));
+    expect(screen.getByTitle(initial.title)).not.toBe(initial);
+  });
+
+  it("隔离模式首次点击才申请工作区，返回时保留页面并等待本次授权复核", async () => {
+    const {origin, fetch, submitted} = renderPrivateResearchTools("true");
+    const assistant = await screen.findByRole("button", {name:"智能助手"});
+    expect(screen.queryByTitle("智聚万物智能体工作台")).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/workspace-ticket"))).toBe(false);
+    fireEvent.click(assistant);
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const send = (data: Record<string, unknown>) => fireEvent(window, new MessageEvent("message", {source:frame.contentWindow, origin, data}));
+    // Another click during the exchange still waits for the same startup.
+    fireEvent.click(assistant);
+    expect(screen.getByTitle(frame.title)).toBe(frame);
+    send({type:"nexpoly:openscience:ready", page_context:"page", handoff_id:"handoff"});
+    const messages = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    const lastCheck = () => messages.mock.calls.filter(([data]) => data.type === "nexpoly:openscience:recheck").at(-1)![0];
+    const confirm = (nonce: string) => send({type:"nexpoly:openscience:verified", page_context:"page", nonce});
+    fireEvent.load(frame);
+    const firstNonce = lastCheck().nonce;
+    confirm(firstNonce);
+    expect(frame.hidden).toBe(false);
+    fireEvent.click(screen.getByRole("button", {name:"实验工具"}));
+    fireEvent.click(assistant);
+    expect(screen.getByTitle(frame.title)).toBe(frame);
+    expect(frame.hidden).toBe(true);
+    expect(lastCheck().returnHome).toBe(true);
+    confirm(firstNonce);
+    expect(frame.hidden).toBe(true);
+    confirm(lastCheck().nonce);
+    expect(frame.hidden).toBe(false);
+    expect(submitted).toHaveBeenCalledOnce();
+  });
+
+  it("切号后丢弃保留的旧页面与迟到快照，新账号在点击时获取自己的工作区", async () => {
+    const {origin, submitted, switchAccount} = renderPrivateResearchTools("true");
+    fireEvent.click(await screen.findByRole("button", {name:"智能助手"}));
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    const first = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const post = (source: Window, data: Record<string, unknown>) =>
+      fireEvent(window, new MessageEvent("message", {source, origin, data}));
+    post(first.contentWindow!, {type:"nexpoly:openscience:ready", handoff_id:"handoff", page_context:"a"});
+    const firstWindow = first.contentWindow!;
+    const messages = vi.spyOn(firstWindow, "postMessage").mockImplementation(() => {});
+    fireEvent.load(first);
+    const check = messages.mock.calls.find(([data]) => data.type === "nexpoly:openscience:recheck")![0];
+    const ack = {type:"nexpoly:openscience:verified", page_context:"a", nonce:check.nonce};
+    const snapshot = {namespace:"openscience.zhijupoly", version:1, type:"general.sessions.snapshot", activeSessionID:null,
+      sessions:[{id:"a", title:"第一户的私人记录", updatedAt:1}]};
+    post(firstWindow, ack); post(firstWindow, snapshot);
+    expect(screen.getByText("第一户的私人记录")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name:"实验工具"}));
+    switchAccount("second");
+    await screen.findByRole("button", {name:"账号菜单：second"});
+    expect(screen.queryByTitle(first.title)).toBeNull();
+    expect(screen.queryByText("第一户的私人记录")).toBeNull();
+    expect(submitted).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", {name:"智能助手"}));
+    await waitFor(() => expect(submitted).toHaveBeenCalledTimes(2));
+    const second = screen.getByTitle(first.title) as HTMLIFrameElement;
+    post(firstWindow, ack); post(firstWindow, snapshot);
+    expect(second.hidden).toBe(true);
+    expect(screen.queryByText("第一户的私人记录")).toBeNull();
+    post(second.contentWindow!, {type:"nexpoly:openscience:ready", handoff_id:"handoff", page_context:"b"});
+    post(second.contentWindow!, {type:"nexpoly:openscience:expired", page_context:"b"});
+    expect(screen.queryByTitle(first.title)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("授权已失效");
+  });
+
   it.each([undefined, "http://agent.example.test/", "https://workspace.example.test:9011/"])(
     "个人模式拒绝无效独立来源 %s，即使已配置共享地址",
     (value) => {
@@ -160,8 +255,9 @@ describe("智聚万物首页", () => {
     }
   );
 
-  it("同一登录撤销个人工作区后清除两份侧栏快照，恢复权限须等新快照", async () => {
+  it.each([undefined, "true"])("复用配置 %s 下撤权清除侧栏和页面，恢复权限须重新验证", async reuseFrame => {
     vi.stubEnv("VITE_OPENSCIENCE_PER_USER", "true");
+    vi.stubEnv("VITE_OPENSCIENCE_REUSE_FRAME", reuseFrame);
     const origin = "https://agent.example.test";
     vi.stubEnv("VITE_OPENSCIENCE_ROUTER_URL", origin);
     let allowed = true;
@@ -200,14 +296,17 @@ describe("智聚万物首页", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
     expect(screen.queryByText("私有会话")).toBeNull();
+    if (reuseFrame) expect(frame.hidden).toBe(true);
     hidden.mockReturnValue(false);
     fireEvent(document, new Event("visibilitychange"));
     verified(oldNonce);
     snapshots();
+    if (reuseFrame) expect(frame.hidden).toBe(true);
     expect(screen.queryByText("私有项目")).toBeNull();
     expect(screen.queryByText("私有会话")).toBeNull();
     verified(nonce());
     snapshots();
+    expect(frame.hidden).toBe(false);
     expect(screen.getByText("私有项目")).toBeTruthy();
     expect(screen.getByText("私有会话")).toBeTruthy();
     expect(submitted).toHaveBeenCalledOnce();

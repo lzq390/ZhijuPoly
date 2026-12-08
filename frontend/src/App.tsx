@@ -29,7 +29,7 @@ import {
   type AppShellModuleItem
 } from "./components/AppShell";
 import { AgentWorkspaceHomePage, agentWorkspaceUrl } from "./components/AgentWorkspaceHomePage";
-import { privateWorkspaceEnabled } from "./components/PrivateAgentFrame";
+import { privateWorkspaceEnabled, reusePrivateWorkspace } from "./components/PrivateAgentFrame";
 import type { DatasetKey } from "./components/database-analysis/types";
 import type { LabDataView } from "./components/LabDataPage";
 import type { StructureCanvasOwnerHandle } from "./components/StructureWorkbenchPage";
@@ -580,6 +580,10 @@ function AppContent() {
     navigate({ module: "home", datasetKey: null }, { kind: "command", onCommit: () => {
       setAgentWorkspaceView("general");
       setGeneralSessionSnapshot(null);
+      if (reusePrivateWorkspace()) {
+        privateSnapshotsVerified.current = false;
+        setProjectSnapshot(null);
+      }
       setAgentWorkspaceFrameUrl(agentWorkspaceRouteUrl("/"));
       setAgentWorkspaceReloadKey((current) => current + 1);
     } });
@@ -879,6 +883,7 @@ function AppContent() {
       <StructureWorkspaceNotice workspace={structureWorkspace.workspace} />
       <div className={activeModule === "home" ? "min-h-0 flex-1" : "hidden"} aria-hidden={activeModule !== "home"}>
         {canUseSharedWorkspace || localOnly ? <AgentWorkspaceHomePage
+          active={activeModule === "home"}
           iframeRef={agentWorkspaceIframeRef}
           src={agentWorkspaceFrameUrl}
           reloadKey={agentWorkspaceReloadKey}

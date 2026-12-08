@@ -59,7 +59,8 @@ export function retainedBindings(stack, registry) {
   return bindings;
 }
 
-export async function developmentBrowser(state, stack, additional = []) {
+export async function developmentBrowser(state, stack, additional = [], {loopbackIp = "127.0.0.1", nativeCache = false} = {}) {
+  assert.ok(["127.0.0.1", "127.0.0.2"].includes(loopbackIp));
   const candidates = [{ state, stack }, ...additional];
   const origins = [], pins = [];
   for (const site of candidates) {
@@ -75,8 +76,8 @@ export async function developmentBrowser(state, stack, additional = []) {
   const hosts = origins.map(origin => new URL(origin).hostname);
   const browser = await chromium.launch({
     args: [
-      "--no-proxy-server",
-      "--host-resolver-rules=" + [...hosts.map(h => "MAP " + h + " 127.0.0.1"), "MAP * ~NOTFOUND"].join(", "),
+      ...(nativeCache ? [] : ["--no-proxy-server"]),
+      "--host-resolver-rules=" + [...hosts.map(h => "MAP " + h + " " + loopbackIp), "MAP * ~NOTFOUND"].join(", "),
       "--ignore-certificate-errors-spki-list=" + pins.join(","),
     ],
   });
@@ -85,9 +86,12 @@ export async function developmentBrowser(state, stack, additional = []) {
       viewport: { width: 1550, height: 1000 },
       serviceWorkers: "block",
       locale: "zh-CN",
-      proxy: { server: "http://127.0.0.1:1", bypass: hosts.join(",") },
+      proxy: { server: "http://127.0.0.1:1", bypass: nativeCache
+        ? [...origins.map(origin => new URL(origin).host), "<-loopback>"].join(",") : hosts.join(",") },
     });
-    await c.route(/^https?:\/\//, route => origins.includes(new URL(route.request().url()).origin)
+    // Playwright disables the HTTP cache whenever request routing is installed.
+    // Timing comparisons instead use a dead proxy with exact test host:port bypasses.
+    if (!nativeCache) await c.route(/^https?:\/\//, route => origins.includes(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
     return c;
   }

@@ -1,6 +1,6 @@
-import { PrivateAgentFrame, privateWorkspaceEnabled } from "./PrivateAgentFrame";
+import { PrivateAgentFrame, privateWorkspaceEnabled, reusePrivateWorkspace } from "./PrivateAgentFrame";
 import { isLocalOnly } from "../auth/access";
-import { useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
 import { requestServiceAccess } from "../auth/guestAccess";
 import { MessageSquare, BrainCircuit, ArrowUp, ArrowUpRight, BookOpen, ChartNoAxesCombined, Atom, LockKeyhole, LogIn } from "lucide-react";
@@ -99,6 +99,7 @@ export function agentWorkspaceUrl() {
 }
 
 type AgentWorkspaceHomePageProps = {
+  active?: boolean;
   iframeRef?: Ref<HTMLIFrameElement>;
   onLoad?: () => void;
   onVerified?: () => void;
@@ -141,6 +142,7 @@ function PreservedQuestion({ draft, onClear }: { draft: string; onClear: () => v
 }
 
 function IdentityWorkspace({
+  active = true,
   iframeRef,
   onLoad,
   onVerified,
@@ -150,10 +152,17 @@ function IdentityWorkspace({
   localOnly
 }: AgentWorkspaceHomePageProps & { localOnly: boolean }) {
   const [draft, setDraft] = useState("");
+  const [opened, setOpened] = useState(false);
+  const privateMode = privateWorkspaceEnabled();
+  const reusable = reusePrivateWorkspace();
+  useEffect(() => {
+    if (reusable && active && !localOnly) setOpened(true);
+  }, [active, localOnly, reusable]);
   if (localOnly) {
     return <GuestConversation draft={draft} setDraft={setDraft} />;
   }
-  const privateMode = privateWorkspaceEnabled();
+  // A prepared backend needs no browser grant until its owner first opens the workspace.
+  if (reusable && !active && !opened) return null;
   const workspaceUrl = resolveAgentWorkspaceUrl(src);
   const configuredRouter = privateMode ? agentWorkspaceUrl() : "";
   const trustedRouter = Boolean(workspaceUrl && configuredRouter &&
@@ -163,7 +172,10 @@ function IdentityWorkspace({
     <div className="np-member-conversation">
       {draft && <PreservedQuestion draft={draft} onClear={() => setDraft("")} />}
       {privateMode && !trustedRouter ? <div role="alert">个人工作区地址未配置或无效。</div>
-      : workspaceUrl && privateMode ? <PrivateAgentFrame key={`${reloadKey}:${workspaceUrl}`} url={workspaceUrl} iframeRef={iframeRef} onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable} /> : workspaceUrl ? <iframe
+      : workspaceUrl && privateMode ? <PrivateAgentFrame
+        key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
+        url={workspaceUrl} homeRequest={reusable ? reloadKey : undefined} iframeRef={iframeRef}
+        onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable} /> : workspaceUrl ? <iframe
         key={reloadKey}
         ref={iframeRef}
         onLoad={onLoad}

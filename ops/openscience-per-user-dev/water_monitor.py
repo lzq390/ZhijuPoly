@@ -247,6 +247,8 @@ def record_observation(root, policy, previous, state, reason, sample=None, gate_
         workspaces=sample["workspaces"] if sample else {},
         **identity,
     )
+    if state == "normal" and sample and "resident_confirmation" in sample:
+        current["resident_confirmation"] = sample["resident_confirmation"]
     if gate_errors:
         current["gate_errors"] = gate_errors
         if old != state:

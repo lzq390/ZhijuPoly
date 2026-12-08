@@ -7,9 +7,39 @@ import os from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import test from "node:test"
-import { startRouter } from "./m2-router.mjs"
+import { ensureWorkspace, startRouter } from "./m2-router.mjs"
 
 const parent = "http://app.m2.test:19333"
+
+test("a ten-user ensure retries only a busy connection before sending the RPC", async t => {
+  let attempts = 0, sent = 0
+  let busyAt = "connect"
+  t.mock.method(net, "createConnection", () => {
+    const client = Object.assign(new EventEmitter(), {
+      setEncoding() {}, setTimeout() {}, end() {},
+      write() {
+        sent++
+        if (busyAt === "write") client.emit("error", Object.assign(Error("busy"), {code:"EAGAIN", syscall:"write"}))
+        else client.emit("data", '{"ok":true,"result":"running"}\n')
+      },
+    })
+    attempts++
+    queueMicrotask(() => {
+      if (attempts === 1 && busyAt === "connect") {
+        client.emit("error", Object.assign(Error("busy"), {code:"EAGAIN", syscall:"connect"}))
+        client.emit("close")
+      } else client.emit("connect")
+    })
+    return client
+  })
+  assert.equal(await ensureWorkspace("socket", {operation:"ensure"}, 1000, true), "running")
+  assert.equal(attempts, 2)
+  assert.equal(sent, 1)
+  busyAt = "write"
+  await assert.rejects(ensureWorkspace("socket", {operation:"ensure"}, 1000, true), /busy/)
+  assert.equal(attempts, 3)
+  assert.equal(sent, 2)
+})
 
 async function listen(server, ...args) {
   server.listen(...args)

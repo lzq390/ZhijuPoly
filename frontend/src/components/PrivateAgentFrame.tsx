@@ -6,6 +6,7 @@ import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
 
 type Props = {
   url: string;
+  homeRequest?: number;
   iframeRef?: Ref<HTMLIFrameElement>;
   onLoad?: () => void;
   onVerified?: () => void;
@@ -13,6 +14,7 @@ type Props = {
 };
 
 export const privateWorkspaceEnabled = () => import.meta.env.VITE_OPENSCIENCE_PER_USER === "true";
+export const reusePrivateWorkspace = () => privateWorkspaceEnabled() && import.meta.env.VITE_OPENSCIENCE_REUSE_FRAME === "true";
 
 function browserGroup(signal: AbortSignal) {
   return withAuthMutationLock(async () => {
@@ -24,13 +26,17 @@ function browserGroup(signal: AbortSignal) {
   }, signal);
 }
 
-export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavailable }: Props) {
+export function PrivateAgentFrame({ url, homeRequest, iframeRef, onLoad, onVerified, onUnavailable }: Props) {
+  const reusable = homeRequest !== undefined;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [name] = useState(() => "nexpoly-agent-" + randomId());
   const [destination, setDestination] = useState("");
   const [error, setError] = useState("");
   const [cleanupUrl, setCleanupUrl] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const currentHomeRequest = useRef(homeRequest ?? 0);
+  currentHomeRequest.current = homeRequest ?? 0;
+  const [confirmedRequest, setConfirmedRequest] = useState<number | null>(null);
   const unavailable = useRef(onUnavailable);
   unavailable.current = onUnavailable;
   const verified = useRef(onVerified);
@@ -43,6 +49,8 @@ export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavai
     let context = "";
     let released = false;
     let visibilityNonce = "";
+    let checkingRequest = currentHomeRequest.current;
+    let lastHomeRequest = checkingRequest;
     let active = true;
     let cleanupOnly = false;
     const fail = (message: string) => {
@@ -61,9 +69,14 @@ export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavai
       const data = event.data;
       if (!data || typeof data !== "object") return;
       if (context && data.type === "nexpoly:openscience:verified" && data.page_context === context &&
-          visibilityNonce && data.nonce === visibilityNonce && !document.hidden) {
+          visibilityNonce && data.nonce === visibilityNonce && checkingRequest === currentHomeRequest.current && !document.hidden) {
         visibilityNonce = "";
-        if (!cleanupOnly) verified.current?.();
+        clearTimeout(timeout);
+        if (!cleanupOnly) {
+          lastHomeRequest = checkingRequest;
+          if (reusable) setConfirmedRequest(checkingRequest);
+          verified.current?.();
+        }
         return;
       }
       if (context && data.type === "nexpoly:openscience:expired" && data.page_context === context) {
@@ -92,10 +105,15 @@ export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavai
         const target = new URL(url);
         target.searchParams.set("np_page", context);
         clearTimeout(timeout);
+        if (reusable) timeout = window.setTimeout(timedOut, 60_000);
         setDestination(target.href);  // This navigation originates in the trusted parent.
       }
     }
-    const conceal = () => { visibilityNonce = ""; unavailable.current?.(); };
+    const conceal = () => {
+      visibilityNonce = "";
+      if (reusable) setConfirmedRequest(null);
+      unavailable.current?.();
+    };
     const release = () => {
       if (!context || released) return;
       released = true;
@@ -108,8 +126,14 @@ export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavai
     const verify = () => {
       if (!active || !context || document.hidden) return;
       visibilityNonce = randomId();
+      checkingRequest = currentHomeRequest.current;
+      if (!cleanupOnly && checkingRequest !== lastHomeRequest) {
+        clearTimeout(timeout);
+        timeout = window.setTimeout(timedOut, 60_000);
+      }
       frame.current?.contentWindow?.postMessage({
         type: "nexpoly:openscience:recheck", page_context: context, nonce: visibilityNonce,
+        ...(reusable && {returnHome: !cleanupOnly && checkingRequest !== lastHomeRequest}),
       }, origin);
     };
     verifyLoadedFrame.current = verify;
@@ -162,24 +186,29 @@ export function PrivateAgentFrame({ url, iframeRef, onLoad, onVerified, onUnavai
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [attempt, name, url]);
+  }, [attempt, name, url, reusable]);
+  useEffect(() => { if (homeRequest !== undefined) verifyLoadedFrame.current(); }, [homeRequest]);
+  const waiting = !cleanupUrl && (!destination || (reusable && confirmedRequest !== homeRequest));
   return <>
     {(error || cleanupUrl) && <div role="alert">{error || "工作区容量已满，请稍后重试。"}
       {cleanupUrl && !destination && <button onClick={() => setDestination(cleanupUrl)}>清理我的项目文件</button>}
       {" "}<button onClick={() => {
-        setError(""); setDestination(""); setCleanupUrl(""); setAttempt(value => value + 1);
+        setError(""); setDestination(""); setConfirmedRequest(null); setCleanupUrl(""); setAttempt(value => value + 1);
       }}>重试</button></div>}
     {!error && <>
-      {!destination && !cleanupUrl && <div role="status">正在启动个人工作区…</div>}
+      {waiting && <div role="status">正在启动个人工作区…</div>}
       <iframe name={name} ref={element => {
         frame.current = element;
         if (typeof iframeRef === "function") iframeRef(element);
         else if (iframeRef) iframeRef.current = element;
-      }} title={cleanupUrl ? "我的项目文件" : "智聚万物智能体工作台"} hidden={!destination} referrerPolicy="origin"
+      }} title={cleanupUrl ? "我的项目文件" : "智聚万物智能体工作台"} hidden={!destination || waiting} referrerPolicy="origin"
         src={destination || "about:blank"} onLoad={() => {
-          if (destination) { verifyLoadedFrame.current(); if (!cleanupUrl) onLoad?.(); }
+          if (destination) {
+            verifyLoadedFrame.current();
+            if (!cleanupUrl && !reusable) onLoad?.();
+          }
         }}
-        className="np-member-conversation__workspace block w-full border-0 bg-white" />
+        className={`np-member-conversation__workspace ${reusable ? "" : "block "}w-full border-0 bg-white`} />
     </>}
   </>;
 }

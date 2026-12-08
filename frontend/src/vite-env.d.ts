@@ -5,6 +5,7 @@ interface ImportMetaEnv {
   readonly VITE_DEV_GPU_SESSION_CONTROL?: string;
   readonly VITE_AGENT_WORKSPACE_URL?: string;
   readonly VITE_OPENSCIENCE_PER_USER?: string;
+  readonly VITE_OPENSCIENCE_REUSE_FRAME?: string;
   readonly VITE_OPENSCIENCE_ROUTER_URL?: string;
   readonly VITE_SUBSCRIPTION_ENABLED?: string;
   readonly VITE_REGISTRATION_ENABLED?: string;

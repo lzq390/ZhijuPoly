@@ -75,7 +75,7 @@ function rpc(socketPath, data, timeoutMs = 35000) {
       try {
         const r = JSON.parse(result)
         if (!r.ok) {
-          if (data.operation === "ensure" && r.error === "workspace_capacity: global_disk (workspace_disk_low_watermark)")
+          if (["ensure", "attach"].includes(data.operation) && r.error === "workspace_capacity: global_disk (workspace_disk_low_watermark)")
             throw new Refusal(507, "workspace_disk_low_watermark")
           if (data.operation === "cleanup") {
             const status = {cleanup_invalid:400, cleanup_not_found:404, cleanup_changed:409,
@@ -91,6 +91,22 @@ function rpc(socketPath, data, timeoutMs = 35000) {
     })
     client.on("close", () => reject(new Error("workspace_unavailable")))
   })
+}
+
+export async function ensureWorkspace(socketPath, request, timeoutMs, retryBusy) {
+  const deadline = performance.now() + timeoutMs
+  while (true) {
+    const remaining = Math.ceil(deadline - performance.now())
+    if (remaining <= 0) throw new Refusal(503, "workspace_timeout")
+    try {
+      return await rpc(socketPath, request, remaining)
+    } catch (error) {
+      // A full AF_UNIX listen queue on older supervisors rejects connect before
+      // the RPC is sent. Never replay a request after writing to the socket.
+      if (!retryBusy || error.code !== "EAGAIN" || error.syscall !== "connect") throw error
+      await new Promise(done => setTimeout(done, Math.min(30, remaining)))
+    }
+  }
 }
 function expires(verified) {
   // Leave margin for transport delay and scheduling. Cache hits never extend this clock.
@@ -218,7 +234,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   function workspace(owner) {
     if (!startups.has(owner)) {
-      startups.set(owner, rpc(c.supervisor_socket, {operation:"ensure",environment:c.environment,user_id:owner}, startupSeconds * 1000)
+      startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:c.capacity_ten ? "attach" : "ensure",environment:c.environment,user_id:owner},
+        startupSeconds * 1000, c.capacity_ten === true)
         .then(async r => {
           if (r.environment !== c.environment || r.user_id !== owner || r.state !== "running" || !/^[0-9a-f]{32}$/.test(r.workspace))
             throw new Refusal(503,"workspace_unavailable")

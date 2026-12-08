@@ -1,7 +1,7 @@
 """Serve the M1 development supervisor on a private Unix socket and reap idle instances."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import json
 import os
@@ -17,6 +17,7 @@ from openscience_per_user_dev import (
     DEFAULT_READY_SECONDS, KNOWN_STATES, Registry, local_engine, locked_registry, log_diagnostic, pilot_module,
 )
 from openscience_m5_offline_file import web_cleanup
+from openscience_prepared_residents import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS, PreparedResidents
 
 
 MANAGER = Path(__file__).with_name("openscience_per_user_dev.py")
@@ -72,7 +73,7 @@ def manager(root, *args):
     return json.loads(result.stdout)
 
 
-def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER):
+def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER, prepared=None):
     if isinstance(request, dict) and request.get("operation") == "cleanup":
         if (request.keys() != WORKSPACE_KEYS | {"action", "data", "until_ms"}
                 or request["environment"] not in ("dev-m1", "deploy-m6")):
@@ -87,7 +88,11 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
     if not isinstance(request, dict) or not all(isinstance(value, str) for value in request.values()):
         raise ValueError("Expected named string arguments")
     op = request.get("operation")
-    if op not in OPERATIONS or request.keys() != (WORKSPACE_KEYS | ({"lease"} if op == "end" else set())):
+    resident_operation = op in ("prepare", "release-prepared", "attach") and prepared is not None
+    keys = WORKSPACE_KEYS | ({"lease"} if op == "end" else set())
+    if op == "prepare" and "hold_seconds" in request:
+        keys = keys | {"hold_seconds"}
+    if (op not in OPERATIONS and not resident_operation) or request.keys() != keys:
         raise ValueError("Unknown workspace operation or arguments")
     args = ["recycle" if op == "stop" else op, "--environment", request["environment"], "--user-id", request["user_id"]]
     if op == "end":
@@ -96,6 +101,27 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
         with write_slots:
             return manager(root, *args)
     with workspace_worker(request["environment"], request["user_id"], lifecycle_slots):
+        if op == "prepare":
+            prepared.require_owner(request["environment"], request["user_id"])
+            seconds = int(request.get("hold_seconds", str(DEFAULT_HOLD_SECONDS)))
+            if not 1 <= seconds <= MAX_HOLD_SECONDS:
+                raise ValueError("Invalid preparation window")
+            result = manager(root, "ensure", *args[1:])
+            prepared.register(request["user_id"], result, seconds)
+            return result
+        if op == "release-prepared":
+            prepared.release(request["environment"], request["user_id"])
+            return {"released": True}
+        if op == "attach":
+            started = time.monotonic()
+            result = prepared.attach(request["environment"], request["user_id"])
+            log_diagnostic(json.dumps({"event": "openscience_prepared_handoff",
+                                       "outcome": "hit" if result is not None else "fallback",
+                                       "eligible": request["environment"] == "deploy-m6" and request["user_id"] in prepared.owners,
+                                       "check_ms": round((time.monotonic() - started) * 1000)}))
+            if result is not None:
+                return result
+            return manager(root, "ensure", *args[1:])
         return manager(root, *args)
 
 
@@ -107,13 +133,20 @@ class Handler(socketserver.StreamRequestHandler):
             if len(line) > MAX_REQUEST or not line.endswith(b"\n"):
                 raise ValueError("Expected one bounded newline-terminated request")
             reply = {"ok": True, "result": dispatch(self.server.registry, json.loads(line),
-                                                    self.server.lifecycle_slots, self.server.write_slots)}
+                                                    self.server.lifecycle_slots, self.server.write_slots,
+                                                    self.server.prepared)}
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             reply = {"ok": False, "error": str(error)}
         try:
             self.wfile.write(json.dumps(reply).encode() + b"\n")
         except OSError:
             pass  # The client may disconnect while its idempotent ensure is in progress.
+
+
+class TenUserSocketServer(socketserver.ThreadingUnixStreamServer):
+    # The kernel listen queue must accept the whole ten-login burst while the
+    # server thread dispatches it, including concurrent writes by existing users.
+    request_queue_size = 32
 
 
 def recently_active(workspace, backend):
@@ -137,7 +170,7 @@ def workspace_label(registry, key):
     return row.get("id") if isinstance(row, dict) and isinstance(row.get("id"), str) else "binding"
 
 
-def sweep_candidates(root):
+def sweep_candidates(root, prepared=None):
     # Discover candidates from a stable configuration and local Docker labels. Reap
     # reopens the current registry under the owner's lock before deciding to stop it.
     # This runs in the supervisor's reaper thread: a binding that cannot be read, for
@@ -160,7 +193,7 @@ def sweep_candidates(root):
                 continue
             if backend and backend["state"] == "running":
                 try:
-                    if recently_active(workspace, backend):
+                    if (prepared and prepared.retained(workspace, backend)) or recently_active(workspace, backend):
                         continue
                 except Exception:
                     pass  # Let the owner's locked reap verify and report the current pair.
@@ -168,22 +201,34 @@ def sweep_candidates(root):
     return candidates
 
 
-def sweep(root):
-    for environment, user, workspace_id in sweep_candidates(root):
+def sweep(root, prepared=None):
+    for environment, user, workspace_id in (sweep_candidates(root, prepared) if prepared else sweep_candidates(root)):
         try:
-            result = manager(root, "reap", "--environment", environment, "--user-id", user)
+            # Preparation may have completed since discovery. Serialize the final
+            # recheck and reap against registration for this owner, without using
+            # a foreground process slot. Explicit operator recycle still works.
+            with workspace_worker(environment, user, nullcontext()) if prepared else nullcontext():
+                if prepared and prepared.record(user):
+                    with locked_registry(root, False, operation="sweep") as registry:
+                        workspace = registry.workspace(environment, user)
+                        if prepared.retained(workspace, workspace.resource("backend")):
+                            continue
+                result = manager(root, "reap", "--environment", environment, "--user-id", user)
             if result.get("reason") == "activity_unknown":
                 log_diagnostic(f"Workspace {workspace_id} retained: activity unknown")
         except Exception as error:  # One owner's failed reap must not skip the others.
             log_diagnostic(f"Workspace {workspace_id} retained: {error}")
 
 
-def reaper(root, interval, stopping):
+def reaper(root, interval, stopping, prepared=None):
     # Idle reclamation frees slots for other owners. An unexpected error must not end
     # this thread for the supervisor's lifetime; report it and retry on the next tick.
     while not stopping.wait(interval):
         try:
-            sweep(root)
+            if prepared:
+                sweep(root, prepared)
+            else:
+                sweep(root)
         except Exception as error:
             log_diagnostic(f"Workspace sweep failed: {type(error).__name__}: {error}")
 
@@ -207,6 +252,8 @@ def serve(root, interval, socket_dir=None):
         # Size this station's process pools from its registered capacity. Disk
         # checks use a separate pool so a cold login cannot starve live writes.
         slots = registry.capacity_station_slots()
+        warm_owners = ({row["user_id"] for role, row in registry.data["candidate_owners"].items() if role != "k"}
+                       if slots == 10 and registry.data["format"] == 5 else set())
     address = (socket_dir or root) / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -215,9 +262,11 @@ def serve(root, interval, socket_dir=None):
         if address.exists() or address.is_symlink():
             raise ValueError("Unexpected file at supervisor socket path")
         stopping = threading.Event()
+        prepared = PreparedResidents(root, warm_owners) if warm_owners else None
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, lambda *_: stopping.set())
-        workers = [threading.Thread(target=reaper, args=(root, interval, stopping))]
+        reaper_args = (root, interval, stopping, prepared) if prepared else (root, interval, stopping)
+        workers = [threading.Thread(target=reaper, args=reaper_args)]
         if candidate:
             host = pilot_module("candidate_water")
             ready = threading.Event()
@@ -235,10 +284,12 @@ def serve(root, interval, socket_dir=None):
                         raise RuntimeError("Watermark poller exited during startup")
             if stopping.is_set():
                 return
-            with socketserver.ThreadingUnixStreamServer(str(address), Handler) as server:
+            server_type = TenUserSocketServer if slots == 10 else socketserver.ThreadingUnixStreamServer
+            with server_type(str(address), Handler) as server:
                 try:
                     address.chmod(0o600)
                     server.registry = root
+                    server.prepared = prepared
                     server.lifecycle_slots = threading.BoundedSemaphore(slots) if slots else LIFECYCLE_SLOTS
                     server.write_slots = threading.BoundedSemaphore(slots) if slots else WRITE_CHECK_WORKER
                     server.timeout = 0.5
