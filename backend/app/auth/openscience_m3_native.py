@@ -23,7 +23,7 @@ from task_usage.ledger import metering_enabled
 from .openscience_m3_worker import create_fixture_worker
 
 
-def install_native(app: FastAPI) -> None:
+def install_native(app: FastAPI, *, admission_timer=None) -> None:
     policy = configured_policy()
     if policy is None or not metering_enabled():
         raise RuntimeError("The M3 development pilot requires native quota and usage accounting")
@@ -70,7 +70,8 @@ def install_native(app: FastAPI) -> None:
     )
     app.add_middleware(UsageMeteringMiddleware, collector=app.state.usage_collector)
     app.add_middleware(
-        EntitlementAccessMiddleware, repository=app.state.entitlement_repository, policy=policy
+        EntitlementAccessMiddleware, repository=app.state.entitlement_repository, policy=policy,
+        admission_timer=admission_timer,
     )
 
     # Reuse the original APIRoute objects, including their entitlement wrappers,

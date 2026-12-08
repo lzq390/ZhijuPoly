@@ -117,6 +117,24 @@ class PreparedTest(unittest.TestCase):
         self.assertIsNone(self.attach())
         self.ws.ensure.assert_not_called()
 
+    def test_prepare_reads_general_history_only_inside_the_verified_resident(self):
+        self.pool.release("deploy-m6", "A")
+        request = {"operation": "prepare", "environment": "deploy-m6", "user_id": "A", "warm_sessions": "true"}
+        with patch("openscience_per_user_service.manager", return_value=self.row.copy()):
+            result = dispatch(self.root, request, prepared=self.pool)
+        self.assertIsInstance(result["session_list_warm_ms"], int)
+        self.probe.assert_called_once_with("exec", "backend", "python3", "-ISB", "-c",
+                                           prepared.WARM_GENERAL_SESSIONS, timeout=30)
+        self.pool.release("deploy-m6", "A")
+        self.probe.side_effect = prepared.Problem("list unavailable")
+        with self.assertRaisesRegex(prepared.Problem, "list unavailable"):
+            self.pool.register("A", self.row, 300, warm_sessions=True)
+        self.assertIsNone(self.pool.record("A"))
+        self.probe.reset_mock()
+        with self.assertRaisesRegex(prepared.Problem, "generation"):
+            self.pool.register("A", {**self.row, "generation": 9}, 300, warm_sessions=True)
+        self.probe.assert_not_called()
+
     def test_dispatch_reports_hit_and_fallback_without_user_ids_or_tokens(self):
         request = {"operation": "attach", "environment": "deploy-m6", "user_id": "A"}
         with (patch("openscience_per_user_service.log_diagnostic") as logged,

@@ -625,6 +625,8 @@ def run_stack(args, stack):
         env["OPENSCIENCE_M6_OPERATOR_ID"] = str(args.m6_operator_id)
     if capacity_flag:
         env[f"OPENSCIENCE_M6_{capacity_flag.upper()}"] = "1"
+    if capacity_ten:
+        env["OPENSCIENCE_M6_TEN_AUTH_MODE"] = os.environ.get("OPENSCIENCE_M6_TEN_AUTH_MODE", "startup")
     common = [
         "--label",
         label + "=" + deploy,

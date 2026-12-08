@@ -94,6 +94,7 @@ nexpoly-release-*.tar.gz
 !/backend/tests/test_online_knowledge_extraction_validation.py
 !/backend/tests/test_online_knowledge_temperature.py
 !/backend/tests/test_openscience_m2_authority.py
+!/backend/tests/test_openscience_authority_timing.py
 !/backend/tests/test_openscience_m3_delegation.py
 !/backend/tests/test_openscience_m4_knowledge.py
 !/backend/tests/test_openscience_m4_model.py

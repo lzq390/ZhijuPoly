@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { readDurations } from "../../ops/openscience-per-user-dev/request-timing.mjs";
 import { developmentBrowser, enrolledMembers } from "./openscience_dev_browser.mjs";
 
 const { values } = parseArgs({ options: {
@@ -64,7 +65,13 @@ async function setup(a) {
   });
   a.page.on("response", resp => {
     const e = pending.get(resp.request());
-    if (e) Object.assign(e, {status: resp.status(), response: now()});
+    if (!e) return;
+    const headers = resp.headers();
+    Object.assign(e, {status: resp.status(), response: now()});
+    const stages = readDurations(headers["server-timing"]);
+    if (Object.keys(stages).length) e.server_timing_ms = stages;
+    const timingID = headers["x-nexpoly-timing-id"];
+    if (/^[0-9a-f]{16}$/.test(timingID || "")) e.timing_id = timingID;
   });
   a.page.on("requestfailed", req => {
     const e = pending.get(req);
@@ -217,6 +224,7 @@ async function waitForActiveDocument(a) {
 }
 function net(a, from, click) {
   return (a.events ?? []).slice(from).map(e => ({ type:e.type, start_ms: ms(e.start-click),
+    ...(e.server_timing_ms ? {server_timing_ms:e.server_timing_ms} : {}), ...(e.timing_id ? {timing_id:e.timing_id} : {}),
     ...(e.response ? {headers_ms:ms(e.response-click),status:e.status} : {}), ...(e.failed ? {failed:true} : {}) }));
 }
 async function measure(a, phase, result) {

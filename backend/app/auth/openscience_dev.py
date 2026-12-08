@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.auth.context import Identity, user_context
 from app.auth.openscience_candidate import PROFILES, authority_environment, candidate_members, candidate_profile, validate_candidate_dsn
 from app.auth import openscience_delegation_dev as m3
+from app.auth import openscience_authority_timing as timing
 from app.auth.middleware import AuthenticationMiddleware
 from app.auth.policy import capabilities
 from app.auth.router import router as login_router
@@ -53,9 +54,19 @@ class WorkspaceAuthenticationMiddleware(AuthenticationMiddleware):
             and scope.get("server") is None
         ):
             scope = {**scope, "client": ("127.0.0.1", 0)}
+        mode = scope["app"].state.ten_authority_mode if scope["type"] == "http" else "off"
+        if mode in ("startup", "batch"):
+            if not scope["app"].state.ten_authority_ready:
+                return await JSONResponse({"detail": "Workspace authority is starting"}, status_code=503,
+                                          headers={"Cache-Control": "no-store"})(scope, receive, send)
+            self._ready = True  # The same full check succeeded before lifespan startup completed.
         if scope["type"] == "http" and hasattr(scope["app"].state, "openscience_m3"):
             if any(k.lower() == b"x-openscience-delegation" for k, _ in scope["headers"]):
                 return await scope["app"].state.openscience_m3.dispatch(self.app, scope, receive, send)
+        if mode != "off":
+            route = timing.ROUTES.get(scope["path"])
+            if route and scope["method"] == "POST":
+                return await timing.measured_request(super().__call__, mode, route, scope, receive, send)
         return await super().__call__(scope, receive, send)
 
 
@@ -100,6 +111,7 @@ def create_app():
     operator_id = UUID(operator) if operator is not None else None
     environment = authority_environment()
     profile = candidate_profile(environment)
+    mode = timing.mode_for(profile is PROFILES["deploy-m6"]["capacity_ten"])
     members = candidate_members(environment)
     owner_workspaces = {m["user_id"]: m["workspace_user_id"] for m in members}
     parent = checked_origin("OPENSCIENCE_M2_PARENT_ORIGIN", profile["parent"])
@@ -121,7 +133,8 @@ def create_app():
         raise ValueError("Invalid development workspace startup deadline")
     if urlsplit(parent).hostname == urlsplit(agent).hostname:
         raise ValueError("M2 parent and workspace need separate cookie hosts")
-    auth = AuthService(
+    auth_type = timing.MeasuredAuthService if mode != "off" else AuthService
+    auth = auth_type(
         AuthSettings(
             application_dsn=os.environ["APP_POSTGRES_DSN"],
             auth_dsn=os.environ["AUTH_POSTGRES_DSN"],
@@ -142,8 +155,13 @@ def create_app():
     if not 32 <= len(service_secret) <= 256:
         raise ValueError("Invalid M2 service credential")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.ten_authority_mode = mode
+    app.state.ten_authority_ready = False
     app.state.auth = auth
-    app.state.entitlement_repository = EntitlementRepository(auth.settings.application_dsn)
+    repository_type = timing.MeasuredEntitlementRepository if mode != "off" else EntitlementRepository
+    if mode == "batch":
+        repository_type = timing.BatchedEntitlementRepository
+    app.state.entitlement_repository = repository_type(auth.settings.application_dsn)
     app.include_router(login_router)
 
     @app.exception_handler(RequestValidationError)
@@ -165,22 +183,24 @@ def create_app():
             )
 
     def current_grant(conn, owner, login_id):
-        row = conn.execute(
-            """
-            SELECT s.created_at AS login_issued_at,s.expires_at, clock_timestamp() AS checked_at
-              FROM auth.sessions s JOIN auth.users u USING(user_id)
-             WHERE s.session_id=%s AND s.user_id=%s AND s.revoked_at IS NULL
-               AND s.expires_at>clock_timestamp() AND u.status='active'
-               AND NOT u.is_system AND NOT u.must_change_password
-               FOR SHARE OF u,s
-        """,
-            (login_id, owner),
-        ).fetchone()
+        with timing.stage("grant_login"):
+            row = conn.execute(
+                """
+                SELECT s.created_at AS login_issued_at,s.expires_at, clock_timestamp() AS checked_at
+                  FROM auth.sessions s JOIN auth.users u USING(user_id)
+                 WHERE s.session_id=%s AND s.user_id=%s AND s.revoked_at IS NULL
+                   AND s.expires_at>clock_timestamp() AND u.status='active'
+                   AND NOT u.is_system AND NOT u.must_change_password
+                   FOR SHARE OF u,s
+            """,
+                (login_id, owner),
+            ).fetchone()
         if row is None:
             raise HTTPException(401, "Login is no longer active")
-        workspace = conn.execute(
-            "SELECT openscience_m2.lock_workspace(%s,%s) AS binding", (environment, owner)
-        ).fetchone()["binding"]
+        with timing.stage("grant_binding"):
+            workspace = conn.execute(
+                "SELECT openscience_m2.lock_workspace(%s,%s) AS binding", (environment, owner)
+            ).fetchone()["binding"]
         if workspace is None or (operator_id is not None and UUID(str(owner)) != operator_id):
             raise HTTPException(403, "Workspace pilot access is disabled")
         if environment == "deploy-m6" and owner_workspaces.get(str(owner)) != workspace:
@@ -188,23 +208,25 @@ def create_app():
         # Use the real billing/entitlement resolver and the API role's owner RLS.
         # Internal calls start in service_context, so explicitly restore the real owner.
         with user_context(Identity(str(owner), str(login_id)), auth.settings):
-            with postgres_connection(auth.settings.application_dsn) as app_conn:
-                member = resolve_access_tier(app_conn, owner_user_id=owner) == "member"
+            with timing.database(postgres_connection(auth.settings.application_dsn), "member") as app_conn:
+                with timing.stage("member_tier"):
+                    member = resolve_access_tier(app_conn, owner_user_id=owner) == "member"
                 # Cap the current check at the paid period's true expiry for
                 # accounts relying exclusively on a subscription.
-                cutoff = (
-                    app_conn.execute(
-                        """
-                    SELECT CASE WHEN a.override_tier='member' OR (a.override_tier IS NULL AND a.legacy_member)
-                                THEN NULL ELSE s.paid_through END AS paid_until
-                      FROM billing.accounts a LEFT JOIN billing.subscriptions s USING(owner_user_id)
-                     WHERE a.owner_user_id=%s
-                """,
-                        (owner,),
-                    ).fetchone()
-                    if member
-                    else None
-                )
+                with timing.stage("member_expiry"):
+                    cutoff = (
+                        app_conn.execute(
+                            """
+                        SELECT CASE WHEN a.override_tier='member' OR (a.override_tier IS NULL AND a.legacy_member)
+                                    THEN NULL ELSE s.paid_through END AS paid_until
+                          FROM billing.accounts a LEFT JOIN billing.subscriptions s USING(owner_user_id)
+                         WHERE a.owner_user_id=%s
+                    """,
+                            (owner,),
+                        ).fetchone()
+                        if member
+                        else None
+                    )
         if not cutoff or not capabilities(member)["openscience.use"]:
             raise HTTPException(403, "Workspace membership required")
         deadline = min(row["expires_at"].timestamp(), row["checked_at"].timestamp() + 30)
@@ -227,33 +249,35 @@ def create_app():
         login = request.state.auth_session
         ticket = secrets.token_urlsafe(32)
         handoff = uuid4()
-        with auth.connection() as conn:
+        with timing.database(auth.connection(), "auth") as conn:
             grant = current_grant(conn, login["user_id"], login["session_id"])
-            conn.execute("""
-                DELETE FROM openscience_m2.handoffs h
-                 WHERE (h.redeemed_at IS NULL AND h.ticket_expires_at<clock_timestamp())
-                    OR h.revoked_at<clock_timestamp()-interval '1 day'
-                    OR EXISTS (SELECT FROM auth.sessions s WHERE s.session_id=h.login_id
-                                AND s.expires_at<clock_timestamp())
-            """)
-            conn.execute(
-                """
-                INSERT INTO openscience_m2.handoffs
-                       (handoff_id,ticket_hash,environment,owner_id,workspace_user_id,login_id,
-                        parent_origin,agent_origin,ticket_expires_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '60 seconds')
-            """,
-                (
-                    handoff,
-                    digest(ticket),
-                    environment,
-                    login["user_id"],
-                    grant["workspace_user_id"],
-                    login["session_id"],
-                    parent,
-                    agent,
-                ),
-            )
+            with timing.stage("handoff_cleanup"):
+                conn.execute("""
+                    DELETE FROM openscience_m2.handoffs h
+                     WHERE (h.redeemed_at IS NULL AND h.ticket_expires_at<clock_timestamp())
+                        OR h.revoked_at<clock_timestamp()-interval '1 day'
+                        OR EXISTS (SELECT FROM auth.sessions s WHERE s.session_id=h.login_id
+                                    AND s.expires_at<clock_timestamp())
+                """)
+            with timing.stage("handoff_insert"):
+                conn.execute(
+                    """
+                    INSERT INTO openscience_m2.handoffs
+                           (handoff_id,ticket_hash,environment,owner_id,workspace_user_id,login_id,
+                            parent_origin,agent_origin,ticket_expires_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '60 seconds')
+                """,
+                    (
+                        handoff,
+                        digest(ticket),
+                        environment,
+                        login["user_id"],
+                        grant["workspace_user_id"],
+                        login["session_id"],
+                        parent,
+                        agent,
+                    ),
+                )
         return {
             "ticket": ticket,
             "handoff_id": str(handoff),
@@ -275,24 +299,26 @@ def create_app():
         if body.parent_origin != parent or body.agent_origin != agent:
             raise HTTPException(403, "Workspace audience mismatch")
         credential = secrets.token_urlsafe(32)
-        with auth.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM openscience_m2.handoffs WHERE handoff_id=%s AND ticket_hash=%s
-                   AND environment=%s AND parent_origin=%s AND agent_origin=%s AND redeemed_at IS NULL
-                   AND ticket_expires_at>clock_timestamp()
-            """,
-                (body.handoff_id, digest(body.ticket), environment, parent, agent),
-            ).fetchone()
+        with timing.database(auth.connection(), "auth") as conn:
+            with timing.stage("handoff_lookup"):
+                row = conn.execute(
+                    """
+                    SELECT * FROM openscience_m2.handoffs WHERE handoff_id=%s AND ticket_hash=%s
+                       AND environment=%s AND parent_origin=%s AND agent_origin=%s AND redeemed_at IS NULL
+                       AND ticket_expires_at>clock_timestamp()
+                """,
+                    (body.handoff_id, digest(body.ticket), environment, parent, agent),
+                ).fetchone()
             grant = inspect_handoff(conn, row)
-            redeemed = conn.execute(
-                """
-                UPDATE openscience_m2.handoffs SET redeemed_at=clock_timestamp(),agent_hash=%s
-                 WHERE handoff_id=%s AND redeemed_at IS NULL AND revoked_at IS NULL
-                   AND ticket_expires_at>clock_timestamp() RETURNING handoff_id
-            """,
-                (digest(credential), body.handoff_id),
-            ).fetchone()
+            with timing.stage("handoff_consume"):
+                redeemed = conn.execute(
+                    """
+                    UPDATE openscience_m2.handoffs SET redeemed_at=clock_timestamp(),agent_hash=%s
+                     WHERE handoff_id=%s AND redeemed_at IS NULL AND revoked_at IS NULL
+                       AND ticket_expires_at>clock_timestamp() RETURNING handoff_id
+                """,
+                    (digest(credential), body.handoff_id),
+                ).fetchone()
             if not redeemed:
                 raise HTTPException(401, "Workspace ticket already consumed or expired")
         return JSONResponse({**grant, "agent_session": credential}, headers={"Cache-Control": "no-store"})
@@ -301,21 +327,23 @@ def create_app():
     def validate(body: Validate):
         if body.agent_origin != agent:
             raise HTTPException(403, "Workspace audience mismatch")
-        with auth.connection() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM openscience_m2.handoffs WHERE agent_hash=%s AND environment=%s
-                   AND agent_origin=%s AND parent_origin=%s AND redeemed_at IS NOT NULL
-            """,
-                (digest(body.agent_session), environment, agent, parent),
-            ).fetchone()
+        with timing.database(auth.connection(), "auth") as conn:
+            with timing.stage("handoff_lookup"):
+                row = conn.execute(
+                    """
+                    SELECT * FROM openscience_m2.handoffs WHERE agent_hash=%s AND environment=%s
+                       AND agent_origin=%s AND parent_origin=%s AND redeemed_at IS NOT NULL
+                """,
+                    (digest(body.agent_session), environment, agent, parent),
+                ).fetchone()
             grant = inspect_handoff(conn, row)
             # The pilot/user/login can have been revoked and re-enabled between
             # the initial lookup and taking the canonical authorization locks.
-            active = conn.execute(
-                "SELECT 1 FROM openscience_m2.handoffs WHERE handoff_id=%s AND revoked_at IS NULL",
-                (row["handoff_id"],),
-            ).fetchone()
+            with timing.stage("handoff_recheck"):
+                active = conn.execute(
+                    "SELECT 1 FROM openscience_m2.handoffs WHERE handoff_id=%s AND revoked_at IS NULL",
+                    (row["handoff_id"],),
+                ).fetchone()
             if not active:
                 raise HTTPException(401, "Workspace session revoked")
         return JSONResponse(grant, headers={"Cache-Control": "no-store"})
@@ -337,7 +365,7 @@ def create_app():
             environment=environment,
             workspaces=frozenset(owner_workspaces.values()),
         )
-        install_native(app)
+        install_native(app, admission_timer=timing.stage if mode != "off" else None)
     if os.environ.get("OPENSCIENCE_M4_ENABLED") == "1":
         from app.auth.openscience_m4_dev import install
 
@@ -351,6 +379,8 @@ def create_app():
             workspaces=frozenset(owner_workspaces.values()),
         )
     # Auth must establish the original actor before native entitlement and usage admission.
+    if mode in ("startup", "batch"):
+        timing.install_startup_readiness(app)
     app.add_middleware(WorkspaceAuthenticationMiddleware, auth_service=auth)
     return app
 

@@ -92,6 +92,8 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
     keys = WORKSPACE_KEYS | ({"lease"} if op == "end" else set())
     if op == "prepare" and "hold_seconds" in request:
         keys = keys | {"hold_seconds"}
+    if op == "prepare" and request.get("warm_sessions") == "true":
+        keys = keys | {"warm_sessions"}
     if (op not in OPERATIONS and not resident_operation) or request.keys() != keys:
         raise ValueError("Unknown workspace operation or arguments")
     args = ["recycle" if op == "stop" else op, "--environment", request["environment"], "--user-id", request["user_id"]]
@@ -107,7 +109,9 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
             if not 1 <= seconds <= MAX_HOLD_SECONDS:
                 raise ValueError("Invalid preparation window")
             result = manager(root, "ensure", *args[1:])
-            prepared.register(request["user_id"], result, seconds)
+            warm_ms = prepared.register(request["user_id"], result, seconds, warm_sessions="warm_sessions" in request)
+            if warm_ms is not None:
+                result["session_list_warm_ms"] = warm_ms
             return result
         if op == "release-prepared":
             prepared.release(request["environment"], request["user_id"])

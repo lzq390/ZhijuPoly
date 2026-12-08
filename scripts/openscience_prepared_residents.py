@@ -14,6 +14,29 @@ from openscience_per_user_dev import (
 DEFAULT_HOLD_SECONDS = 300
 MAX_HOLD_SECONDS = 900
 
+# Run inside the verified owner's backend. The response stays inside that
+# container and is discarded; browser reads still use their own authorization.
+WARM_GENERAL_SESSIONS = """
+import http.client
+from pathlib import Path
+token = Path('/run/nexpoly-m1/token').read_text().strip()
+conn = http.client.HTTPConnection('127.0.0.1', 4096, timeout=20)
+conn.request('GET', '/session?directory=%2Fopenscience%2Ffiles%2Fgeneral',
+             headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+with conn.getresponse() as reply:
+    if reply.status != 200 or reply.headers.get_content_type() != 'application/json':
+        raise SystemExit('Authenticated general session list unavailable')
+    first = last = b''
+    while chunk := reply.read(65536):
+        data = chunk.strip()
+        if data:
+            first = first or data[:1]
+            last = data[-1:]
+    if first != b'[' or last != b']':
+        raise SystemExit('Expected a complete general session list')
+conn.close()
+"""
+
 
 def clock():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -45,7 +68,7 @@ class PreparedResidents:
         if environment != DEPLOY_ENV or owner not in self.owners:
             raise ValueError("Owner is outside the ten-user preparation roster")
 
-    def register(self, owner, result, seconds):
+    def register(self, owner, result, seconds, *, warm_sessions=False):
         self.require_owner(result["environment"], owner)
         if (not 1 <= seconds <= MAX_HOLD_SECONDS or result["user_id"] != owner or result["state"] != "running"
                 or result["storage_backend"] != NFS_BACKEND or not result["container_id"]):
@@ -66,8 +89,14 @@ class PreparedResidents:
                         or quota["filesystem_uuid"] != workspace.quota_binding["filesystem_uuid"]
                         or quota["hard_bytes"] != 2_000_000_000 or not quota["accounting"] or not quota["enforced"]):
                     raise Problem("Prepared resident differs from its completed storage attestation")
+                warm_ms = None
+                if warm_sessions:
+                    started = time.monotonic()
+                    docker("exec", backend["id"], "python3", "-ISB", "-c", WARM_GENERAL_SESSIONS, timeout=30)
+                    warm_ms = round((time.monotonic() - started) * 1000)
                 with self.guard:
                     self.records[owner] = Resident(clock() + seconds, inputs(workspace), backend, fixture)
+                return warm_ms
 
     def release(self, environment, owner):
         self.require_owner(environment, owner)

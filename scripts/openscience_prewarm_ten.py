@@ -35,12 +35,14 @@ def connect_supervisor(deadline):
             raise
 
 
-def prepare(role, binding, timeout, hold_seconds, release):
+def prepare(role, binding, timeout, hold_seconds, release, resident_only=False):
     start = time.monotonic()
     deadline = start + timeout
     request = {"operation": "release-prepared" if release else "prepare", "environment": "deploy-m6", "user_id": binding["user_id"]}
     if not release:
         request["hold_seconds"] = str(hold_seconds)
+        if not resident_only:
+            request["warm_sessions"] = "true"
     with connect_supervisor(deadline) as client:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -58,8 +60,13 @@ def prepare(role, binding, timeout, hold_seconds, release):
     require(row["environment"] == "deploy-m6" and row["state"] == "running" and row["user_id"] == binding["user_id"]
             and row["workspace"] == binding["workspace"] and row["uid"] == binding["uid"]
             and row["storage_backend"] == "nfs-ext4-user-quota", f"Unexpected prepared workspace for {role}")
-    return {"role": role, "container_id": row["container_id"], "generation": row["generation"],
-            "prepare_seconds": round(time.monotonic() - start, 3)}
+    prepared = {"role": role, "container_id": row["container_id"], "generation": row["generation"],
+                "prepare_seconds": round(time.monotonic() - start, 3)}
+    if not resident_only:
+        duration = row.get("session_list_warm_ms")
+        require(type(duration) is int and duration >= 0, f"Missing general session list warmup for {role}")
+        prepared["session_list_warm_ms"] = duration
+    return prepared
 
 
 def main():
@@ -69,6 +76,7 @@ def main():
                         help="Bounded residency from each owner's preparation (default 300s, maximum 900s)")
     parser.add_argument("--release", action="store_true", help="Drop the holds and resume regular idle reclamation")
     parser.add_argument("--parallel", type=int, default=2, help="Preparation workers (default two for the storage VM)")
+    parser.add_argument("--resident-only", action="store_true", help="Diagnostic baseline: omit the general session list read")
     args = parser.parse_args()
     if not 1 <= args.hold_seconds <= MAX_HOLD_SECONDS or not 1 <= args.parallel <= ACTIVE:
         parser.error("Expected a preparation window of 1–900s and 1–10 workers")
@@ -79,7 +87,7 @@ def main():
     roles = ROLES[:ACTIVE]
     with ThreadPoolExecutor(args.parallel) as pool:
         futures = [pool.submit(prepare, role, registry["candidate_owners"][role], stack["startup_timeout_seconds"],
-                               args.hold_seconds, args.release)
+                               args.hold_seconds, args.release, args.resident_only)
                    for role in roles]
         result = [job.result() for job in futures]
     if not args.release:

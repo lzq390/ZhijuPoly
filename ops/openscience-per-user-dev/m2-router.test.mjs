@@ -179,6 +179,10 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
     return fetch(base+path,{headers:{Cookie:session.cookie,"X-Nexpoly-Page":session.page,...custom}})
   }
   assert.ok(a.page && a2.page)
+  const untimed = await read(a,"/_nexpoly/status")
+  assert.equal(untimed.status, 200)
+  assert.equal(untimed.headers.has("Server-Timing"), false)
+  assert.equal(untimed.headers.has("X-Nexpoly-Timing-Id"), false)
   await t.test("file removal requires the quota profile, matching page cookie and write origin", async t => {
     const route = "/openscience-api/file/content"
     const remove = (origin, headers, query = "") => fetch(origin+route+query, {
@@ -192,7 +196,7 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
     // This test exercises the HTTP boundary with the unchanged router module.
     // Replace only the proprietary editor-asset installer in its temporary
     // fixture. The real November editor is exercised by the M5 browser drill.
-    for (const name of ["m2-router.mjs", "m2-ui.mjs"])
+    for (const name of ["m2-router.mjs", "m2-ui.mjs", "request-timing.mjs"])
       await copyFile(new URL(name, import.meta.url), join(root,name))
     await writeFile(join(root,"quota-ui.mjs"), "export function installQuotaUi() {}")
     const {startRouter: startQuotaRouter} = await import(pathToFileURL(join(root,"m2-router.mjs")))
@@ -406,4 +410,11 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
   const deadlineStart = performance.now()
   assert.equal(await reader2.read().then(r=>r.done,()=>true),true)
   assert.ok(performance.now()-deadlineStart < 6000)
+})
+
+test("record only known timing names and numeric durations", async () => {
+  const {readDurations} = await import("./request-timing.mjs")
+  const header = "auth_connect;dur=1.4, arbitrary_id;dur=7, validate_cached;dur=0, admission_schema;dur=9, token;desc=secret, attach;dur=Infinity, auth_commit;dur=2;desc=other"
+  assert.deepEqual(readDurations(header), {auth_connect:1.4, validate_cached:0, admission_schema:9})
+  assert.deepEqual(readDurations(header, true), {auth_connect:1.4, admission_schema:9})
 })

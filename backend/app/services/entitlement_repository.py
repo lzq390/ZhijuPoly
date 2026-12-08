@@ -1,4 +1,6 @@
 """Backend connection adapter for worker-safe entitlement functions."""
+from contextlib import nullcontext
+
 from task_usage import entitlements as core
 from app.postgres_database import postgres_connection
 from task_usage.entitlements import EntitlementError, EntitlementConflict, EntitlementLimitExceeded, EntitlementPolicyError
@@ -26,29 +28,44 @@ for _name in ("lookup", "reserve", "bind_native", "begin_dispatch", "claim_runni
               "list_operations", "summary", "set_owner_tier", "get_owner_tier", "get_policy", "record_request", "list_request_counts"):
     setattr(EntitlementRepository, _name, _method(_name))
 
+def validate_access_tier_schema(active):
+    """Full owner-independent catalog contract; False denotes a pre-cutover database."""
+    from app.auth.isolation_ledger import validate_application_migration_ledger, ENTITLEMENT_VERSION
+    from psycopg.rows import dict_row
+    with active.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SELECT to_regclass('usage_entitlements.owner_entitlements') AS relation,to_regclass('governance.schema_migrations') AS ledger")
+        objects=cursor.fetchone()
+        if objects['relation'] is None:
+            if objects['ledger'] is not None:
+                cursor.execute("SELECT 1 FROM governance.schema_migrations WHERE version=%s", (ENTITLEMENT_VERSION,))
+                if cursor.fetchone():
+                    raise ValueError('Entitlement migration claims a missing access-tier table')
+            return False
+    ledger=validate_application_migration_ledger(active, require_usage=False, require_entitlements=False)
+    if not any(row["version"] == ENTITLEMENT_VERSION for row in ledger):
+        raise ValueError('Access-tier table has no exact entitlement migration')
+    from app.services.entitlement_schema import validate_entitlement_schema
+    validate_entitlement_schema(active)
+    return True
+
+
+def read_access_tier(active, *, owner_user_id, measure=nullcontext):
+    """Check the exact live schema and resolve the current owner's access using the same connection."""
+    from task_usage.entitlements import resolve_access_tier as resolve_worker_tier
+    with measure("admission_schema"):
+        if not validate_access_tier_schema(active):
+            return "member"
+    with measure("admission_tier"):
+        return resolve_worker_tier(active, owner_user_id=owner_user_id)
+
+
 def _resolve_access_tier(self, *, owner_user_id, connection=None):
     """Authorization is independent of the quota collection feature flag."""
-    from app.auth.isolation_ledger import validate_application_migration_ledger, ENTITLEMENT_VERSION
-    from task_usage.entitlements import resolve_access_tier as resolve_worker_tier
-    def read(active):
-        from psycopg.rows import dict_row
-        with active.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT to_regclass('usage_entitlements.owner_entitlements') AS relation,to_regclass('governance.schema_migrations') AS ledger")
-            objects=cursor.fetchone()
-            if objects['relation'] is None:
-                if objects['ledger'] is not None:
-                    cursor.execute("SELECT 1 FROM governance.schema_migrations WHERE version=%s", (ENTITLEMENT_VERSION,))
-                    if cursor.fetchone():
-                        raise ValueError('Entitlement migration claims a missing access-tier table')
-                return "member"
-        ledger=validate_application_migration_ledger(active, require_usage=False, require_entitlements=False)
-        if not any(row["version"] == ENTITLEMENT_VERSION for row in ledger):
-            raise ValueError('Access-tier table has no exact entitlement migration')
-        from app.services.entitlement_schema import validate_entitlement_schema
-        validate_entitlement_schema(active)
-        return resolve_worker_tier(active, owner_user_id=owner_user_id)
-    if connection is not None: return read(connection)
-    with postgres_connection(self.dsn) as active: return read(active)
+    if connection is not None:
+        return read_access_tier(connection, owner_user_id=owner_user_id)
+    with postgres_connection(self.dsn) as active:
+        return read_access_tier(active, owner_user_id=owner_user_id)
+
 EntitlementRepository.resolve_access_tier = _resolve_access_tier
 
 def _saved_schema_available(active):
