@@ -16,6 +16,7 @@ type Props = {
 
 export const privateWorkspaceEnabled = () => import.meta.env.VITE_OPENSCIENCE_PER_USER === "true";
 export const reusePrivateWorkspace = () => privateWorkspaceEnabled() && import.meta.env.VITE_OPENSCIENCE_REUSE_FRAME === "true";
+export const preloadWorkspaceAtLogin = () => reusePrivateWorkspace() && import.meta.env.VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL === "true";
 
 function browserGroup(signal: AbortSignal) {
   return withAuthMutationLock(async () => {
@@ -160,6 +161,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       }
       frame.current?.contentWindow?.postMessage({
         type: "nexpoly:openscience:recheck", page_context: context, nonce: visibilityNonce,
+        ...(preloadWorkspaceAtLogin() && { freshAuthorization: true }),
         ...(reusable && {returnHome: !cleanupOnly && checkingRequest !== lastHomeRequest}),
       }, origin);
     };

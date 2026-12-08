@@ -124,14 +124,18 @@ sys.exit(0 if reply.status == 200 and json.loads(reply.read(4096)).get("healthy"
 """
 QUOTA_HEALTH_CMD = "exec python3 -ISB -c " + shlex.quote(QUOTA_HEALTH) + " >/dev/null 2>&1"
 READY = """
+_mark = globals().get("_resident_phase", lambda name: None)
+_mark("import_http")
 import json, sys, time, urllib.error, urllib.request
 from pathlib import Path
+_mark("credential")
 token = Path('/run/nexpoly-m1/token').read_text().strip()
 deadline = time.monotonic() + int(sys.argv[1])
 last = 'no response'
 while time.monotonic() < deadline:
     try:
         for path,key in [('/global/health', 'healthy'), ('/project/current','id')]:
+            _mark("health" if path == "/global/health" else "project")
             req = urllib.request.Request('http://127.0.0.1:4096' + path, headers={'Authorization':'Bearer ' + token})
             with urllib.request.urlopen(req, timeout=2) as response:
                 if not json.load(response).get(key):
@@ -139,6 +143,7 @@ while time.monotonic() < deadline:
         break
     except (ValueError, OSError) as error:
         last = path + ' ' + ('HTTP ' + str(error.code) if isinstance(error, urllib.error.HTTPError) else type(error).__name__)
+        _mark("retry_wait")
         time.sleep(0.15)
 else:
     raise SystemExit('workspace readiness timed out: ' + last)
@@ -352,6 +357,7 @@ def local_engine():
         host = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
     if not host.startswith("unix://"):
         raise Problem("M1 requires the local Linux Docker Engine over a Unix socket")
+    return host.removeprefix("unix://")
 
 
 def software_image(image):

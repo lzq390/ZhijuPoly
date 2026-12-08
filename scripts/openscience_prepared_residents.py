@@ -1,9 +1,13 @@
 """Read-side handoff for already admitted owners on the isolated ten-user station."""
 
 from dataclasses import dataclass
+import json
+import os
+import subprocess
 import threading
 import time
 
+from openscience_resident_probe_channel import ProbeUnavailable, ResidentProbeChannel
 from openscience_per_user_dev import (
     DEPLOY_ENV, MOUNT, NFS_BACKEND, READY, Problem, docker, locked_registry, log_diagnostic, pilot_module,
 )
@@ -38,6 +42,100 @@ conn.close()
 """
 
 
+# The parent's monotonic clock and the container's CLOCK_MONOTONIC share an
+# origin under Docker's default time namespace. Otherwise only report the
+# combined outer overhead. Neither workspace input nor HTTP output is logged.
+PROBE_PHASES = ("import_mount", "mount", "marker", "import_http", "credential", "health", "project", "retry_wait")
+PROBE_HEADER = """
+import time
+_started = time.monotonic_ns()
+_last, _phase = _started, 'import_mount'
+_durations, _calls = {}, {}
+def _resident_phase(name):
+    global _last, _phase
+    now = time.monotonic_ns()
+    _durations[_phase] = _durations.get(_phase, 0) + now - _last
+    _calls[name] = _calls.get(name, 0) + 1
+    _phase, _last = name, now
+"""
+PROBE_FOOTER = """
+except (Exception, SystemExit):
+    _passed = False
+else:
+    _passed = True
+_resident_phase('done')
+import json
+globals().get("_emit_metrics", print)(json.dumps([_passed, _started, _last, _durations, _calls]))
+"""
+
+
+def probe_source(client_check):
+    check = client_check + "\nimport sys\nsys.argv = [sys.argv[0], '2']\n" + READY
+    return PROBE_HEADER + "\ntry:\n    exec(" + repr(check) + ")\n" + PROBE_FOOTER
+
+
+def probe_metrics(raw, start, end, stages, counts, transport):
+    passed, inside_start, inside_end, durations, calls = json.loads(raw)
+    if (type(passed) is not bool or type(inside_start) is not int or type(inside_end) is not int
+            or inside_end < inside_start or not isinstance(durations, dict) or not isinstance(calls, dict)):
+        raise Problem("Invalid resident verification response")
+    if stages is not None:
+        for key in PROBE_PHASES:
+            value = durations.get(key, 0)
+            if type(value) is not int or value < 0:
+                raise Problem("Invalid resident timing")
+            stages["probe_" + key] = round(value / 1e6, 1)
+        stages["probe_" + transport + "_overhead"] = round(((end - start) - (inside_end - inside_start)) / 1e6, 1)
+        if start <= inside_start <= inside_end <= end:
+            stages["probe_launch" if transport == "exec" else "probe_channel_dispatch"] = round((inside_start - start) / 1e6, 1)
+            stages["probe_exit" if transport == "exec" else "probe_channel_reply"] = round((end - inside_end) / 1e6, 1)
+    if counts is not None:
+        for key in ("health", "project", "retry_wait"):
+            value = calls.get(key, 0)
+            if type(value) is not int or value < 0:
+                raise Problem("Invalid resident call count")
+            counts[key] = value
+    return passed
+
+
+def live_probe(nfs, workspace, backend, stages, counts, channel):
+    if channel is not None:
+        start = time.monotonic_ns()
+        try:
+            raw = channel.check()
+            end = time.monotonic_ns()
+            passed = probe_metrics(raw, start, end, stages, counts, "channel")
+        except (OSError, ProbeUnavailable, ValueError, TypeError, Problem):
+            # An absent/malformed reply provides no attestation. Re-run all checks
+            # via the existing bounded exec; never use a previous reply.
+            channel.close()
+            if counts is not None:
+                counts["channel_fallback"] = 1
+        else:
+            if stages is not None:
+                stages["probe_channel_total"] = round((end - start) / 1e6, 1)
+            if counts is not None:
+                counts["channel_hit"] = 1
+            if not passed:
+                raise Problem("Live resident verification unsuccessful")
+            return
+        finally:
+            if stages is not None:
+                stages["probe_channel_attempt"] = round((time.monotonic_ns() - start) / 1e6, 1)
+    check = probe_source(nfs.CLIENT_CHECK)
+    args = nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT)
+    start = time.monotonic_ns()
+    try:
+        raw = docker("exec", backend["id"], "python3", "-ISB", "-c", check, *args, timeout=5)
+    finally:
+        end = time.monotonic_ns()
+        if stages is not None:
+            stages["probe_exec_total"] = round((end - start) / 1e6, 1)
+    if not probe_metrics(raw, start, end, stages, counts, "exec"):
+        raise Problem("Live resident verification unsuccessful")
+
+
+
 def clock():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
@@ -57,11 +155,13 @@ class Resident:
     backend: dict
     fixture: dict
     starts: tuple
+    channel: ResidentProbeChannel | None
 
 
 class PreparedResidents:
     def __init__(self, root, owners):
         self.root, self.owners = root, owners
+        self.channels_enabled = os.environ.get("OPENSCIENCE_M6_TEN_PROBE_CHANNEL") == "1"
         self.records = {}
         self.guard = threading.Lock()
 
@@ -95,22 +195,45 @@ class PreparedResidents:
                     started = time.monotonic()
                     docker("exec", backend["id"], "python3", "-ISB", "-c", WARM_GENERAL_SESSIONS, timeout=30)
                     warm_ms = round((time.monotonic() - started) * 1000)
+                channel = None
+                if self.channels_enabled:
+                    nfs = pilot_module("quota_nfs")
+                    args = nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT)
+                    try:
+                        channel = ResidentProbeChannel.open(backend["id"], args, probe_source(nfs.CLIENT_CHECK), seconds,
+                                                            workspace.control, int(workspace.uid))
+                    except (OSError, ProbeUnavailable, subprocess.SubprocessError, Problem, ValueError):
+                        log_diagnostic("Resident verifier unavailable; using one-shot checks")
                 with self.guard:
-                    self.records[owner] = Resident(clock() + seconds, inputs(workspace), backend, fixture, starts)
+                    prior = self.records.get(owner)
+                    self.records[owner] = Resident(clock() + seconds, inputs(workspace), backend, fixture, starts, channel)
+                if prior and prior.channel:
+                    prior.channel.close()
                 return warm_ms
 
     def release(self, environment, owner):
         self.require_owner(environment, owner)
         with self.guard:
-            self.records.pop(owner, None)
+            entry = self.records.pop(owner, None)
+        if entry and entry.channel:
+            entry.channel.close()
+
+    def close(self):
+        with self.guard:
+            entries, self.records = self.records, {}
+        for entry in entries.values():
+            if entry.channel:
+                entry.channel.close()
 
     def record(self, owner):
         with self.guard:
             entry = self.records.get(owner)
-            if entry and clock() >= entry.until:
-                del self.records[owner]
-                return None
-            return entry
+            if not entry or clock() < entry.until:
+                return entry
+            del self.records[owner]
+        if entry.channel:
+            entry.channel.close()
+        return None
 
     def retained(self, workspace, backend):
         entry = self.record(workspace.user)
@@ -118,7 +241,7 @@ class PreparedResidents:
                     and not (workspace.control / "draining").exists()
                     and workspace.resource("fixture") == entry.fixture and not workspace.removal_pending(backend))
 
-    def attach(self, environment, owner, *, stages=None):
+    def attach(self, environment, owner, *, stages=None, counts=None):
         previous = time.monotonic()
 
         def finished(name):
@@ -156,9 +279,7 @@ class PreparedResidents:
                     finished("volume")
                     # Verify the live mount and both authenticated backend endpoints in one
                     # exec under the owner's UID. A slow/unhealthy resident falls back.
-                    check = nfs.CLIENT_CHECK + "\nsys.argv = [sys.argv[0], '2']\n" + READY
-                    docker("exec", backend["id"], "python3", "-ISB", "-c", check,
-                           *nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT), timeout=5)
+                    live_probe(nfs, workspace, backend, stages, counts, entry.channel)
                     finished("live_probe")
                     if not pilot_module("candidate_water").readable_resident(registry):
                         return None

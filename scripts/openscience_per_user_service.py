@@ -110,6 +110,9 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
                 raise ValueError("Invalid preparation window")
             result = manager(root, "ensure", *args[1:])
             warm_ms = prepared.register(request["user_id"], result, seconds, warm_sessions="warm_sessions" in request)
+            if prepared.channels_enabled:
+                entry = prepared.record(request["user_id"])
+                result["resident_probe_channel"] = bool(entry and entry.channel)
             if warm_ms is not None:
                 result["session_list_warm_ms"] = warm_ms
             return result
@@ -118,15 +121,19 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
             return {"released": True}
         if op == "attach":
             started = time.monotonic()
-            stages = {}
-            result = prepared.attach(request["environment"], request["user_id"], stages=stages)
-            log_diagnostic(json.dumps({"event": "openscience_prepared_handoff",
-                                       "outcome": "hit" if result is not None else "fallback",
-                                       "eligible": request["environment"] == "deploy-m6" and request["user_id"] in prepared.owners,
-                                       "check_ms": round((time.monotonic() - started) * 1000), "stages_ms": stages}))
-            if result is not None:
-                return result
-            return manager(root, "ensure", *args[1:])
+            stages, counts = {}, {}
+            result = prepared.attach(request["environment"], request["user_id"], stages=stages, counts=counts)
+            checked = time.monotonic()
+            try:
+                return result if result is not None else manager(root, "ensure", *args[1:])
+            finally:
+                if result is None:
+                    stages["full_fallback"] = round((time.monotonic() - checked) * 1000, 1)
+                log_diagnostic(json.dumps({"event": "openscience_prepared_handoff",
+                                           "outcome": "hit" if result is not None else "fallback",
+                                           "eligible": request["environment"] == "deploy-m6" and request["user_id"] in prepared.owners,
+                                           "check_ms": round((checked - started) * 1000),
+                                           "stages_ms": stages, "probe_counts": counts}))
         return manager(root, *args)
 
 
@@ -308,6 +315,8 @@ def serve(root, interval, socket_dir=None):
             for worker in workers:
                 if worker.ident is not None:
                     worker.join()
+            if prepared is not None:
+                prepared.close()
 
 
 def main():

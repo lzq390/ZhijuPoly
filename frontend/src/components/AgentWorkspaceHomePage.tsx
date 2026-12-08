@@ -1,4 +1,4 @@
-import { PrivateAgentFrame, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./PrivateAgentFrame";
+import { PrivateAgentFrame, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./PrivateAgentFrame";
 import { isLocalOnly } from "../auth/access";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
@@ -151,10 +151,17 @@ function IdentityWorkspace({
   src = agentWorkspaceUrl(),
   reloadKey = 0,
   takeTicket,
-  localOnly
-}: AgentWorkspaceHomePageProps & { localOnly: boolean }) {
+  localOnly,
+  prepareAtLogin
+}: AgentWorkspaceHomePageProps & { localOnly: boolean; prepareAtLogin: boolean }) {
   const [draft, setDraft] = useState("");
   const [opened, setOpened] = useState(false);
+  // A retained document must also reconfirm on browser Back or a direct module
+  // navigation that did not increment the assistant button's reload key.
+  const [entry, setEntry] = useState({active, reloadKey, serial:0});
+  if (prepareAtLogin && (entry.active !== active || entry.reloadKey !== reloadKey)) {
+    setEntry({active, reloadKey, serial:entry.serial + (active ? 1 : 0)});
+  }
   const privateMode = privateWorkspaceEnabled();
   const reusable = reusePrivateWorkspace();
   useEffect(() => {
@@ -163,8 +170,7 @@ function IdentityWorkspace({
   if (localOnly) {
     return <GuestConversation draft={draft} setDraft={setDraft} />;
   }
-  // A prepared backend needs no browser grant until its owner first opens the workspace.
-  if (reusable && !active && !opened) return null;
+  if (reusable && !active && !opened && !prepareAtLogin) return null;
   const workspaceUrl = resolveAgentWorkspaceUrl(src);
   const configuredRouter = privateMode ? agentWorkspaceUrl() : "";
   const trustedRouter = Boolean(workspaceUrl && configuredRouter &&
@@ -176,7 +182,8 @@ function IdentityWorkspace({
       {privateMode && !trustedRouter ? <div role="alert">个人工作区地址未配置或无效。</div>
       : workspaceUrl && privateMode ? <PrivateAgentFrame
         key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
-        url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined} homeRequest={reusable ? reloadKey : undefined} iframeRef={iframeRef}
+        url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined}
+        homeRequest={reusable ? (prepareAtLogin ? entry.serial : reloadKey) : undefined} iframeRef={iframeRef}
         onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable} /> : workspaceUrl ? <iframe
         key={reloadKey}
         ref={iframeRef}
@@ -200,5 +207,7 @@ export function AgentWorkspaceHomePage(props: AgentWorkspaceHomePageProps) {
   const auth = useAuth();
   // Membership refresh keeps this key; logout or another identity discards its draft.
   const identity = auth?.session?.user ? `${auth.session.user.id}:${auth.session.session_id}` : "guest";
-  return <IdentityWorkspace key={identity} {...props} localOnly={isLocalOnly(auth)} />;
+  const prepareAtLogin = preloadWorkspaceAtLogin() && auth?.status === "authenticated"
+    && !!auth.session.user && auth.session.capabilities["openscience.use"] === true;
+  return <IdentityWorkspace key={identity} {...props} localOnly={isLocalOnly(auth)} prepareAtLogin={prepareAtLogin} />;
 }

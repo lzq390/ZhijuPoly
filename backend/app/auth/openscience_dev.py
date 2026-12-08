@@ -24,7 +24,6 @@ from app.auth.policy import capabilities
 from app.auth.router import router as login_router
 from app.auth.service import AuthService
 from app.auth.settings import AuthSettings
-from app.postgres_database import postgres_connection
 from app.services.entitlement_repository import EntitlementRepository
 from task_usage.entitlement_access import resolve_access_tier
 
@@ -55,7 +54,7 @@ class WorkspaceAuthenticationMiddleware(AuthenticationMiddleware):
         ):
             scope = {**scope, "client": ("127.0.0.1", 0)}
         mode = scope["app"].state.ten_authority_mode if scope["type"] == "http" else "off"
-        if mode in ("startup", "batch"):
+        if mode in ("startup", "batch", "batch-reuse"):
             if not scope["app"].state.ten_authority_ready:
                 return await JSONResponse({"detail": "Workspace authority is starting"}, status_code=503,
                                           headers={"Cache-Control": "no-store"})(scope, receive, send)
@@ -159,7 +158,7 @@ def create_app():
     app.state.ten_authority_ready = False
     app.state.auth = auth
     repository_type = timing.MeasuredEntitlementRepository if mode != "off" else EntitlementRepository
-    if mode == "batch":
+    if mode in ("batch", "batch-reuse"):
         repository_type = timing.BatchedEntitlementRepository
     app.state.entitlement_repository = repository_type(auth.settings.application_dsn)
     app.include_router(login_router)
@@ -208,7 +207,7 @@ def create_app():
         # Use the real billing/entitlement resolver and the API role's owner RLS.
         # Internal calls start in service_context, so explicitly restore the real owner.
         with user_context(Identity(str(owner), str(login_id)), auth.settings):
-            with timing.database(postgres_connection(auth.settings.application_dsn), "member") as app_conn:
+            with timing.database(timing.owner_connection(auth.settings.application_dsn), "member") as app_conn:
                 with timing.stage("member_tier"):
                     member = resolve_access_tier(app_conn, owner_user_id=owner) == "member"
                 # Cap the current check at the paid period's true expiry for
@@ -379,7 +378,7 @@ def create_app():
             workspaces=frozenset(owner_workspaces.values()),
         )
     # Auth must establish the original actor before native entitlement and usage admission.
-    if mode in ("startup", "batch"):
+    if mode in ("startup", "batch", "batch-reuse"):
         timing.install_startup_readiness(app)
     app.add_middleware(WorkspaceAuthenticationMiddleware, auth_service=auth)
     return app

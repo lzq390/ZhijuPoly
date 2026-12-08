@@ -7,13 +7,15 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { readDurations } from "../../ops/openscience-per-user-dev/request-timing.mjs";
 import { developmentBrowser, enrolledMembers } from "./openscience_dev_browser.mjs";
+import { armNativeInput, observeLogin, synchronizeLogins, typeAsAnimationEnds, waitForLoginWorkspace } from "./openscience_login_preload_trial.mjs";
 
 const { values } = parseArgs({ options: {
   state: { type: "string" }, mode: { type: "string" }, output: { type: "string" },
-  "loopback-ip": { type: "string" }, seed: { type: "boolean" }, help: { type: "boolean" },
+  "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
+  "login-open-on-ready": {type:"boolean"}, "input-on-animation-end": {type:"boolean"}, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed] [--loopback-ip 127.0.0.1|127.0.0.2]");
+  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed | --login-preload [--login-open-on-ready | --input-on-animation-end]] [--loopback-ip 127.0.0.1|127.0.0.2]");
   process.exit(0);
 }
 assert.ok(values.state && values.output && ["shared", "isolated"].includes(values.mode));
@@ -30,7 +32,15 @@ const titlePrefix = "NexPoly click benchmark " + stack.deployment + " ";
 const testTitles = actors.map(a => titlePrefix + a.tag);
 const timeout = 90000, frameSelector = 'iframe[title="智聚万物智能体工作台"]';
 const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
+const loginPreload = !!values["login-preload"];
+assert.ok(!loginPreload || (mode === "isolated" && !values.seed));
+const openOnReady = !!values["login-open-on-ready"];
+assert.ok(!openOnReady || loginPreload);
+const inputAtEnd = !!values["input-on-animation-end"];
+assert.ok(!inputAtEnd || (loginPreload && !openOnReady));
+const loginBarrier = loginPreload ? synchronizeLogins(actors.length, timeout) : undefined;
 const report = { started: new Date().toISOString(), mode, loopback_ip: ip, seed: !!values.seed,
+  login_preload:loginPreload, open_on_ready:openOnReady, input_on_animation_end:inputAtEnd,
   planned_users: actors.length, parent, agent, rounds: {}, setup: {} };
 const output = await open(resolve(values.output), "wx", 0o600);
 let suite;
@@ -60,7 +70,7 @@ async function setup(a) {
   a.page.on("request", req => {
     const type = category(req);
     if (!type) return;
-    const entry = { type, start: now() };
+    const entry = { type, start: now(), ...(type === "status" && req.headers()["x-nexpoly-entry-check"] === "1" && {entry_check:true}) };
     pending.set(req, entry); a.events.push(entry);
   });
   a.page.on("response", resp => {
@@ -77,11 +87,13 @@ async function setup(a) {
     const e = pending.get(req);
     if (e) e.failed = true;
   });
+  if (loginPreload) await observeLogin(a.page, {parentOrigin:parent,agentOrigin:agent,frameSelector,editorSelector,title:titlePrefix+a.tag});
   await a.page.goto(parent + "/research-tools", { waitUntil: "domcontentloaded" });
-  const identity = await suite.login(a.page, a.member.username, a.tag);
+  const identity = await suite.login(a.page, a.member.username, a.tag, loginBarrier);
   assert.equal(identity.user_id, a.member.user_id);
   assert.equal(new URL(a.page.url()).pathname, "/research-tools");
   await toolsButton(a).waitFor();
+  if (loginPreload) a.warm = await waitForLoginWorkspace(a.page, frameSelector, timeout, titlePrefix+a.tag);
 }
 async function sessionProbe(a, seed) {
   // The server-provided production script is also present on the shared release.
@@ -112,7 +124,7 @@ async function sessionProbe(a, seed) {
   }, { titles: testTitles, tagIndex: actors.indexOf(a), seed, mode, origin: agent }, { timeout });
 }
 async function arm(a) {
-  await assistant(a).evaluate((button, {origin, title, selector, privateWorkspace}) => {
+  await assistant(a).evaluate((button, {origin, title, selector, privateWorkspace, loginPreload}) => {
     window.__npClickTrial = {};
     const oldFrame = document.querySelector(selector);
     button.addEventListener("click", e => {
@@ -127,6 +139,16 @@ async function arm(a) {
         }
       });
       ticketStart.observe({type:"resource"});
+      const motion = new MutationObserver(() => {
+        const home = document.querySelector('main[aria-busy="false"] [data-module-content="home"][data-module-phase="idle"]');
+        if (!home || home.hasAttribute("inert") || location.pathname !== "/") return;
+        t.animationEnd = performance.timeOrigin + performance.now();
+        const frame = home.querySelector(selector);
+        t.frameVisibleAtEnd = !!frame?.getClientRects().length;
+        if (loginPreload) frame?.contentWindow?.postMessage({type:"np-trial:animation-finished",click:t.click},origin);
+        motion.disconnect();
+      });
+      motion.observe(document.querySelector("main"), {attributes:true,subtree:true,attributeFilter:["data-module-phase","data-module-content","inert","aria-busy"]});
       const stampHistory = () => {
         if (!t.snapshot || document.querySelector(selector) !== t.snapshotFrame) return;
         const labels = document.querySelectorAll(".np-sidebar-desktop .np-sidebar-session__main .np-sidebar-list-item__title");
@@ -148,7 +170,7 @@ async function arm(a) {
         stampHistory();
       }
       window.addEventListener("message", snapshot);
-      t.stop = () => {window.removeEventListener("message", snapshot); historyObserver.disconnect(); ticketStart.disconnect();};
+      t.stop = () => {window.removeEventListener("message", snapshot); historyObserver.disconnect(); ticketStart.disconnect(); motion.disconnect();};
       const note = () => {
         if (button.getAttribute("aria-current") !== "page") return;
         observer.disconnect();
@@ -158,7 +180,7 @@ async function arm(a) {
       observer.observe(button, { attributes: true, attributeFilter:["aria-current"] });
       note();
     }, {capture:true, once:true});
-  }, {origin:agent, title:titlePrefix+a.tag, selector:frameSelector, privateWorkspace:mode === "isolated"});
+  }, {origin:agent, title:titlePrefix+a.tag, selector:frameSelector, privateWorkspace:mode === "isolated", loginPreload});
 }
 async function failureState(a) {
   return a.page.evaluate(({selector, title}) => {
@@ -216,7 +238,11 @@ async function prepareBeforeClick(a, phase) {
   null, {timeout, polling:"raf"});
   assert.notEqual(await assistant(a).getAttribute("aria-current"), "page");
   a.eventIndex = a.events.length;
-  if (phase === "first" && mode === "isolated") {
+  if (phase === "first" && loginPreload) {
+    assert.ok(a.warm && a.events.filter(e=>e.type==="ticket").length===1 && a.events.some(e=>e.type==="ticket" && e.status===200),
+      "Expected exactly one real ticket during login preparation");
+    if (inputAtEnd) await armNativeInput(a.page.frameLocator(frameSelector).locator(editorSelector), "timing-" + a.tag);
+  } else if (phase === "first" && mode === "isolated") {
     assert.ok(!a.events.some(e => e.type === "ticket"), "Private ticket was issued before first click");
     assert.equal(await a.page.locator(frameSelector).count(), 0, "Private frame mounted before first click");
   }
@@ -232,6 +258,7 @@ async function waitForActiveDocument(a) {
 }
 function net(a, from, click) {
   return (a.events ?? []).slice(from).map(e => ({ type:e.type, start_ms: ms(e.start-click),
+    ...(e.entry_check && {entry_check:true}),
     ...(e.server_timing_ms ? {server_timing_ms:e.server_timing_ms} : {}), ...(e.timing_id ? {timing_id:e.timing_id} : {}),
     ...(e.response ? {headers_ms:ms(e.response-click),status:e.status} : {}), ...(e.failed ? {failed:true} : {}) }));
 }
@@ -241,16 +268,26 @@ async function measure(a, phase, result) {
     await assistant(a).click();
     await waitForActiveDocument(a);
     const [session, input, history] = await Promise.all([
-      sessionProbe(a, false), inputProbe(a), a.page.waitForFunction(selector => {
+      sessionProbe(a, false), inputAtEnd && phase === "first"
+        ? typeAsAnimationEnds(a.page,a.page.frameLocator(frameSelector).locator(editorSelector),"timing-" + a.tag)
+        : inputProbe(a), a.page.waitForFunction(selector => {
         const t = window.__npClickTrial;
         return t.snapshotFrame === document.querySelector(selector) && t.history;
       }, frameSelector, {timeout, polling:"raf"}),
     ]);
     const rendered = await history.jsonValue();
+    await a.page.waitForFunction(() => !!window.__npClickTrial?.animationEnd, null, {timeout});
+    if (loginPreload) {
+      // A missing animation-end sample counts against the readiness diagnostic.
+      // Preserve the independently observed interaction even when the frame was
+      // unavailable for the hit test at that earlier instant.
+      await a.page.waitForFunction(() => Number.isFinite(window.__npClickTrial?.parentHitAt), null, {timeout:2000})
+        .catch(err => { if (err.name !== "TimeoutError") throw err; });
+    }
     const t = await a.page.evaluate(() => {
-      const {click, navigation_feedback, ticketStart} = window.__npClickTrial;
+      const {click, navigation_feedback, ticketStart, animationEnd, frameVisibleAtEnd, editorHit, editorHitAt, parentHitAt} = window.__npClickTrial;
       window.__npClickTrial.stop();
-      return {click, navigation_feedback, ticketStart};
+      return {click, navigation_feedback, ticketStart, animationEnd, frameVisibleAtEnd, editorHit, editorHitAt, parentHitAt};
     });
     assert.ok(t.click, "No trusted sidebar click");
     const elapsed = Math.max(session.at, input.at, rendered) - t.click;
@@ -260,17 +297,28 @@ async function measure(a, phase, result) {
       verification_request_start_ms:ms(session.requested-t.click),
       verified_session_list_ms:ms(session.at-t.click), visible_history_ms:ms(rendered-t.click), workspace_ready_ms:ms(Math.max(rendered,session.at)-t.click), typed_ms:ms(input.at-t.click),
       setup_dismissed_ms: input.dismissed === null ? null : ms(input.dismissed-t.click), interactive_ms:ms(elapsed),
+      animation_end_ms:ms(t.animationEnd-t.click), interactive_minus_animation_end_ms:ms(t.click+elapsed-t.animationEnd),
+      frame_visible_at_animation_end:t.frameVisibleAtEnd,
+      ...(loginPreload && {editor_hit_at_animation_end:t.editorHit === true,
+        editor_hit_sample_delay_ms:t.editorHitAt === undefined ? null : ms(t.editorHitAt-t.animationEnd),
+        parent_hit_sample_delay_ms:t.parentHitAt === undefined ? null : ms(t.parentHitAt-t.animationEnd)}),
       same_document:phase === "return" ? session.doc === a.firstDoc : null });
     result.network = net(a, a.eventIndex, t.click);
     assert.ok(!result.network.some(e => e.type === "prompt_submit"), "Benchmark submitted a model prompt");
     if (mode === "isolated") {
-      if (phase === "first") {
+      if (phase === "first" && !loginPreload) {
         const tickets = result.network.filter(e => e.type === "ticket");
         assert.ok(tickets.length === 1 && tickets[0].status === 200, "Expected a single successful fresh ticket");
       }
       else {
-        assert.ok(result.same_document && !result.network.some(e => e.type === "ticket"), "Warm return remounted the private workspace");
+        const sameDocument = phase === "first" ? session.doc === a.warm.doc : result.same_document;
+        assert.ok(sameDocument && !result.network.some(e => e.type === "ticket"), "Warm entry remounted the private workspace");
         assert.ok(result.network.some(e => e.type === "status" && e.status === 200), "Warm return did not revalidate");
+        if (loginPreload) {
+          assert.ok(result.network.some(e => e.entry_check && e.start_ms >= 0 && e.status === 200 && e.server_timing_ms?.validate_call !== undefined),
+            "Login-prepared entry did not perform live authorization");
+          if (phase === "first") Object.assign(result,{same_document:sameDocument, prepared_to_click_ms:ms(t.click-a.warm.ready)});
+        }
       }
     } else assert.ok(!result.network.some(e => e.type === "ticket"), "Shared baseline entered private handoff");
     if (phase === "first") { a.firstDoc = session.doc; a.firstOk = true; }
@@ -306,9 +354,20 @@ async function collect(phase) {
 try {
   suite = await developmentBrowser(state, stack, [], {loopbackIp:ip,nativeCache:true});
   report.browser = suite.browser.version();
+  const immediateAccounts = openOnReady && Object.fromEntries(actors.map(a=>[a.tag, {ok:false}]));
   await Promise.all(actors.map(async a => {
-    try { await setup(a); a.prepared = true; report.setup[a.tag] = {ok:true}; }
+    try {
+      await setup(a);
+      a.prepared = true;
+      report.setup[a.tag] = {ok:true, ...a.warm?.fields, ...(loginPreload && {login_network:net(a,0,a.warm.fields.login_submit_epoch_ms)})};
+    }
     catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+    if (immediateAccounts) {
+      try {
+        await prepareBeforeClick(a,"first");
+        await measure(a,"first",immediateAccounts[a.tag]);
+      } catch (err) { immediateAccounts[a.tag].error = errorText(err); }
+    }
   }));
   if (values.seed) {
     await Promise.all(actors.filter(a=>a.prepared).map(async a => {
@@ -322,7 +381,9 @@ try {
     }));
     report.ok = Object.values(report.setup).every(r=>r.ok);
   } else {
-    await collect("first"); await collect("return");
+    if (immediateAccounts) report.rounds.first = {accounts:immediateAccounts,summary:summary(immediateAccounts)};
+    else await collect("first");
+    await collect("return");
     report.ok = Object.values(report.rounds).every(r=>r.summary.successes === actors.length);
   }
 } catch (err) { report.ok = false; report.error = errorText(err); }

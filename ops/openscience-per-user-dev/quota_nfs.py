@@ -251,6 +251,8 @@ def attest(endpoint, binding, docker, *, owner=None):
 CLIENT_CHECK = """
 import os, stat, sys
 from pathlib import Path
+_mark = globals().get("_resident_phase", lambda name: None)
+_mark("mount")
 root, slot, port, workspace, wanted = sys.argv[1:]
 records = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
 matches = [line for line in records if line[4] == root]
@@ -265,6 +267,7 @@ uid = int(wanted)
 info = os.stat(root)
 if (os.getuid(), os.getgid(), info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, uid, uid, uid, 0o700):
     raise SystemExit('Unexpected live NFS workspace UID or mode')
+_mark("marker")
 fd = os.open(Path(root) / '.m1-owner', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 with os.fdopen(fd, 'rb') as marker:
     meta = os.fstat(fd)

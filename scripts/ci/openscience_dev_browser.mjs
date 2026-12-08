@@ -107,7 +107,7 @@ function siteControls(state, stack) {
     await p.goto(parent + "/", { waitUntil: "domcontentloaded" });
     return p;
   }
-  async function login(p, user, credential) {
+  async function login(p, user, credential, beforeSubmit) {
     const members = enrolledMembers(stack);
     const index = members.findIndex(member => member.username === user);
     assert.notEqual(index, -1, "Login needs a member registered on this station");
@@ -121,6 +121,7 @@ function siteControls(state, stack) {
     await form
       .getByLabel("密码", { exact: true })
       .fill((await readFile(resolve(state, "credentials", slot), "utf8")).trim());
+    if (beforeSubmit) await beforeSubmit();
     await Promise.all([
       p.waitForResponse((r) => r.url() === parent + "/api/v1/auth/login" && r.status() === 200),
       form.getByRole("button", { name: "登录", exact: true }).click(),

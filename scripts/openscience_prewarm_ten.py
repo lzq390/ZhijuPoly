@@ -62,6 +62,9 @@ def prepare(role, binding, timeout, hold_seconds, release, resident_only=False):
             and row["storage_backend"] == "nfs-ext4-user-quota", f"Unexpected prepared workspace for {role}")
     prepared = {"role": role, "container_id": row["container_id"], "generation": row["generation"],
                 "prepare_seconds": round(time.monotonic() - start, 3)}
+    if "resident_probe_channel" in row:
+        require(type(row["resident_probe_channel"]) is bool, "Invalid resident probe channel status")
+        prepared["resident_probe_channel"] = row["resident_probe_channel"]
     if not resident_only:
         duration = row.get("session_list_warm_ms")
         require(type(duration) is int and duration >= 0, f"Missing general session list warmup for {role}")

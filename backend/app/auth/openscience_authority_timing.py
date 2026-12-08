@@ -9,10 +9,13 @@ import secrets
 from time import perf_counter
 
 import anyio
+import psycopg
+from fastapi import HTTPException
 
 from app.auth.service import AuthService
+from app.auth import openscience_ticket_connections as ticket_connections
 from app.auth.openscience_admission_batch import CatalogBatchBusy, ClosedSchemaBatches, catalog_check, connection_identity
-from app.postgres_database import postgres_connection
+from app.postgres_database import PostgresUnavailableError, postgres_connection
 from app.services.entitlement_repository import EntitlementRepository, read_access_tier
 
 
@@ -28,7 +31,7 @@ _batch_issue = ContextVar("openscience_batch_issue", default=False)
 
 def mode_for(ten_station):
     mode = os.environ.get(MODE_ENV, "off")
-    if mode not in ("off", "diagnostic", "startup", "batch") or (mode != "off" and not ten_station):
+    if mode not in ("off", "diagnostic", "startup", "batch", "batch-reuse") or (mode != "off" and not ten_station):
         raise ValueError("Authority timing modes require the isolated ten-user station")
     return mode
 
@@ -75,6 +78,23 @@ def database(connection, prefix):
     return _measure_connection(connection, stages, prefix) if stages is not None else connection
 
 
+@contextmanager
+def owner_connection(dsn):
+    request = ticket_connections.current.get()
+    if request is None:
+        with postgres_connection(dsn) as conn:
+            yield conn
+    elif not request.reuse:
+        with request.observe("api", postgres_connection(dsn)) as conn:
+            yield conn
+    else:
+        try:
+            with request.borrow("api", dsn) as conn:
+                yield conn
+        except psycopg.OperationalError as exc:
+            raise PostgresUnavailableError("PI Postgres database is not reachable") from exc
+
+
 class MeasuredEntitlementRepository(EntitlementRepository):
     def resolve_access_tier(self, *, owner_user_id, connection=None):
         with stage("admission_work"):
@@ -93,7 +113,7 @@ class BatchedEntitlementRepository(MeasuredEntitlementRepository):
         if connection is not None or not _batch_issue.get():
             return super().resolve_access_tier(owner_user_id=owner_user_id, connection=connection)
         from task_usage.entitlements import resolve_access_tier
-        with stage("admission_work"), database(postgres_connection(self.dsn), "admission") as active:
+        with stage("admission_work"), database(owner_connection(self.dsn), "admission") as active:
             # Keep each owner's real transaction open across the shared check. A
             # restarted database invalidates either its identity or this connection.
             key = connection_identity(active, str(owner_user_id))
@@ -118,9 +138,29 @@ def emit(mode, route, status, stages, timing_id=None):
 
 
 class MeasuredAuthService(AuthService):
+    @contextmanager
+    def connection(self, *, service=False):
+        request = ticket_connections.current.get()
+        if request is None or service:
+            with (super().connection(service=True) if service else super().connection()) as conn:
+                yield conn
+        elif not request.reuse:
+            with request.observe("auth", super().connection()) as conn:
+                yield conn
+        else:
+            try:
+                with request.borrow("auth", self.settings.auth_dsn) as conn:
+                    yield conn
+            except psycopg.Error as exc:
+                raise HTTPException(503, "认证服务暂不可用。") from exc
+
     def resolve(self, token):
         with stage("session_lookup"):
-            return super().resolve(token)
+            login = super().resolve(token)
+            request = ticket_connections.current.get()
+            if request is not None:
+                request.bind_actor(login)
+            return login
 
     def assert_application_ready(self):
         if _stages.get() is not None:
@@ -171,14 +211,21 @@ def install_startup_readiness(app):
 async def measured_request(app, mode, route, scope, receive, send):
     stages = {}
     trace = _stages.set(stages)
-    batch = _batch_issue.set(mode == "batch" and route == "issue")
+    grouped = mode in ("batch", "batch-reuse") and route == "issue"
+    batch = _batch_issue.set(grouped)
     started = perf_counter()
+    trace_id = secrets.token_hex(8)
+    request = (ticket_connections.TicketConnections(mode, scope["app"].state.auth.settings, trace_id)
+               if grouped and "app" in scope else None)
+    connections = ticket_connections.current.set(request)
+    status = 500
 
     async def timed_send(message):
+        nonlocal trace_id, status
         if message["type"] == "http.response.start":
+            status = message["status"]
             stages["authority_total"] = elapsed(started)
             timing = ", ".join(f"{name};dur={value:.3f}" for name, value in stages.items())
-            trace_id = secrets.token_hex(8)
             if route in ("redeem", "validate") and message["status"] == 200:
                 # A successful internal route has verified the service credential.
                 # An untrusted browser header never supplies an identifier for a log.
@@ -193,5 +240,8 @@ async def measured_request(app, mode, route, scope, receive, send):
     try:
         return await app(scope, receive, timed_send)
     finally:
+        ticket_connections.current.reset(connections)
         _batch_issue.reset(batch)
         _stages.reset(trace)
+        if request is not None:
+            request.finish(status)

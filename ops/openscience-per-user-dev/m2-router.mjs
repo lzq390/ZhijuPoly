@@ -219,9 +219,12 @@ export async function startRouter(c, loadUi = pinnedUi) {
       throw new Refusal(401, "session_expired")
     }
   }
-  async function validate(page, timing) {
+  async function validate(page, timing, forceEntryCheck = false) {
     gate(page, false)
-    if (Date.now() - page.checked < 2000 && Date.now() < page.until) {
+    // A login-prepared page must obtain a new authorization for this entry.
+    // A heartbeat or validation started before the click cannot acknowledge it.
+    while (forceEntryCheck && page.check) await page.check
+    if (!forceEntryCheck && Date.now() - page.checked < 2000 && Date.now() < page.until) {
       addDuration(timing, "validate_cached", 0)
       return
     }
@@ -476,8 +479,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (path === "/_nexpoly/browser.js" && req.method === "GET") return reply(res,200,boot,MIME[".js"])
     if (path === "/_nexpoly/status" && req.method === "GET") {
       const page = scope(req,url)
-      await validate(page, res.workspaceTiming)
+      await validate(page, res.workspaceTiming, c.capacity_ten === true && req.headers["x-nexpoly-entry-check"] === "1")
       gate(page)
+      if (page.clientClosed) throw new Refusal(401,"session_expired")
       return reply(res,200,{authorized:true,valid_until_ms:page.until})
     }
     if (c.quota_files === true && path === "/_nexpoly/cleanup.js" && req.method === "GET")

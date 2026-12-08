@@ -106,6 +106,7 @@
   let timer;
   let counter = 0;
   let parentNonce = "";
+  let freshEntry = false;
   let returnHome = false;
   function arm() {
     clearTimeout(timer);
@@ -116,7 +117,8 @@
     const id = ++counter;
     try {
       const response = await nativeFetch("/_nexpoly/status", {
-        headers: { "X-Nexpoly-Page": page }, cache: "no-store", credentials: "same-origin",
+        headers: { "X-Nexpoly-Page": page, ...(freshEntry && { "X-Nexpoly-Entry-Check": "1" }) },
+        cache: "no-store", credentials: "same-origin",
         signal: AbortSignal.timeout(3000),
       });
       if (expired || id !== counter) return;
@@ -140,6 +142,7 @@
               returnHome = false;
               parent.postMessage({ type: "nexpoly:openscience:verified", page_context: page, nonce: parentNonce }, parentOrigin);
               parentNonce = "";
+              freshEntry = false;
             }
           }
         }
@@ -155,6 +158,7 @@
     if (event.source !== parent || event.origin !== parentOrigin || data?.type !== "nexpoly:openscience:recheck" ||
         data.page_context !== page || typeof data.nonce !== "string") return;
     parentNonce = data.nonce;
+    freshEntry = data.freshAuthorization === true;
     returnHome = data.returnHome === true;
     void check();
   });

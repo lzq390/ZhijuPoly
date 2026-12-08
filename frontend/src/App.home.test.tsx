@@ -249,6 +249,45 @@ describe("智聚万物首页", () => {
     expect(submitted).toHaveBeenCalledOnce();
   });
 
+  it("十户登录准备在后台完成，首次点击复用同一页并要求新的授权确认", async () => {
+    vi.stubEnv("VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL", "true");
+    const {origin, fetch, submitted} = renderPrivateResearchTools("true", true);
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const send = (data: Record<string, unknown>) => fireEvent(window, new MessageEvent("message", {source:frame.contentWindow,origin,data}));
+    send({type:"nexpoly:openscience:ready", page_context:"page", handoff_id:"handoff"});
+    const messages = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    const check = () => messages.mock.calls.filter(([data]) => data.type === "nexpoly:openscience:recheck").at(-1)![0];
+    fireEvent.load(frame);
+    const initial = check();
+    expect(initial.freshAuthorization).toBe(true);
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce});
+    send({namespace:"openscience.zhijupoly",version:1,type:"general.sessions.snapshot",
+      sessions:[{id:"ses_test",title:"登录预备中的私有历史",updatedAt:1}]});
+    expect(screen.queryByText("登录预备中的私有历史")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"智能助手"}));
+    await waitFor(() => expect(check().nonce).not.toBe(initial.nonce));
+    expect(check().freshAuthorization).toBe(true);
+    expect(frame.hidden).toBe(true);
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce});
+    expect(frame.hidden).toBe(true);
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce});
+    expect(screen.getByTitle(frame.title)).toBe(frame);
+    expect(frame.hidden).toBe(false);
+    const buttonEntry = check().nonce;
+    fireEvent.click(screen.getByRole("button", {name:"实验工具"}));
+    await waitFor(() => expect(window.location.pathname).toBe("/research-tools"));
+    window.history.pushState({}, "", "/");
+    fireEvent.popState(window);
+    await waitFor(() => expect(check().nonce).not.toBe(buttonEntry));
+    expect(frame.hidden).toBe(true);
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:buttonEntry});
+    expect(frame.hidden).toBe(true);
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce});
+    expect(frame.hidden).toBe(false);
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/workspace-ticket"))).toHaveLength(1);
+  });
+
   it("切号后丢弃保留的旧页面与迟到快照，新账号在点击时获取自己的工作区", async () => {
     const {origin, submitted, switchAccount} = renderPrivateResearchTools("true");
     fireEvent.click(await screen.findByRole("button", {name:"智能助手"}));

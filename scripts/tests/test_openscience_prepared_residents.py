@@ -2,8 +2,12 @@
 
 from contextlib import nullcontext
 import json
+import os
+import socket
+import threading
 from pathlib import Path
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -12,6 +16,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import openscience_prepared_residents as prepared
 import openscience_prewarm_ten as cli
+import openscience_resident_probe_channel as channels
 import openscience_per_user_dev as manager
 from openscience_per_user_dev import pilot_module
 from openscience_per_user_service import dispatch, sweep
@@ -53,6 +58,7 @@ class PreparedTest(unittest.TestCase):
         self.nfs = modules["quota_nfs"]
         self.mock(prepared, "pilot_module", side_effect=lambda name: modules[name])
         self.probe = self.mock(prepared, "docker")
+        self.probe.return_value = json.dumps([True, 100, 300, {"marker": 200}, {"health": 1, "project": 1}])
         self.pool = prepared.PreparedResidents(self.root, {"A"})
         self.row = {"environment": "deploy-m6", "user_id": "A", "state": "running", "container_id": "backend",
                     "generation": 1, "storage_backend": prepared.NFS_BACKEND, "uid": 201, "workspace": "ws-a",
@@ -153,9 +159,138 @@ class PreparedTest(unittest.TestCase):
             full.assert_called_once()
         rows = [json.loads(call.args[0]) for call in logged.call_args_list]
         self.assertEqual([row["outcome"] for row in rows], ["hit", "fallback"])
-        self.assertTrue(all(set(row) == {"event", "outcome", "eligible", "check_ms", "stages_ms"}
+        self.assertTrue(all(set(row) == {"event", "outcome", "eligible", "check_ms", "stages_ms", "probe_counts"}
                             and row["eligible"] for row in rows))
-        self.assertEqual(set(rows[0]["stages_ms"]), {"locks", "pair", "volume", "live_probe", "water", "touch"})
+        self.assertTrue({"locks", "pair", "volume", "live_probe", "water", "touch", "probe_exec_total",
+                         "probe_exec_overhead", *("probe_" + k for k in prepared.PROBE_PHASES)} <= rows[0]["stages_ms"].keys())
+        self.assertEqual(rows[0]["probe_counts"], {"health": 1, "project": 1, "retry_wait": 0})
+        self.assertIn("full_fallback", rows[1]["stages_ms"])
+
+    def test_probe_emits_only_metrics_on_failure_and_preserves_endpoint_call_counts(self):
+        private_error = "private response must not leave the backend"
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                tail = "_resident_phase('health')\n_resident_phase('retry_wait')\n_resident_phase('health')\n_resident_phase('project')"
+                if fail:
+                    tail += "\nraise SystemExit(" + repr(private_error) + ")"
+                with patch.object(prepared, "READY", tail):
+                    probe = prepared.probe_source("_resident_phase('mount')\n_resident_phase('marker')")
+                result = subprocess.run([sys.executable, "-ISB", "-c", probe], check=True, capture_output=True, text=True)
+                self.assertNotIn(private_error, result.stdout + result.stderr)
+                passed, start, end, durations, calls = json.loads(result.stdout)
+                self.assertEqual(passed, not fail)
+                self.assertGreaterEqual(end, start)
+                self.assertEqual(calls["health"], 2)
+                self.assertEqual(calls["project"], 1)
+                self.assertEqual(calls["retry_wait"], 1)
+                self.assertEqual(sum(durations.values()), end - start)
+        self.probe.return_value = json.dumps([False, 100, 200, {}, {"health": 1}])
+        self.assertIsNone(self.attach())
+        self.registry.save.assert_not_called()
+
+    def test_channel_binds_after_preparation_and_does_not_cache_check_results(self):
+        self.pool.channels_enabled = True
+        channel = Mock()
+        with patch.object(prepared.ResidentProbeChannel, "open", return_value=channel) as start:
+            self.pool.register("A", self.row, 300)
+        self.assertEqual(start.call_args.args[0], "backend")
+        self.assertIn(prepared.READY.splitlines()[1], start.call_args.args[2])
+        channel.check.return_value = self.probe.return_value
+        stages, counts = {}, {}
+        for _ in range(2):
+            self.assertTrue(self.pool.attach("deploy-m6", "A", stages=stages, counts=counts)["prepared"])
+        self.assertEqual(channel.check.call_count, 2)
+        self.assertEqual(counts["channel_hit"], 1)
+        self.assertIn("probe_channel_total", stages)
+        self.probe.assert_not_called()
+        channel.check.return_value = json.dumps([False, 1, 2, {}, {"health": 1}])
+        self.assertIsNone(self.attach())
+        self.probe.assert_not_called()  # The definitive failure takes the full ensure path.
+        channel.check.side_effect = channels.ProbeUnavailable()
+        stages, counts = {}, {}
+        self.assertTrue(self.pool.attach("deploy-m6", "A", stages=stages, counts=counts)["prepared"])
+        self.probe.assert_called_once()
+        self.assertEqual(counts["channel_fallback"], 1)
+        self.starts = ("restarted", "fixture-start")
+        self.assertIsNone(self.attach())
+        self.assertEqual(channel.check.call_count, 4)
+        channel.close.assert_called_once()
+        self.pool.release("deploy-m6", "A")
+        self.assertEqual(channel.close.call_count, 2)
+
+    def test_failed_channel_start_still_allows_single_exec_and_expiry_closes_a_live_channel(self):
+        self.pool.channels_enabled = True
+        with patch.object(channels.ResidentProbeChannel, "open", side_effect=channels.ProbeUnavailable()):
+            self.pool.register("A", self.row, 300)
+        self.assertTrue(self.attach()["prepared"])
+        self.probe.assert_called_once()
+        with patch.object(channels.ResidentProbeChannel, "open") as start:
+            self.pool.register("A", self.row, 300)
+        with patch.object(prepared, "clock", return_value=prepared.clock() + 301):
+            self.assertIsNone(self.pool.record("A"))
+        start.return_value.close.assert_called_once()
+
+    def test_verifier_protocol_rejects_an_unmatched_request_and_multiple_replies(self):
+        for kind in ("matched", "replay", "extra"):
+            with self.subTest(kind=kind):
+                connection, helper = socket.socketpair()
+                def respond():
+                    with helper:
+                        challenge = helper.recv(64).strip()
+                        if kind == "replay":
+                            challenge = b"wrong"
+                        reply = challenge + b":[]\n"
+                        helper.sendall(reply + (reply if kind == "extra" else b""))
+                worker = threading.Thread(target=respond)
+                worker.start()
+                channel = channels.ResidentProbeChannel(connection)
+                try:
+                    if kind == "matched":
+                        self.assertEqual(channel.check(), b"[]")
+                    else:
+                        with self.assertRaises(channels.ProbeUnavailable):
+                            channel.check()
+                finally:
+                    channel.close()
+                    worker.join()
+
+    def test_reverse_channel_binds_kernel_credentials_to_exact_exec_and_closes_its_listener(self):
+        container_id, exec_id = "1" * 64, "2" * 64
+        fake_start = "import re, select, socket, sys, time\ndef in_backend(): return True\n"
+        with TemporaryDirectory() as directory:
+            control = Path(directory)
+            cmd, child = [], []
+            def engine(_endpoint, method, path, body=None):
+                if path.endswith("/exec"):
+                    self.assertFalse(body["AttachStdin"] or body["AttachStdout"] or body["AttachStderr"])
+                    self.assertEqual(body["User"], f"{os.getuid()}:{os.getuid()}")
+                    cmd.extend(body["Cmd"])
+                    return {"Id": exec_id}
+                if path.endswith("/start"):
+                    # This live same-user socket is not the supervisor-created Docker exec.
+                    with socket.socket(socket.AF_UNIX) as other:
+                        other.connect(str(control / ".resident-check.sock"))
+                        other.sendall(b"ready\n")
+                    child.append(subprocess.Popen([sys.executable, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
+                    return {}
+                self.assertEqual((method, path), ("GET", "/exec/" + exec_id + "/json"))
+                return {"ID": exec_id, "ContainerID": container_id, "Running": True, "Pid": child[0].pid}
+            # The host and fixed request loop are real. Only Docker startup and
+            # the container-specific namespace policy are replaced by fixtures.
+            with (patch.object(channels, "CONTROL", directory), patch.object(channels, "HELPER_START", fake_start),
+                  patch.object(channels, "local_engine", return_value="fixture"), patch.object(channels, "engine_request", side_effect=engine),
+                  patch.object(prepared, "READY", "_resident_phase('health')\n_resident_phase('project')")):
+                check = prepared.probe_source("import sys\nassert sys.argv[1:] == ['fixed-binding']")
+                channel = channels.ResidentProbeChannel.open(container_id, ["fixed-binding"], check, 20, control, os.getuid())
+            try:
+                self.assertFalse((control / ".resident-check.sock").exists())
+                for _ in range(2):
+                    passed, _, _, _, calls = json.loads(channel.check())
+                    self.assertTrue(passed)
+                    self.assertEqual((calls["health"], calls["project"]), (1, 1))
+            finally:
+                channel.close()
+                self.assertEqual(child[0].wait(timeout=3), 0)
 
     def test_cannot_prepare_without_original_live_quota_binding(self):
         bad = {**self.row, "quota": {**self.row["quota"], "filesystem_uuid": "other-fs"}}

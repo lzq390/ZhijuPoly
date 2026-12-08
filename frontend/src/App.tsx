@@ -30,7 +30,7 @@ import {
   type AppShellModuleItem
 } from "./components/AppShell";
 import { AgentWorkspaceHomePage, agentWorkspaceUrl } from "./components/AgentWorkspaceHomePage";
-import { prepareWorkspaceTicket, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./components/PrivateAgentFrame";
+import { prepareWorkspaceTicket, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./components/PrivateAgentFrame";
 import type { DatasetKey } from "./components/database-analysis/types";
 import type { LabDataView } from "./components/LabDataPage";
 import type { StructureCanvasOwnerHandle } from "./components/StructureWorkbenchPage";
@@ -202,15 +202,16 @@ function AppContent() {
     useState<OpenScienceGeneralSessionsSnapshot | null>(null);
   const privateSnapshotsVerified = useRef(false);
   const privateAccessRemoved = privateWorkspaceEnabled() && !canUseSharedWorkspace;
-  const projectSnapshot = privateAccessRemoved ? null : storedProjectSnapshot;
-  const generalSessionSnapshot = privateAccessRemoved ? null : storedGeneralSessionSnapshot;
+  const hidePrivateSnapshots = privateAccessRemoved || (preloadWorkspaceAtLogin() && activeModule !== "home");
+  const projectSnapshot = hidePrivateSnapshots ? null : storedProjectSnapshot;
+  const generalSessionSnapshot = hidePrivateSnapshots ? null : storedGeneralSessionSnapshot;
   useEffect(() => {
-    if (privateAccessRemoved) {
+    if (hidePrivateSnapshots) {
       privateSnapshotsVerified.current = false;
       setProjectSnapshot(null);
       setGeneralSessionSnapshot(null);
     }
-  }, [privateAccessRemoved]);
+  }, [hidePrivateSnapshots]);
   const projectBridge = useMemo(
     () =>
       createOpenScienceProjectBridge({
@@ -218,6 +219,7 @@ function AppContent() {
         getFrameWindow: () => agentWorkspaceIframeRef.current?.contentWindow ?? null,
         onSnapshot: (snapshot) => {
           if (privateWorkspaceEnabled() && (!privateSnapshotsVerified.current || document.hidden)) return;
+          if (preloadWorkspaceAtLogin() && activeModuleRef.current !== "home") return;
           setProjectSnapshot(snapshot);
           if (snapshot.activeDirectory) {
             setAgentWorkspaceView("project");
@@ -233,6 +235,7 @@ function AppContent() {
         getFrameWindow: () => agentWorkspaceIframeRef.current?.contentWindow ?? null,
         onSnapshot: (snapshot) => {
           if (privateWorkspaceEnabled() && (!privateSnapshotsVerified.current || document.hidden)) return;
+          if (preloadWorkspaceAtLogin() && activeModuleRef.current !== "home") return;
           setGeneralSessionSnapshot(snapshot);
         }
       }),
@@ -924,7 +927,7 @@ function AppContent() {
             setGeneralSessionSnapshot(null);
           }}
           onVerified={() => {
-            privateSnapshotsVerified.current = true;
+            privateSnapshotsVerified.current = !preloadWorkspaceAtLogin() || activeModuleRef.current === "home";
             projectBridge.requestProjects();
             generalSessionBridge.requestSessions();
           }}
