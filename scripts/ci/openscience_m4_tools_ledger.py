@@ -52,15 +52,17 @@ def main():
     require(model_id in {"qwen2.5-7b", "deepseek-v4-flash-agent"}, "Unknown prediction model")
     database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
     members = spec["members"]
-    five = stack.get("capacity_five") is True
-    ten = stack.get("capacity_ten") is True
-    require(not (five and ten), "Conflicting capacity profiles")
-    if five or ten:
-        parent = "https://app.capacity10-m6.test:19160" if ten else "https://app.capacity5-m6.test:19060"
-        require(env == "deploy-m6" and stack["parent"] == parent and members == stack["members"],
+    profiles = json.loads((Path(__file__).resolve().parents[2] / "backend/app/auth/openscience_candidates.json").read_bytes())
+    capacity = [key for key in ("capacity_five", "capacity_ten", "capacity_twenty") if stack.get(key) is True]
+    require(len(capacity) <= 1, "Conflicting capacity profiles")
+    count = 2
+    if capacity:
+        profile = profiles["deploy-m6"][capacity[0]]
+        count = profile["member_count"]
+        require(env == "deploy-m6" and stack["parent"] == profile["parent"] and members == stack["members"],
                 "Wrong capacity site or roster")
-    require(not ten or spec.get("cold_file_probe") is True, "Ten-user verification only supports a cold file probe")
-    require(len(members) == (11 if ten else 6 if five else 2), "Unexpected number of enrolled test users")
+        require(count <= 6 or spec.get("cold_file_probe") is True, "This capacity profile only supports a cold file probe")
+    require(len(members) == count, "Unexpected number of enrolled test users")
     owners = {m["username"]: m["user_id"] for m in members}
     bindings, counts = query(pg, """
         SELECT jsonb_object_agg(user_id::text, workspace_user_id)
@@ -68,7 +70,7 @@ def main():
     """ + other_counts_sql(owners), {"env": env}, database)
     require(bindings == {m["user_id"]: m["workspace_user_id"] for m in members}, "Unexpected active bindings")
     if spec.get("cold_file_probe"):
-        require(five or ten, "A cold file probe requires the dedicated capacity site")
+        require(capacity, "A cold file probe requires the dedicated capacity site")
         (activity,) = query(pg, """
             SELECT jsonb_build_object(
                 'model', (SELECT count(*) FROM openscience_m4.model_requests),
@@ -98,7 +100,7 @@ def main():
     require(baseline["deployment"] == spec["deployment"] and counts["other_owners"] == baseline["other_owners"],
             "Unrelated account activity since the initial sample")
     actors = {c["owner"] for c in calls}
-    if five:
+    if capacity == ["capacity_five"]:
         require(len(actors) == len(calls) and actors.issubset({m["user_id"] for m in members[:5]}),
                 "Unexpected or duplicate five-active participant")
     else:
@@ -133,7 +135,7 @@ def main():
             **prediction_model_usage(state, model, c, model_id, bindings[owner]),
         }
     require(len({r["usage_operation"] for r in report.values()}) == len(calls), "Duplicate native operation across accounts")
-    if five:
+    if capacity == ["capacity_five"]:
         seen_upstream = [uid for row in report.values() for uid in row["upstream_request_ids"].values()]
         require(len(seen_upstream) == len(set(seen_upstream)), "Duplicate model provider receipt across accounts")
         # Include the whole dedicated site so orphaned tasks and estimated requests

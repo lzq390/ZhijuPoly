@@ -108,7 +108,7 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
             seconds = int(request.get("hold_seconds", str(DEFAULT_HOLD_SECONDS)))
             if not 1 <= seconds <= MAX_HOLD_SECONDS:
                 raise ValueError("Invalid preparation window")
-            result = manager(root, "ensure", *args[1:])
+            result = manager(root, "ensure", *args[1:], "--require-disk-watermark")
             warm_ms = prepared.register(request["user_id"], result, seconds, warm_sessions="warm_sessions" in request)
             if prepared.channels_enabled:
                 entry = prepared.record(request["user_id"])
@@ -125,7 +125,7 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
             result = prepared.attach(request["environment"], request["user_id"], stages=stages, counts=counts)
             checked = time.monotonic()
             try:
-                return result if result is not None else manager(root, "ensure", *args[1:])
+                return result if result is not None else manager(root, "ensure", *args[1:], "--require-disk-watermark")
             finally:
                 if result is None:
                     stages["full_fallback"] = round((time.monotonic() - checked) * 1000, 1)
@@ -155,7 +155,7 @@ class Handler(socketserver.StreamRequestHandler):
             pass  # The client may disconnect while its idempotent ensure is in progress.
 
 
-class TenUserSocketServer(socketserver.ThreadingUnixStreamServer):
+class CapacitySocketServer(socketserver.ThreadingUnixStreamServer):
     # The kernel listen queue must accept the whole ten-login burst while the
     # server thread dispatches it, including concurrent writes by existing users.
     request_queue_size = 32
@@ -264,8 +264,9 @@ def serve(root, interval, socket_dir=None):
         # Size this station's process pools from its registered capacity. Disk
         # checks use a separate pool so a cold login cannot starve live writes.
         slots = registry.capacity_station_slots()
-        warm_owners = ({row["user_id"] for role, row in registry.data["candidate_owners"].items() if role != "k"}
-                       if slots == 10 and registry.data["format"] == 5 else set())
+        warm_owners = ({registry.data["candidate_owners"][role]["user_id"]
+                        for role in sorted(registry.data["candidate_owners"])[:slots]}
+                       if slots in (10, 20) and registry.data["format"] in (4, 5) else set())
     address = (socket_dir or root) / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -296,7 +297,7 @@ def serve(root, interval, socket_dir=None):
                         raise RuntimeError("Watermark poller exited during startup")
             if stopping.is_set():
                 return
-            server_type = TenUserSocketServer if slots == 10 else socketserver.ThreadingUnixStreamServer
+            server_type = CapacitySocketServer if slots in (10, 20) else socketserver.ThreadingUnixStreamServer
             with server_type(str(address), Handler) as server:
                 try:
                     address.chmod(0o600)

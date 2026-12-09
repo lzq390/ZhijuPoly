@@ -109,7 +109,7 @@ def test_two_roles_keep_separate_transactions_and_never_cross_owners(db, capsys)
 def test_an_aborted_request_rolls_back_and_releases_slot_after_worker_returns(db, capsys, monkeypatch):
     monkeypatch.setattr(tickets, "_slots", BoundedSemaphore(1))
     actor = identity()
-    app = SimpleNamespace(state=SimpleNamespace(auth=SimpleNamespace(settings=SETTINGS)))
+    app = SimpleNamespace(state=SimpleNamespace(auth=SimpleNamespace(settings=SETTINGS), ticket_connection_slots=tickets._slots))
     started, release = Event(), Event()
     worker = None
 
@@ -216,8 +216,9 @@ def test_real_role_connections_reread_changed_entitlement_and_rollback():
     assert api.closed and auth.closed
 
 
-def test_ten_overlapping_requests_never_share_handles_and_other_routes_stay_outside(db):
-    app = SimpleNamespace(state=SimpleNamespace(auth=SimpleNamespace(settings=SETTINGS)))
+@pytest.mark.parametrize("owners", [10, 20])
+def test_overlapping_requests_never_share_handles_and_other_routes_stay_outside(db, owners):
+    app = SimpleNamespace(state=SimpleNamespace(auth=SimpleNamespace(settings=SETTINGS), ticket_connection_slots=BoundedSemaphore(owners)))
     handles = []
     ready = asyncio.Event()
 
@@ -228,7 +229,7 @@ def test_ten_overlapping_requests_never_share_handles_and_other_routes_stay_outs
             bind(request, actor)
             with user_context(actor), request.borrow("api", "api") as conn:
                 handles.append(conn)
-                if len(handles) == 10:
+                if len(handles) == owners:
                     ready.set()
                 await asyncio.wait_for(ready.wait(), 2)
                 assert conn.owner == actor.user_id
@@ -241,9 +242,9 @@ def test_ten_overlapping_requests_never_share_handles_and_other_routes_stay_outs
         assert tickets.current.get() is None
 
     async def run():
-        await asyncio.gather(*(one() for _ in range(10)))
+        await asyncio.gather(*(one() for _ in range(owners)))
         for mode, route in (("batch-reuse", "redeem"), ("batch-reuse", "validate"), ("startup", "issue")):
             await timing.measured_request(outside, mode, route, {"app": app, "headers": []}, None, None)
 
     asyncio.run(run())
-    assert len(set(handles)) == len(db) == 10 and all(conn.closed for conn in handles)
+    assert len(set(handles)) == len(db) == owners and all(conn.closed for conn in handles)

@@ -10,7 +10,7 @@ const profiles = JSON.parse(await readFile(new URL("../../backend/app/auth/opens
 
 function browserProfile(stack) {
   const profile = profiles[stack.environment ?? "dev-m1"];
-  const capacities = ["capacity_five", "capacity_ten"].filter(key => stack[key] === true);
+  const capacities = ["capacity_five", "capacity_ten", "capacity_twenty"].filter(key => stack[key] === true);
   assert.ok(capacities.length <= 1 && (!capacities.length || stack.environment === "deploy-m6"));
   return capacities.length ? profile[capacities[0]] : profile;
 }
@@ -111,7 +111,7 @@ function siteControls(state, stack) {
     const members = enrolledMembers(stack);
     const index = members.findIndex(member => member.username === user);
     assert.notEqual(index, -1, "Login needs a member registered on this station");
-    const slot = "abcdefghijk"[index];
+    const slot = "abcdefghijklmnopqrstu"[index];
     if (credential !== undefined) assert.equal(credential, slot);
     const sidebar = p.locator(".np-sidebar-desktop");
     await sidebar.getByRole("button", { name: "游客账号菜单", exact: true }).click({ timeout: 25000 });

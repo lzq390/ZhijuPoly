@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -77,6 +78,60 @@ def test_rls_owner_and_child_isolation_and_effective_seed_idempotency(actors):
                 assert c.execute(sql.SQL("SELECT count(*) AS n FROM polymer_md.{}").format(sql.Identifier(table))).fetchone()["n"]==0
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute("DELETE FROM polymer_md.jobs")
+
+
+def test_overview_and_full_job_pages_match_under_owner_rls(actors, polymer_database, monkeypatch):
+    from app.routers import overview, polymer_md
+
+    (a, b, empty, _), repo, connect = actors
+    old, _ = create(repo, a, "old-history")
+    with psycopg.connect(polymer_database["admin"]) as c:
+        # Exercise a historical request without calculation, and non-empty details.
+        c.execute("""UPDATE polymer_md.jobs SET status='completed', quality_status='warning', stage='eq3',
+                  finished_at=now(), cleanup_confirmed=true, scientific_request=scientific_request-'calculation'
+                  WHERE job_id=%s""", (old["job_id"],))
+        c.execute("""INSERT INTO polymer_md.stage_runs(job_id,stage_run_id,attempt_token,stage,attempt,status,quality_status)
+                  VALUES(%s,'eq3-1',%s,'eq3',1,'completed','warning')""", (old["job_id"], old["attempt_token"]))
+        c.execute("""INSERT INTO polymer_md.artifacts(job_id,artifact_id,stage_run_id,attempt_token,kind,filename,media_type,size_bytes,sha256)
+                  VALUES(%s,'trace','eq3-1',%s,'json','private.json','application/json',2,%s)""",
+                  (old["job_id"], old["attempt_token"], "0"*64))
+    recent, _ = create(repo, a, "recent-history", calculation="basic_tc")
+    other, _ = create(repo, b, "other-owner")
+    owner_queries = []
+
+    @contextmanager
+    def tracked_connection(dsn):
+        with connect(dsn) as c:
+            def execute(query, params):
+                owner_queries.append(query)
+                return c.execute(query, params)
+            yield c if is_service_context() else SimpleNamespace(execute=execute)
+
+    repo.connection_factory = tracked_connection
+    settings = SimpleNamespace(polymer_md_enabled=True, polymer_md_retention_enabled=False)
+    req = SimpleNamespace(method="GET", app=SimpleNamespace(state=SimpleNamespace(polymer_md_repository=repo, settings=settings)))
+    for actor, page, expected_id, total in [(empty, 1, None, 0), (a, 1, recent["job_id"], 2),
+                                           (a, 2, old["job_id"], 2), (a, 3, None, 2), (b, 1, other["job_id"], 1)]:
+        with user_context(Identity(actor)):
+            full = asyncio.run(polymer_md.list_jobs(req, page=page, page_size=1))
+            owner_queries.clear()
+            compact = asyncio.run(polymer_md.list_jobs(req, page=page, page_size=1, view="overview"))
+        assert compact == overview._task_page(full)
+        assert compact["total"] == total and compact["page"] == page and compact["page_size"] == 1
+        assert [row["job_id"] for row in compact["items"]] == ([expected_id] if expected_id else [])
+        assert len(owner_queries) == 2
+        assert all("FROM polymer_md.jobs WHERE owner_user_id=" in sql for sql in owner_queries)
+        if expected_id == old["job_id"]:
+            assert full["items"][0]["artifacts"] and full["items"][0]["stage_runs"]
+            assert compact["items"][0]["scientific_request"] == {"calculation": None}
+        if expected_id == recent["job_id"]:
+            assert compact["items"][0]["scientific_request"] == {"calculation": "basic_tc"}
+    with user_context(Identity(b)):
+        assert repo.list_jobs(owner_user_id=a, overview=True)["total"] == 0
+    monkeypatch.setattr(repo, "schema_ready", lambda: False)
+    with user_context(Identity(a)), pytest.raises(PolymerMdError) as rejected:
+        asyncio.run(polymer_md.list_jobs(req, page=1, page_size=1, view="overview"))
+    assert rejected.value.code == "schema_not_ready"
 
 
 def test_concurrent_owner_limit_and_global_capacity(actors):

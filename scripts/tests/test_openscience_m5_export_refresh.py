@@ -43,7 +43,7 @@ class ExportRefreshTest(unittest.TestCase):
         self.digest = exports.binding_digest(self.rows)
 
     def test_capacity_config_has_distinct_source_and_restore_exports(self):
-        for roles in ("abcdef", "abcdefghijk"):
+        for roles in ("abcdef", "abcdefghijk", "abcdefghijklmnopqrstu"):
             slots = exports.export_slots(roles)
             rows = {slot: {"mount": "/mnt/" + slot, "pseudo": "/m5-" + slot,
                            "uid": 210000 + ord(slot[-1])} for slot in slots}

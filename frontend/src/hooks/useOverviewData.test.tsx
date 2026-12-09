@@ -2,10 +2,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GUEST_SESSION, installSession, retireSession, type AuthSession } from "../auth/session";
+import { UsageOperationError } from "../auth/usageAdmission";
 import type { OverviewData } from "../types/overview";
 import { useOverviewData } from "./useOverviewData";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), auth: null as null | { status: string; session: AuthSession } }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), auth: null as null | { status: string; session: AuthSession; refreshSession?: () => Promise<void> } }));
 vi.mock("../services/overviewData", () => ({ fetchOverviewData: mocks.read }));
 vi.mock("../auth/AuthProvider", () => ({ useAuth: () => mocks.auth }));
 
@@ -73,6 +74,19 @@ describe("useOverviewData access and refresh", () => {
     act(() => result.current.refresh());
     await waitFor(() => expect(result.current.data?.asOf).toBe("retried"));
     expect(result.current.error).toBeNull();
+  });
+
+  it("clears the member snapshot on a denied refresh even if session revalidation is offline", async () => {
+    const refreshSession = vi.fn().mockRejectedValue(new Error("offline"));
+    mocks.auth = { status: "authenticated", session: member("a"), refreshSession };
+    const { result } = renderHook(() => useOverviewData());
+    await waitFor(() => expect(result.current.data?.asOf).toBe("first"));
+    const denied = new UsageOperationError(403, "membership_required");
+    mocks.read.mockRejectedValueOnce(denied);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.error).toBe(denied.message));
+    expect(result.current.data).toBeNull();
+    expect(refreshSession).toHaveBeenCalledOnce();
   });
 
   it("clears retired data immediately and rejects late work from the previous account", async () => {

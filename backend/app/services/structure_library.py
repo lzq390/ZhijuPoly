@@ -158,7 +158,7 @@ def save_record(connection, owner: str, body: CreateStructureRecord):
     return get_record(connection, owner, record_id)
 
 
-def list_records(connection, owner: str, query: str, limit: int, cursor: str | None):
+def list_records(connection, owner: str, query: str, limit: int, cursor: str | None, *, overview: bool = False):
     clauses, params = ["owner_user_id=%s"], [owner]
     if query:
         # A literal substring search, not user-supplied LIKE wildcards.
@@ -179,7 +179,8 @@ def list_records(connection, owner: str, query: str, limit: int, cursor: str | N
         clauses.append("(created_at,id)<(%s,%s)")
         params.extend([time, record_id])
     params.append(limit + 1)
-    rows = connection.execute(f"SELECT {PUBLIC_COLUMNS} FROM structure_library.records WHERE {' AND '.join(clauses)} ORDER BY created_at DESC,id DESC LIMIT %s", params).fetchall()
+    columns = "id,name,created_at,updated_at" if overview else PUBLIC_COLUMNS
+    rows = connection.execute(f"SELECT {columns} FROM structure_library.records WHERE {' AND '.join(clauses)} ORDER BY created_at DESC,id DESC LIMIT %s", params).fetchall()
     items = [serialize(row) for row in rows[:limit]]
     next_cursor = None
     if len(rows) > limit:

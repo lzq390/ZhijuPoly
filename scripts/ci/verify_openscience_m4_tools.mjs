@@ -12,7 +12,7 @@ import { composerState, isSingleTestPrompt, newChatComposer, observeChat } from 
 import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
 import { capacityRoles, verifyFullSite } from "./openscience_m6_five_browser.mjs";
 
-const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" }, "five-cold-files": { type: "boolean" }, "ten-cold-files": { type: "boolean" } } });
+const { values } = parseArgs({ options: { state: { type: "string" }, output: { type: "string" }, cold: { type: "boolean" }, "check-composer": { type: "boolean" }, "five-round": { type: "string" }, "five-cold-files": { type: "boolean" }, "ten-cold-files": { type: "boolean" }, "twenty-cold-files": { type: "boolean" } } });
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const modelID = stack.model_id ?? "qwen2.5-7b";
@@ -23,15 +23,18 @@ const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.jso
 const members = enrolledMembers(stack), bindings = retainedBindings(stack, registry);
 const ten = Boolean(values["ten-cold-files"]);
 const five = Boolean(values["five-cold-files"] || values["five-round"]);
-const capacity = five || ten;
-const coldFiles = Boolean(values["five-cold-files"] || ten);
-assert.ok(!(five && ten), "Choose one capacity profile");
+const twenty = Boolean(values["twenty-cold-files"]);
+const capacity = five || ten || twenty;
+const coldFiles = Boolean(values["five-cold-files"] || ten || twenty);
+assert.ok([five, ten, twenty].filter(Boolean).length <= 1, "Choose one capacity profile");
 assert.equal(five, stack.capacity_five === true, "Five-user tests require their own dedicated site");
 assert.equal(ten, stack.capacity_ten === true, "Ten-user tests require their own dedicated site");
+assert.equal(twenty, stack.capacity_twenty === true, "Twenty-user tests require their own dedicated site");
 if (capacity) {
   assert.ok((coldFiles ? !values["five-round"] : ["1", "2"].includes(values["five-round"])) && values.cold && !values["check-composer"]);
-  assert.equal(stack.parent, ten ? "https://app.capacity10-m6.test:19160" : "https://app.capacity5-m6.test:19060");
-  assert.equal(registry.max_active, ten ? 10 : 5);
+  const [membersActive, port] = twenty ? [20, 19260] : ten ? [10, 19160] : [5, 19060];
+  assert.equal(stack.parent, `https://app.capacity${membersActive}-m6.test:${port}`);
+  assert.equal(registry.max_active, membersActive);
   assert.equal(modelID, "deepseek-v4-flash-agent");
 }
 const report = { environment, site: stack.deployment, registry: registry.deployment, started: new Date().toISOString(),

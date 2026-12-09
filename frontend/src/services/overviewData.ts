@@ -1,10 +1,10 @@
 import { assertSessionEpoch, getSessionEpoch, staleSessionError } from "../auth/session";
+import { isMembershipRequired } from "../auth/usageAdmission";
 import { structureLibraryApi } from "../structure-library/api";
 import type { OverviewData, OverviewKnowledge, OverviewKnowledgeActivity, OverviewSource, OverviewStructure, OverviewTaskSource } from "../types/overview";
 import type { UsageStatus } from "../types/usage";
-import { fetchKnowledgeSources } from "./api";
+import { fetchOverviewSnapshot, type OverviewSnapshot } from "./overviewSnapshot";
 import { fetchOverviewTasks } from "./overviewTasks";
-import { fetchUsageActivityByGroup, fetchUsageSummary } from "./usage";
 
 const MAX_STRUCTURES = 10_000;
 const STRUCTURE_PAGE_SIZE = 100;
@@ -28,10 +28,12 @@ export async function fetchOverviewData(signal?: AbortSignal): Promise<OverviewD
   };
   const failed = (error: unknown) => {
     check();
-    if (isAbort(error)) throw error;
+    if (isAbort(error) || isMembershipRequired(error)) throw error;
   };
   check();
   const now = new Date();
+  const snapshot = await fetchOverviewSnapshot(new Date(now.getTime() - 365 * DAY_MS).toISOString(), now.toISOString(), signal);
+  check();
 
   const structures = async (): Promise<OverviewSource<OverviewStructure[]>> => {
     const records = new Map<string, OverviewStructure>();
@@ -41,7 +43,8 @@ export async function fetchOverviewData(signal?: AbortSignal): Promise<OverviewD
     try {
       while (true) {
         check();
-        const page = await structureLibraryApi.list("", cursor, signal, STRUCTURE_PAGE_SIZE);
+        const page: OverviewSnapshot["structures"] = pages === 0 ? snapshot.structures : await structureLibraryApi.list("", cursor, signal, STRUCTURE_PAGE_SIZE);
+        if (!page) throw new Error("首批记录不可用");
         check();
         pages += 1;
         for (const record of page.items) {
@@ -65,7 +68,7 @@ export async function fetchOverviewData(signal?: AbortSignal): Promise<OverviewD
   };
 
   const tasks = async (): Promise<OverviewTaskSource[]> => {
-    try { const result = await fetchOverviewTasks(signal); check(); return result; }
+    try { const result = await fetchOverviewTasks(signal, snapshot.tasks); check(); return result; }
     catch (error) {
       failed(error);
       return Object.entries(taskLabels).map(([id, label]) => ({ id: id as OverviewTaskSource["id"], label, status: "unavailable", total: null, tasks: [], message: message(error, "计算任务暂时无法读取") }));
@@ -74,7 +77,8 @@ export async function fetchOverviewData(signal?: AbortSignal): Promise<OverviewD
 
   const knowledge = async (): Promise<OverviewSource<OverviewKnowledge>> => {
     try {
-      const result = await fetchKnowledgeSources(signal);
+      const result = snapshot.knowledge;
+      if (!result) throw new Error("来源不可用");
       check();
       const sources = result.sources.map(source => ({
         id: source.data_source,
@@ -93,28 +97,20 @@ export async function fetchOverviewData(signal?: AbortSignal): Promise<OverviewD
   };
 
   const activity = async (): Promise<OverviewSource<OverviewKnowledgeActivity>> => {
-    const [summary, recent] = await Promise.allSettled([
-      fetchUsageSummary({ start: new Date(now.getTime() - 365 * DAY_MS).toISOString(), end: now.toISOString(), module_group: "knowledge", timezone: "Asia/Shanghai" }, signal),
-      fetchUsageActivityByGroup(0, "knowledge", signal),
-    ]);
-    check();
-    if (summary.status === "rejected") failed(summary.reason);
-    if (recent.status === "rejected") failed(recent.reason);
-    if (summary.status === "rejected" && recent.status === "rejected") {
-      return { status: "unavailable", data: null, message: message(summary.reason, "知识活动统计暂时不可用") };
-    }
+    const { summary, recent } = snapshot;
+    if (!summary && !recent) return { status: "unavailable", data: null, message: "知识活动统计暂时不可用" };
     const warnings = [
-      ...(summary.status === "fulfilled" ? summary.value.coverage.warnings : [message(summary.reason, "知识活动日统计暂时不可用")]),
-      ...(recent.status === "fulfilled" ? recent.value.warnings : [message(recent.reason, "最近知识活动暂时不可用")]),
+      ...(summary ? summary.coverage.warnings : ["知识活动日统计暂时不可用"]),
+      ...(recent ? recent.warnings : ["最近知识活动暂时不可用"]),
     ];
-    const partial = summary.status === "rejected" || recent.status === "rejected";
+    const partial = !summary || !recent;
     return {
       status: partial ? "partial" : "ready",
       data: {
-        dailyAvailable: summary.status === "fulfilled",
-        recentAvailable: recent.status === "fulfilled",
-        daily: summary.status === "fulfilled" ? summary.value.daily.map(day => ({ date: day.date, count: day.tasks })) : [],
-        recent: recent.status === "fulfilled" ? recent.value.items.map(item => ({
+        dailyAvailable: Boolean(summary),
+        recentAvailable: Boolean(recent),
+        daily: summary ? summary.daily.map(day => ({ date: day.date, count: day.tasks })) : [],
+        recent: recent ? recent.items.map(item => ({
           id: `${item.module}:${item.task_id}`,
           title: item.module === "online_knowledge" ? "在线知识抽取" : "知识检索",
           status: item.status,

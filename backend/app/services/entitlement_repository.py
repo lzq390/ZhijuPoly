@@ -2,7 +2,7 @@
 from contextlib import nullcontext
 
 from task_usage import entitlements as core
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection as postgres_connection
 from task_usage.entitlements import EntitlementError, EntitlementConflict, EntitlementLimitExceeded, EntitlementPolicyError
 
 class EntitlementRepository:

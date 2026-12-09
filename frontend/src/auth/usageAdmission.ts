@@ -131,6 +131,9 @@ export class UsageOperationError extends Error {
     this.name = "UsageOperationError";
   }
 }
+export function isMembershipRequired(error: unknown): boolean {
+  return error instanceof UsageOperationError && error.status === 403 && error.code === "membership_required";
+}
 export function usageFailure(response: Response, payload: unknown, ticket?: UsageTicket) {
   const value = payload as { detail?: { code?: string; operation_id?: string }; code?: string; operation_id?: string } | null;
   const code = value?.detail?.code ?? value?.code;

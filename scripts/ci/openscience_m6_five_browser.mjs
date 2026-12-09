@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-export const capacityRoles = [..."abcdefghijk"];
+export const capacityRoles = [..."abcdefghijklmnopqrstu"];
 
 // The control account is enrolled so that it reaches capacity admission.
 // It must never get a workspace while the measured users are online.

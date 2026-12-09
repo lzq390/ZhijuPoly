@@ -7,6 +7,7 @@ import hmac
 import os
 from pathlib import Path
 import secrets
+from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -110,13 +111,14 @@ def create_app():
     operator_id = UUID(operator) if operator is not None else None
     environment = authority_environment()
     profile = candidate_profile(environment)
-    mode = timing.mode_for(profile is PROFILES["deploy-m6"]["capacity_ten"])
+    deploy = PROFILES["deploy-m6"]
+    mode = timing.mode_for(profile in (deploy["capacity_ten"], deploy["capacity_twenty"]))
     members = candidate_members(environment)
     owner_workspaces = {m["user_id"]: m["workspace_user_id"] for m in members}
     parent = checked_origin("OPENSCIENCE_M2_PARENT_ORIGIN", profile["parent"])
     agent = checked_origin("OPENSCIENCE_M2_AGENT_ORIGIN", profile["agent"])
     other_origins = {
-        site[key] for site in (*PROFILES.values(), PROFILES["deploy-m6"]["capacity_five"], PROFILES["deploy-m6"]["capacity_ten"])
+        site[key] for site in (*PROFILES.values(), deploy["capacity_five"], deploy["capacity_ten"], deploy["capacity_twenty"])
         if site is not profile for key in ("parent", "agent")
     }
     if parent in other_origins or agent in other_origins:
@@ -156,6 +158,7 @@ def create_app():
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.ten_authority_mode = mode
     app.state.ten_authority_ready = False
+    app.state.ticket_connection_slots = BoundedSemaphore(profile.get("member_count", 2) - 1)
     app.state.auth = auth
     repository_type = timing.MeasuredEntitlementRepository if mode != "off" else EntitlementRepository
     if mode in ("batch", "batch-reuse"):

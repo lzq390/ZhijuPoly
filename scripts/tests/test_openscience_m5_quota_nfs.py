@@ -44,7 +44,7 @@ class QuotaNfsTest(unittest.TestCase):
         self.claim = nfs.claim_record("src", *nfs.ownership(self.registry), *(b["filesystem_uuid"] for b in self.bindings))
 
     def test_capacity_claim_records_all_filesystems_and_rejects_aliases(self):
-        for roles in ("abcdef", "abcdefghijk"):
+        for roles in ("abcdef", "abcdefghijk", "abcdefghijklmnopqrstu"):
             ids = [str(uuid4()) for _ in roles]
             record = nfs.claim_record("src", *nfs.ownership(self.registry), *ids)
             self.assertEqual(record["filesystem_uuids"], dict(zip(roles, ids)))

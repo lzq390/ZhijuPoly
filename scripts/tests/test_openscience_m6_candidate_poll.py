@@ -29,6 +29,7 @@ class CandidatePollTest(unittest.TestCase):
             "disk_watermark": self.policy, "native_claim": self.claim,
             "candidate_owners": {"a": {"uid": 21}, "b": {"uid": 22}},
         })
+        self.registry.quota_keys.return_value = ["deploy-m6/a", "deploy-m6/b"]
         self.pool = host.CandidatePool(self.registry, self.policy)
         self.pool.control.mkdir()
         host.water_monitor.publish(self.pool.control / "installed.json", dict(claim=self.claim, filesystem_uuid="host"))

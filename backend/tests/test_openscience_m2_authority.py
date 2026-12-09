@@ -91,7 +91,7 @@ def test_local_deployment_requires_registered_members_and_a_scoped_database(monk
             validate_candidate_dsn("deploy-m6", dsn, "auth")
 
 
-@pytest.mark.parametrize(("flag", "slots"), [("FIVE", "abcdef"), ("TEN", "abcdefghijk")])
+@pytest.mark.parametrize(("flag", "slots"), [("FIVE", "abcdef"), ("TEN", "abcdefghijk"), ("TWENTY", "abcdefghijklmnopqrstu")])
 def test_capacity_enrollment_requires_all_distinct_owners_and_a_private_browser_profile(monkeypatch, tmp_path, flag, slots):
     from app.auth.openscience_candidate import candidate_members, candidate_profile
 
@@ -105,7 +105,7 @@ def test_capacity_enrollment_requires_all_distinct_owners_and_a_private_browser_
         candidate_members("deploy-m6", path, capacity_five=False)
     monkeypatch.setenv(f"OPENSCIENCE_M6_CAPACITY_{flag}", "1")
     assert candidate_members("deploy-m6", path) == members
-    assert candidate_profile("deploy-m6")["parent"] != candidate_profile("deploy-m6", False, False)["parent"]
+    assert candidate_profile("deploy-m6")["parent"] != candidate_profile("deploy-m6", False, False, False)["parent"]
     with pytest.raises(ValueError, match="requires a deployment candidate"):
         candidate_profile("dev-m6")
     members[-1]["user_id"] = members[0]["user_id"]
@@ -131,7 +131,8 @@ def test_candidates_cannot_use_each_others_browser_origins(monkeypatch, tmp_path
     from app.auth.openscience_dev import create_app
 
     for env, other in (("dev-m1", PROFILES["dev-m6"]), ("dev-m6", PROFILES["dev-m1"]),
-                       ("dev-m1", PROFILES["deploy-m6"]["capacity_ten"])):
+                       ("dev-m1", PROFILES["deploy-m6"]["capacity_ten"]),
+                       ("dev-m1", PROFILES["deploy-m6"]["capacity_twenty"])):
         monkeypatch.setenv("OPENSCIENCE_M2_ENVIRONMENT", env)
         create_app()
         for key, origin in (("OPENSCIENCE_M2_PARENT_ORIGIN", "parent"), ("OPENSCIENCE_M2_AGENT_ORIGIN", "agent")):

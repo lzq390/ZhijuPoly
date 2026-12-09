@@ -118,10 +118,14 @@ def activity(request: Request, module: str | None = Query(None, max_length=64, p
     result["modules"] = [{"id": item["id"], "label": item["label"]}
                          for item in catalog_modules() if item["coverage"] != "external"]
     result["module_groups"] = module_groups(include_external=False)
-    result["warnings"] = [
+    result["warnings"] = activity_warnings(request)
+    return result
+
+
+def activity_warnings(request):
+    return [
         "仅展示已观测并保留的操作，不作为计次，也不改变功能权限或额度。",
         "同一任务合并展示最新尝试；历史未采集任务不会补记，OpenScience 独立服务尚未接入。",
         "操作记录不保存完整结果；请在原功能页面查看仍可用的结果。",
         *_observation_warnings(request),
     ]
-    return result

@@ -33,7 +33,7 @@ async function candidate(t, beforeGrant = async () => {}, predictionOwners = 5) 
   });
   gateway.listen(join(root, "gateway"));
   await once(gateway, "listening");
-  const keys = [..."abcdefghijk"].slice(0, predictionOwners + 1);
+  const keys = [..."abcdefghijklmnopqrstu"].slice(0, predictionOwners + 1);
   await writeFile(join(root, "ingress"), "secret");
   for (const owner of keys) {
     peers[owner] = join(root, owner);
@@ -111,20 +111,20 @@ test("five owners share two native slots in FIFO order with one grant and dispat
   assert.equal(new Set(c.grants.map(g => g.operation_id)).size, 5);
 });
 
-test("ten owners keep two native slots and reject overflow before creating a grant", async t => {
-  const c = await candidate(t, undefined, 10);
-  const owners = [..."abcdefghij"];
+for (const limit of [10, 20]) test(`${limit} owners keep two native slots and reject overflow before creating a grant`, async t => {
+  const c = await candidate(t, undefined, limit);
+  const labels = "abcdefghijklmnopqrstu";
+  const owners = [...labels.slice(0, limit)];
   const pending = [await c.active("a"), await c.active("b")];
   for (const owner of owners.slice(2)) pending.push(await c.waiting(owner));
-  for (const owner of ["a", "j", "k"]) assert.equal((await c.call(owner, "excess").done).status, 429);
+  for (const owner of [owners[0], owners.at(-1), labels[limit]]) assert.equal((await c.call(owner, "excess").done).status, 429);
   assert.deepEqual(c.native, ["a", "b"]);
   for (let i = 0; i < owners.length - 2; i++) {
     c.held.get(owners[i])();
     await waitFor(() => c.held.has(owners[i + 2]));
     assert.equal(c.held.size, 2);
   }
-  c.held.get("i")();
-  c.held.get("j")();
+  for (const owner of owners.slice(-2)) c.held.get(owner)();
   const results = await Promise.all(pending.map(request => request.done));
   assert.deepEqual(results.map(r => [r.status, JSON.parse(r.body).owner]), owners.map(owner => [200, owner]));
   assert.deepEqual(c.grants.map(g => g.agent_session), owners);

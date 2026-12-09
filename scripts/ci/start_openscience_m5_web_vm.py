@@ -13,7 +13,9 @@ import verify_openscience_m5_quota as offline
 from openscience_m5_backup import available_bytes, private_file, require_space, separate_disks
 from openscience_m5_quota_inputs import stage_inputs
 from openscience_m5_native_storage import ssh_config_text
-from openscience_per_user_dev import CANDIDATE_ROLES, check_ten_host_headroom, validate_candidate_owners, write_atomic
+from openscience_per_user_dev import (
+    CANDIDATE_ROLES, check_ten_host_headroom, check_twenty_host_headroom, validate_candidate_owners, write_atomic,
+)
 from prepare_openscience_m5_water_pool import DEDICATED, registered_pool, storage_lock
 
 BOOT = """#!/bin/sh
@@ -110,9 +112,10 @@ def build(work, registry, packages, evidence, base, modules, owners=None, archiv
         with private_file(owners) as handle:
             rows = validate_candidate_owners(json.load(handle))
         roles = tuple(sorted(rows))
-        if len(roles) == 11:
+        if len(roles) in (11, 21):
             medium = work.parent if create_work else work
-            check_ten_host_headroom(available_bytes(medium) // 1024**2, media_devices=[device(medium)])
+            check = check_ten_host_headroom if len(roles) == 11 else check_twenty_host_headroom
+            check(available_bytes(medium) // 1024**2, media_devices=[device(medium)])
     if create_work:
         work.mkdir(mode=0o700)
     inputs.mkdir()
@@ -286,7 +289,7 @@ def resume(work):
 def checked_layout(work, config):
     archive = Path(config["backup_dir"]) if "backup_dir" in config else None
     roles = config.get("roles", ["a", "b"])
-    if not isinstance(roles, list) or not 2 <= len(roles) <= 11 or roles != list(CANDIDATE_ROLES[:len(roles)]):
+    if not isinstance(roles, list) or not (2 <= len(roles) <= 11 or len(roles) == 21) or roles != list(CANDIDATE_ROLES[:len(roles)]):
         raise ValueError("Unexpected retained quota volume roster")
     local_dst = config.get("restore_target") is True or config.get("local_destinations") is True
     layout = disk_layout(work, archive, restore_target=local_dst, roles=roles)
@@ -314,8 +317,10 @@ def launch_pinned(work, port, water):
     if water and "backup_dir" in config:
         raise ValueError("A candidate with split storage cannot use the synthetic water pool")
     layout = checked_layout(work, config) if "backup_dir" in config else disk_layout(work, None)
-    if len(config.get("roles", [])) == 11:
-        check_ten_host_headroom(available_bytes(work) // 1024**2, media_devices=[device(work)])
+    owner_count = len(config.get("roles", []))
+    if owner_count in (11, 21):
+        check = check_ten_host_headroom if owner_count == 11 else check_twenty_host_headroom
+        check(available_bytes(work) // 1024**2, media_devices=[device(work)])
     with socket.socket() as listener:
         # Match a restarting TCP listener: a completed loopback SSH connection
         # may still be in TIME_WAIT after the previous QEMU has exited.
@@ -362,7 +367,12 @@ def launch_pinned(work, port, water):
         "-drive",
         "file=inputs.iso,format=raw,if=virtio,readonly=on",
     ]
-    for serial, (path, _) in layout.items():
+    if owner_count == 21:
+        # Forty-three quota/backup disks exceed the root bus's PCI slot count.
+        for segment in range(2):
+            argv.extend(("-device", f"pcie-pci-bridge,id=quota{segment}"))
+    for index, (serial, (path, _)) in enumerate(layout.items()):
+        bus = f",bus=quota{index // 24}" if owner_count == 21 else ""
         escaped_path = str(path).replace(",", ",,")
         argv.extend(
             [
@@ -373,7 +383,7 @@ def launch_pinned(work, port, water):
                     else f"if=none,file={escaped_path},format=raw,id={serial}"
                 ),
                 "-device",
-                f"virtio-blk-pci,drive={serial},serial={serial}",
+                f"virtio-blk-pci,drive={serial},serial={serial}{bus}",
             ]
         )
     if water:

@@ -82,7 +82,7 @@ class SupervisorStartupTest(unittest.TestCase):
         self.assertFalse(self.address.exists())
 
     def test_capacity_station_admits_lifecycle_and_write_checks_independently(self):
-        for capacity in (5, 10):
+        for capacity in (5, 20, 10):
             with self.subTest(capacity=capacity):
                 socket_dir = None
                 if capacity == 10:
@@ -98,9 +98,11 @@ class SupervisorStartupTest(unittest.TestCase):
 
     def check_capacity_pools(self, capacity, socket_dir):
         owners = {role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
-                  for uid, role in enumerate("abcdefghijk"[:capacity + 1], 210001)}
+                  for uid, role in enumerate(manager.CANDIDATE_ROLES[:capacity + 1], 210001)}
         self.registry.data = {"format": 6, "deployment": uuid4().hex, "workspaces": {},
                               "candidate_owners": owners, "max_active": capacity}
+        if capacity == 20:
+            self.registry.data.update(memory_profile="interactive", capacity=manager.TWENTY_CAPACITY)
         self.registry.save()
         users = [owner["user_id"] for owner in owners.values()]
         active = {"ensure": set(), "check-write": set()}
@@ -155,6 +157,45 @@ class SupervisorStartupTest(unittest.TestCase):
         with patch.object(service, "local_engine"), self.assertRaisesRegex(manager.Problem, "bindings are incomplete"):
             service.serve(self.root, 30)
         self.assertFalse(self.address.exists())
+
+    def test_twenty_owner_handoffs_follow_first_watermark_registration_without_restart(self):
+        owners = {role: {"user_id": str(uuid4())} for role in manager.CANDIDATE_ROLES}
+        self.registry.data = {"format": 4, "max_active": 20, "candidate_owners": owners}
+        self.registry.save()
+        user = owners["t"]["user_id"]
+        expected = {"state": "running", "user_id": user, "environment": "deploy-m6"}
+        project = SimpleNamespace(ensure=lambda **kwargs: expected.copy())
+        listening, handlers = threading.Event(), {}
+        host = SimpleNamespace(poll=lambda root, stop, ready: (ready.set(), stop.wait()),
+                               relay=lambda root, stop: stop.wait())
+
+        def ensure(root, operation, *args):
+            self.assertEqual(operation, "ensure")
+            return manager.execute(SimpleNamespace(state_dir=root, command=operation, environment=args[1],
+                                                   user_id=args[3], require_disk_watermark="--require-disk-watermark" in args))
+
+        with (patch.object(service, "local_engine"), patch.object(service.signal, "signal", handlers.__setitem__),
+              patch.object(service, "log_diagnostic", side_effect=lambda *args, **kw: listening.set()),
+              patch.object(service, "manager", side_effect=ensure), patch.object(service, "pilot_module", return_value=host),
+              patch.object(manager.Registry, "bindings"), patch.object(manager.Registry, "workspace", return_value=project) as workspace,
+              patch.object(service.PreparedResidents, "register", return_value=None), ThreadPoolExecutor(1) as pool):
+            server = pool.submit(service.serve, self.root, 30)
+            try:
+                self.assertTrue(listening.wait(3))
+                for op in ("attach", "prepare"):
+                    result = self.request(user, op, "deploy-m6")
+                    self.assertFalse(result["ok"])
+                    self.assertIn("Register the candidate disk watermark", result["error"])
+                workspace.assert_not_called()
+                self.registry.data.update(format=5, disk_watermark={"filesystem_uuid": str(uuid4())})
+                self.registry.save()
+                for op in ("prepare", "attach"):
+                    self.assertTrue(self.request(user, op, "deploy-m6")["ok"])
+                self.assertFalse(self.request(owners["u"]["user_id"], "prepare", "deploy-m6")["ok"])
+            finally:
+                if signal.SIGTERM in handlers:
+                    handlers[signal.SIGTERM]()
+                server.result(timeout=5)
 
     def test_socket_is_published_only_after_acquiring_watermark_poller_lock(self):
         owners = {

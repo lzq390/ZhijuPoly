@@ -2028,6 +2028,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/overview",
+      "feature": "F01",
+      "resource": "personal-overview",
+      "permission": "member",
+      "frontend": "overview",
+      "cases": ["I01", "I03"]
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/usage/activity",
       "feature": "personal-usage",
       "resource": "owner-usage",

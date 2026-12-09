@@ -19,6 +19,7 @@ SLOTS = ("src-a", "src-b", "dst-a", "dst-b")
 # The first dev VM enumerated metadata() in insertion order. Its four export
 # IDs match the subsequent checked-in driver and the exact legacy config below.
 LEGACY_DRIVERS = {
+    "e4657e6c18f6c06da1a7a40e7744c2daf70240055d20e0ba04718b67bb123136",
     "96d93aff55e4d266a44b1899179eb423ef50d9be56829e80ad049a7cc1383fba",
     "744329b9c4cf2d9869c3eac09ece7ddad9953341862874b8f4eb0e9c74a9a7fb",
     "821bebc34f3746533fab68454ec99236af4a2af7833585234b0880babbcaeade",
@@ -29,7 +30,7 @@ LEGACY_DRIVERS = {
 
 def export_slots(roles):
     roles = sorted(roles)
-    if not 2 <= len(roles) <= 11 or roles != list("abcdefghijk"[:len(roles)]):
+    if not (2 <= len(roles) <= 11 or len(roles) == 21) or roles != list("abcdefghijklmnopqrstu"[:len(roles)]):
         raise ValueError("Invalid registered NFS owners")
     return tuple(f"{phase}-{role}" for phase in ("src", "dst") for role in roles)
 

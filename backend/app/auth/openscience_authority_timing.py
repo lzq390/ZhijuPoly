@@ -29,10 +29,10 @@ _stages = ContextVar("openscience_authority_stages", default=None)
 _batch_issue = ContextVar("openscience_batch_issue", default=False)
 
 
-def mode_for(ten_station):
+def mode_for(prepared_station):
     mode = os.environ.get(MODE_ENV, "off")
-    if mode not in ("off", "diagnostic", "startup", "batch", "batch-reuse") or (mode != "off" and not ten_station):
-        raise ValueError("Authority timing modes require the isolated ten-user station")
+    if mode not in ("off", "diagnostic", "startup", "batch", "batch-reuse") or (mode != "off" and not prepared_station):
+        raise ValueError("Authority timing modes require the isolated ten-user or twenty-user station")
     return mode
 
 
@@ -215,7 +215,8 @@ async def measured_request(app, mode, route, scope, receive, send):
     batch = _batch_issue.set(grouped)
     started = perf_counter()
     trace_id = secrets.token_hex(8)
-    request = (ticket_connections.TicketConnections(mode, scope["app"].state.auth.settings, trace_id)
+    request = (ticket_connections.TicketConnections(mode, scope["app"].state.auth.settings, trace_id,
+                                                     slots=scope["app"].state.ticket_connection_slots)
                if grouped and "app" in scope else None)
     connections = ticket_connections.current.set(request)
     status = 500

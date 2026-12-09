@@ -31,6 +31,14 @@
       "frontend_port": 19163,
       "member_count": 11,
       "initially_enabled": false
+    },
+    "capacity_twenty": {
+      "parent": "https://app.capacity20-m6.test:19260",
+      "agent": "https://agent.capacity20-m6.test:19261",
+      "authority_port": 19262,
+      "frontend_port": 19263,
+      "member_count": 21,
+      "initially_enabled": false
     }
   }
 }

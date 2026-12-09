@@ -219,11 +219,17 @@ class PolymerMdRepository:
         with self.service_connection() as c:
             return self._get(c, job_id)
 
-    def list_jobs(self, *, owner_user_id: str, page=1, page_size=20):
+    def list_jobs(self, *, owner_user_id: str, page=1, page_size=20, overview=False):
+        # Overview uses only display metadata. Let PostgreSQL project the one
+        # request field it needs without fetching scientific results or children.
+        columns = """job_id::text AS job_id, status, quality_status, stage, created_at, updated_at, finished_at,
+                     jsonb_build_object('calculation', scientific_request->'calculation') AS scientific_request""" if overview else "job_id"
         with self.connection_factory(self.dsn) as c:
             total = c.execute("SELECT count(*) AS n FROM polymer_md.jobs WHERE owner_user_id=%s::uuid", (owner_user_id,)).fetchone()["n"]
-            ids = c.execute("SELECT job_id FROM polymer_md.jobs WHERE owner_user_id=%s::uuid ORDER BY enqueue_sequence DESC LIMIT %s OFFSET %s", (owner_user_id, page_size, (page-1)*page_size)).fetchall()
-            return {"items": [public_job(self._get(c, str(r["job_id"]), owner=owner_user_id)) for r in ids], "total": total, "page": page, "page_size": page_size}
+            rows = c.execute(f"SELECT {columns} FROM polymer_md.jobs WHERE owner_user_id=%s::uuid ORDER BY enqueue_sequence DESC LIMIT %s OFFSET %s",
+                             (owner_user_id, page_size, (page-1)*page_size)).fetchall()
+            items = rows if overview else [public_job(self._get(c, str(row["job_id"]), owner=owner_user_id)) for row in rows]
+            return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     def find_idempotent_job(self, request: ScientificRequest, *, owner_user_id: str, idempotency_key: str):
         """An accepted request can be replayed while execution transport is down."""

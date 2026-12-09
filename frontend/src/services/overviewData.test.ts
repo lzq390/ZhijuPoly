@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installSession, retireSession } from "../auth/session";
+import { UsageOperationError } from "../auth/usageAdmission";
 import type { KnowledgeSourcesResponse } from "../types";
 import type { OverviewTaskSource } from "../types/overview";
 import type { StructureRecordSummary } from "../structure-library/types";
 import type { UsageActivity, UsageSummary } from "../types/usage";
+import type { OverviewSnapshot } from "./overviewSnapshot";
 import { fetchOverviewData } from "./overviewData";
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), tasks: vi.fn(), knowledge: vi.fn(), summary: vi.fn(), activity: vi.fn()
+  list: vi.fn(), tasks: vi.fn(), snapshot: vi.fn()
 }));
 vi.mock("../structure-library/api", () => ({ structureLibraryApi: { list: api.list } }));
 vi.mock("./overviewTasks", () => ({ fetchOverviewTasks: api.tasks }));
-vi.mock("./api", () => ({ fetchKnowledgeSources: api.knowledge }));
-vi.mock("./usage", () => ({ fetchUsageSummary: api.summary, fetchUsageActivityByGroup: api.activity }));
+vi.mock("./overviewSnapshot", () => ({ fetchOverviewSnapshot: api.snapshot }));
 
 const timestamp = "2026-10-21T03:45:00.000Z";
 function member(id = "overview-a") {
@@ -48,26 +49,29 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+let snapshot: OverviewSnapshot;
 beforeEach(() => {
-  retireSession(); member(); vi.clearAllMocks();
+  retireSession(); member(); vi.resetAllMocks();
   api.list.mockResolvedValue({ items: [], next_cursor: null });
   api.tasks.mockResolvedValue(taskSources);
-  api.knowledge.mockResolvedValue(knowledge());
-  api.summary.mockResolvedValue(summary());
-  api.activity.mockResolvedValue(activity());
+  snapshot = { structures: { items: [], next_cursor: null }, tasks: { monomerMd: {}, monomerDft: {}, polymerMd: {}, polymerizationBatch: {} },
+    knowledge: knowledge(), summary: summary(), recent: activity() };
+  api.snapshot.mockResolvedValue(snapshot);
 });
 afterEach(() => { retireSession(); vi.useRealTimers(); });
 
 describe("overview data sources", () => {
   it("reads every saved-structure page and keeps source totals separate", async () => {
-    api.list.mockResolvedValueOnce({ items: [structure("first")], next_cursor: "page-2" })
-      .mockResolvedValueOnce({ items: [structure("second")], next_cursor: "page-3" })
+    snapshot.structures = { items: [structure("first")], next_cursor: "page-2" };
+    api.list.mockResolvedValueOnce({ items: [structure("second")], next_cursor: "page-3" })
       .mockResolvedValueOnce({ items: [structure("third")], next_cursor: null });
     const controller = new AbortController();
     const result = await fetchOverviewData(controller.signal);
     expect(result.structures.status).toBe("ready");
     expect(result.structures.data).toEqual(["first", "second", "third"].map(id => ({ id, name: `结构 ${id}`, createdAt: timestamp, updatedAt: timestamp })));
-    expect(api.list.mock.calls.map(call => call[1] ?? null)).toEqual([null, "page-2", "page-3"]);
+    expect(api.snapshot).toHaveBeenCalledTimes(1);
+    expect(api.tasks).toHaveBeenCalledWith(controller.signal, snapshot.tasks);
+    expect(api.list.mock.calls.map(call => call[1] ?? null)).toEqual(["page-2", "page-3"]);
     expect(api.list.mock.calls.every(call => call[0] === "" && call[2] instanceof AbortSignal && call[3] === 100)).toBe(true);
     expect(result.taskSources).toEqual(taskSources);
     expect(result.knowledge.status).toBe("ready");
@@ -78,7 +82,7 @@ describe("overview data sources", () => {
   });
 
   it.each(["later-page failure", "repeated cursor"])("retains saved structures as partial after %s", async failure => {
-    api.list.mockResolvedValueOnce({ items: [structure("first")], next_cursor: "same-page" });
+    snapshot.structures = { items: [structure("first")], next_cursor: "same-page" };
     if (failure === "later-page failure") api.list.mockRejectedValueOnce(new Error("结构库暂不可用"));
     else api.list.mockResolvedValue({ items: [structure("second")], next_cursor: "same-page" });
     const result = await fetchOverviewData();
@@ -90,14 +94,22 @@ describe("overview data sources", () => {
   });
 
   it("marks a failed first structure page unavailable instead of reporting zero records", async () => {
-    api.list.mockRejectedValue(new Error("结构库尚未启用"));
+    snapshot.structures = null;
     const result = await fetchOverviewData();
     expect(result.structures).toMatchObject({ status: "unavailable", data: null });
     expect(result.taskSources).toEqual(taskSources);
     expect(result.knowledgeActivity.status).toBe("ready");
   });
 
+  it.each(["structures", "tasks"])("discards the entire snapshot when access is revoked during %s pagination", async source => {
+    snapshot.structures = { items: [structure("first")], next_cursor: "next" };
+    const denied = new UsageOperationError(403, "membership_required");
+    (source === "structures" ? api.list : api.tasks).mockRejectedValueOnce(denied);
+    await expect(fetchOverviewData()).rejects.toBe(denied);
+  });
+
   it("marks a bounded structure scan partial when more than 10,000 records exist", async () => {
+    snapshot.structures = { items: Array.from({ length: 100 }, (_, i) => structure(String(i))), next_cursor: "100" };
     api.list.mockImplementation((_query: string, cursor?: string | null) => {
       const offset = Number(cursor ?? 0);
       return Promise.resolve({ items: Array.from({ length: 100 }, (_, index) => structure(String(offset + index))),
@@ -107,21 +119,22 @@ describe("overview data sources", () => {
     expect(result.structures.status).toBe("partial");
     expect(result.structures.data).toHaveLength(10_000);
     expect(result.structures.message).toBeTruthy();
-    expect(api.list).toHaveBeenCalledTimes(100);
+    expect(api.list).toHaveBeenCalledTimes(99);
   });
 
   it("bounds empty pages with advancing cursors instead of treating them as a complete zero", async () => {
-    let page = 0;
+    snapshot.structures = { items: [], next_cursor: "empty-page-1" };
+    let page = 1;
     api.list.mockImplementation(() => Promise.resolve({ items: [], next_cursor: `empty-page-${++page}` }));
     const result = await fetchOverviewData();
-    expect(api.list).toHaveBeenCalledTimes(100);
+    expect(api.list).toHaveBeenCalledTimes(99);
     expect(result.structures).toMatchObject({ status: "partial", data: [] });
     expect(result.structures.message).toBeTruthy();
   });
 
   it("keeps independent structure, task and usage data when knowledge sources fail", async () => {
-    api.knowledge.mockRejectedValue(new Error("知识来源暂不可用"));
-    api.list.mockResolvedValue({ items: [structure("retained")], next_cursor: null });
+    snapshot.knowledge = null;
+    snapshot.structures = { items: [structure("retained")], next_cursor: null };
     const result = await fetchOverviewData();
     expect(result.knowledge).toMatchObject({ status: "unavailable", data: null });
     expect(result.structures.data?.map(item => item.id)).toEqual(["retained"]);
@@ -147,10 +160,10 @@ describe("overview data sources", () => {
     { enabled: false, ready: false },
     { enabled: false, ready: true }
   ])("preserves knowledge availability metadata and hides unusable totals: %o", async flags => {
-    api.knowledge.mockResolvedValue(knowledge([
+    snapshot.knowledge = knowledge([
       { data_source: "legacy", enabled: true, ready: true, total: 12 },
       { data_source: "extracted_literature", ...flags, total: 999 }
-    ]));
+    ]);
     const result = await fetchOverviewData();
     expect(result.knowledge.status).toBe("partial");
     expect(result.knowledge.data?.sources).toEqual([
@@ -160,10 +173,10 @@ describe("overview data sources", () => {
   });
 
   it("retains source metadata when every knowledge source is unavailable", async () => {
-    api.knowledge.mockResolvedValue(knowledge([
+    snapshot.knowledge = knowledge([
       { data_source: "legacy", enabled: true, ready: false, total: 99 },
       { data_source: "extracted_literature", enabled: false, ready: false, total: 99 }
-    ]));
+    ]);
     const result = await fetchOverviewData();
     expect(result.knowledge.status).toBe("unavailable");
     expect(result.knowledge.data?.sources).toEqual([
@@ -172,11 +185,11 @@ describe("overview data sources", () => {
     ]);
   });
 
-  it.each(["summary", "activity"] as const)("keeps knowledge activity partial when only %s fails", async source => {
-    api[source].mockRejectedValue(new Error("用量来源暂不可用"));
+  it.each(["summary", "recent"] as const)("keeps knowledge activity partial when only %s fails", async source => {
+    snapshot[source] = null;
     const result = await fetchOverviewData();
     expect(result.knowledgeActivity.status).toBe("partial");
-    expect(result.knowledgeActivity.data).toMatchObject({ dailyAvailable: source !== "summary", recentAvailable: source !== "activity" });
+    expect(result.knowledgeActivity.data).toMatchObject({ dailyAvailable: source !== "summary", recentAvailable: source !== "recent" });
     if (source === "summary") {
       expect(result.knowledgeActivity.data?.daily).toEqual([]);
       expect(result.knowledgeActivity.data?.recent).toEqual([expect.objectContaining({
@@ -190,8 +203,8 @@ describe("overview data sources", () => {
   });
 
   it("marks knowledge activity unavailable when both usage sources fail", async () => {
-    api.summary.mockRejectedValue(new Error("统计未启用"));
-    api.activity.mockRejectedValue(new Error("历史不可用"));
+    snapshot.summary = null;
+    snapshot.recent = null;
     const result = await fetchOverviewData();
     expect(result.knowledgeActivity).toMatchObject({ status: "unavailable", data: null });
     expect(result.structures.status).toBe("ready");
@@ -202,36 +215,35 @@ describe("overview data sources", () => {
     const startedAt = new Date("2031-02-03T15:59:59.000Z");
     const finishedAt = new Date("2031-02-03T16:00:04.000Z");
     vi.setSystemTime(startedAt);
-    const page = deferred<{ items: StructureRecordSummary[]; next_cursor: string | null }>();
-    api.list.mockReturnValue(page.promise);
+    const page = deferred<OverviewSnapshot>();
+    api.snapshot.mockReturnValue(page.promise);
     const pending = fetchOverviewData();
     vi.setSystemTime(finishedAt);
-    page.resolve({ items: [], next_cursor: null });
+    page.resolve(snapshot);
     const result = await pending;
     expect(result.asOf).toBe(startedAt.toISOString());
-    const [period] = api.summary.mock.calls[0];
-    expect(Date.parse(period.end) - Date.parse(period.start)).toBe(365 * 86_400_000);
-    expect(Date.parse(period.end)).toBe(startedAt.getTime());
-    expect(result.asOf).toBe(period.end);
+    const [start, end] = api.snapshot.mock.calls[0];
+    expect(Date.parse(end) - Date.parse(start)).toBe(365 * 86_400_000);
+    expect(Date.parse(end)).toBe(startedAt.getTime());
+    expect(result.asOf).toBe(end);
     const localDay = (value: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
     expect(localDay(result.asOf)).toBe("2031-02-03");
     expect(localDay(finishedAt.toISOString())).toBe("2031-02-04");
-    expect(period.timezone).toBe("Asia/Shanghai");
   });
 
   it("propagates an aborted source instead of converting cancellation to unavailable or zero", async () => {
-    api.summary.mockRejectedValue(new DOMException("取消读取", "AbortError"));
+    api.snapshot.mockRejectedValue(new DOMException("取消读取", "AbortError"));
     await expect(fetchOverviewData()).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it.each(["abort", "retire"] as const)("rejects all late overview data after %s", async action => {
-    const page = deferred<{ items: StructureRecordSummary[]; next_cursor: string | null }>();
-    api.list.mockReturnValue(page.promise);
+    const page = deferred<OverviewSnapshot>();
+    api.snapshot.mockReturnValue(page.promise);
     const controller = new AbortController();
     const pending = fetchOverviewData(controller.signal);
     if (action === "abort") controller.abort();
     else { retireSession(); member("overview-b"); }
-    page.resolve({ items: [structure("previous-account")], next_cursor: null });
+    page.resolve({ ...snapshot, structures: { items: [structure("previous-account")], next_cursor: null } });
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 });

@@ -16,8 +16,9 @@ _slots = BoundedSemaphore(10)
 
 
 class TicketConnections:
-    def __init__(self, mode, settings, timing_id):
-        self.reuse = mode == "batch-reuse" and _slots.acquire(blocking=False)
+    def __init__(self, mode, settings, timing_id, *, slots=None):
+        self.slots = _slots if slots is None else slots
+        self.reuse = mode == "batch-reuse" and self.slots.acquire(blocking=False)
         self.scope = "request" if self.reuse else ("baseline" if mode == "batch" else "capacity")
         self.mode, self.timing_id = mode, timing_id
         self.dsns = {"auth": settings.auth_dsn, "api": settings.application_dsn}
@@ -122,7 +123,7 @@ class TicketConnections:
         if not self.in_use and not self.observing and not self.reported:
             self.reported = True
             if self.reuse:
-                _slots.release()
+                self.slots.release()
             try:
                 print(json.dumps({"event": "openscience_authority_issue_connections", "route": "issue_connections",
                                   "timing_id": self.timing_id, "status": self.status, "scope": self.scope,

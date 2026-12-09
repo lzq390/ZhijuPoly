@@ -15,18 +15,18 @@ import verify_openscience_m6_ten_capacity as ten
 class TenPreflightTest(TestCase):
     source = {"candidate_owners": {"a": {}, "b": {}}, "max_active": 2, "capacity": ten.DEFAULT_CAPACITY}
 
-    def sample(self, docker_free, layout="local-destinations", provision=True):
+    def sample(self, docker_free, layout="local-destinations", provision=True, active=10):
         with TemporaryDirectory() as tmp:
             target, backup = (Path(tmp) / key for key in ("data", "backup"))
             target.mkdir()
             backup.mkdir()
-            free = {target: 118 * ten.GIB, backup: docker_free}
+            free = {target: (178 if active == 20 else 118) * ten.GIB, backup: docker_free}
             with (patch.object(ten, "read", return_value=self.source),
                   patch.object(ten, "local_engine"), patch.object(ten, "separate_disks"),
                   patch.object(ten.subprocess, "check_output", return_value=str(backup)),
                   patch.object(ten, "available_bytes", side_effect=free.__getitem__),
                   patch.object(ten, "host_available_mib", return_value=42112)):
-                return ten.preflight(target, backup, layout, provision=provision)
+                return ten.preflight(target, backup, layout, provision=provision, active=active)
 
     def test_exact_free_disk_is_enough_and_one_byte_short_blocks(self):
         self.assertTrue(self.sample(56 * ten.GIB)["ready"])
@@ -52,11 +52,44 @@ class TenPreflightTest(TestCase):
         self.assertEqual(split["blockers"], ["backup_build"])
         self.assertTrue(self.sample(56 * ten.GIB, "split", provision=False)["ready"])
 
+    def test_twenty_owner_media_and_budget(self):
+        with patch.object(ten, "ten_docker_reserve_mib", side_effect=AssertionError("ten-only discount")):
+            report = self.sample(80 * ten.GIB, active=20)
+        self.assertTrue(report["ready"])
+        self.assertEqual(report["archive_image_bytes"], 64 * ten.GIB)
+        self.assertEqual([report["disks"][name]["required_bytes"] // ten.GIB
+                          for name in ("docker", "target", "target_build", "backup_build")], [76, 76, 178, 80])
+        self.assertEqual(report["host_memory_mib"]["required"], 37952)
+        self.assertEqual(self.sample(80 * ten.GIB - 1, active=20)["blockers"], ["backup_build"])
+
     def test_protected_deploy_roster_and_budget_are_required(self):
         for field, value in (("max_active", 1), ("candidate_owners", {"a": {}}),
                              ("capacity", {**ten.DEFAULT_CAPACITY, "workspace_memory_mib": 2144})):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 ten.limits({**self.source, field: value})
+
+    def test_prepare_uses_short_cold_and_long_interactive_residency(self):
+        with TemporaryDirectory() as tmp:
+            source_path = Path(tmp) / "nexpoly-m6-deploy-01"
+            (source_path / "ws").mkdir(parents=True)
+            source = {**self.source, "deployment": "source", "image": "immutable",
+                      "candidate_owners": {r: dict(user_id=r, workspace=r, uid=i) for i, r in enumerate("ab")}}
+            (source_path / "ws/registry.json").write_text(json.dumps(source))
+            for active, title, seconds in ((10, "ten", 90), (20, "twenty", 1800)):
+                def initialize(args, **kwargs):
+                    self.assertEqual(args[args.index("--idle-seconds") + 1], str(seconds))
+                    self.assertEqual("--memory-profile" in args, active == 20)
+                    directory = Path(args[args.index("--state-dir") + 1])
+                    directory.mkdir()
+                    owners = json.loads((directory.parent / "owners.json").read_bytes())
+                    registry = dict(deployment="fresh", image="immutable", max_active=active, candidate_owners=owners,
+                                    capacity=ten.limits(source, active), workspaces={})
+                    (directory / "registry.json").write_text(json.dumps(registry))
+                with self.subTest(active=active), patch.object(ten, "SOURCE", source_path), patch.object(
+                    ten.subprocess, "run", side_effect=initialize
+                ):
+                    result = ten.prepare("nexpoly-m6-" + title + "-test", active)
+                    self.assertEqual(result["members"], active + 1)
 
     def test_refuse_existing_station_names_outside_the_ten_profile(self):
         with self.assertRaises(ValueError):

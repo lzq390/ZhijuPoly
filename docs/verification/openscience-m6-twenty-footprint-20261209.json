@@ -1,0 +1,1008 @@
+{
+  "all": {
+    "coincident_mib": {
+      "workspaces": {
+        "median": 4273.79,
+        "peak": 5059.57
+      },
+      "workspaces_pg_api": {
+        "median": 4499.73,
+        "peak": 6241.32
+      }
+    },
+    "first_utc": "2026-12-09T07:06:02+00:00",
+    "host_min_available_mib": 170807,
+    "host_oom_kills_delta": 0,
+    "host_pressure_pct": {
+      "cpu_full": {
+        "mean": 0.0,
+        "p95": 0.0
+      },
+      "cpu_some": {
+        "mean": 4.93,
+        "p95": 17.38
+      },
+      "io_full": {
+        "mean": 0.022,
+        "p95": 0.04
+      },
+      "io_some": {
+        "mean": 0.023,
+        "p95": 0.04
+      },
+      "memory_full": {
+        "mean": 0.033,
+        "p95": 0.01
+      },
+      "memory_some": {
+        "mean": 0.033,
+        "p95": 0.01
+      }
+    },
+    "host_swapin_pages_delta": 16,
+    "host_swapout_pages_delta": 0,
+    "last_utc": "2026-12-09T07:37:20+00:00",
+    "samples": 1879
+  },
+  "browser_windows": {
+    "browsers-clean/round-1-1": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4858.9,
+          "peak": 4981.34
+        },
+        "workspaces_pg_api": {
+          "median": 5084.91,
+          "peak": 5208.03
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 0.026,
+          "highest_interval_cores": 0.174,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.1382,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "backend": {
+          "cpu_some_pct": 0.006,
+          "highest_interval_cores": 0.265,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 0.0193,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "fixture": {
+          "cpu_some_pct": 0.0,
+          "highest_interval_cores": 0.037,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0004,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.018,
+          "highest_interval_cores": 0.302,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.2181,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.391,
+          "p95": 6.7
+        },
+        "io_full": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 6,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 6.4
+    },
+    "browsers-clean/round-1-20": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4722.58,
+          "peak": 4753.99
+        },
+        "workspaces_pg_api": {
+          "median": 4947.92,
+          "peak": 4979.49
+        }
+      },
+      "completed": false,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 0.027,
+          "highest_interval_cores": 0.148,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0921,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "backend": {
+          "cpu_some_pct": 0.01,
+          "highest_interval_cores": 0.248,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0141,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.32
+        },
+        "fixture": {
+          "cpu_some_pct": 0.0,
+          "highest_interval_cores": 0.0,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": null
+        },
+        "pg": {
+          "cpu_some_pct": 0.015,
+          "highest_interval_cores": 0.237,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.1435,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 4.367,
+          "p95": 17.12
+        },
+        "io_full": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 93,
+      "window": "browser launch to failed setup end",
+      "window_seconds": 93.5
+    },
+    "browsers-formal/round-1-1": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4951.41,
+          "peak": 4995.93
+        },
+        "workspaces_pg_api": {
+          "median": 5179.25,
+          "peak": 5234.73
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 0.032,
+          "highest_interval_cores": 0.234,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.151,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "backend": {
+          "cpu_some_pct": 0.005,
+          "highest_interval_cores": 0.261,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0133,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "fixture": {
+          "cpu_some_pct": 0.0,
+          "highest_interval_cores": 0.027,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0003,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.02,
+          "highest_interval_cores": 0.382,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.2407,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.998,
+          "p95": 9.97
+        },
+        "io_full": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 7,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 6.8
+    },
+    "browsers-formal/round-1-20": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4739.94,
+          "peak": 4747.14
+        },
+        "workspaces_pg_api": {
+          "median": 4996.75,
+          "peak": 5024.18
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 1.545,
+          "highest_interval_cores": 7.792,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 2.5527,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 13.51
+        },
+        "backend": {
+          "cpu_some_pct": 0.047,
+          "highest_interval_cores": 0.478,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0529,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.93
+        },
+        "fixture": {
+          "cpu_some_pct": 0.002,
+          "highest_interval_cores": 0.038,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0032,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.026,
+          "highest_interval_cores": 2.569,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 1.5057,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.473,
+          "p95": 12.47
+        },
+        "io_full": {
+          "mean": 0.003,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.003,
+          "p95": 0.01
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 13,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 12.5
+    },
+    "browsers-formal/round-2-1": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4748.5,
+          "peak": 4753.9
+        },
+        "workspaces_pg_api": {
+          "median": 4978.92,
+          "peak": 4986.63
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 0.025,
+          "highest_interval_cores": 0.238,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.1598,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "backend": {
+          "cpu_some_pct": 0.007,
+          "highest_interval_cores": 0.236,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0286,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.48
+        },
+        "fixture": {
+          "cpu_some_pct": 0.0,
+          "highest_interval_cores": 0.028,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0003,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.021,
+          "highest_interval_cores": 0.421,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.2655,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.295,
+          "p95": 6.57
+        },
+        "io_full": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 6,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 6.4
+    },
+    "browsers-formal/round-2-20": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4749.65,
+          "peak": 4764.83
+        },
+        "workspaces_pg_api": {
+          "median": 5005.46,
+          "peak": 5116.5
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 2.301,
+          "highest_interval_cores": 7.418,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 2.7116,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 17.24
+        },
+        "backend": {
+          "cpu_some_pct": 0.032,
+          "highest_interval_cores": 0.372,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0501,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.53
+        },
+        "fixture": {
+          "cpu_some_pct": 0.002,
+          "highest_interval_cores": 0.036,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0033,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.026,
+          "highest_interval_cores": 2.59,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 1.5441,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.438,
+          "p95": 13.83
+        },
+        "io_full": {
+          "mean": 0.003,
+          "p95": 0.01
+        },
+        "io_some": {
+          "mean": 0.003,
+          "p95": 0.01
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 13,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 13.1
+    },
+    "browsers-formal/round-3-1": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4743.23,
+          "peak": 4746.44
+        },
+        "workspaces_pg_api": {
+          "median": 4973.98,
+          "peak": 5037.99
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 0.029,
+          "highest_interval_cores": 0.518,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.1843,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "backend": {
+          "cpu_some_pct": 0.008,
+          "highest_interval_cores": 0.278,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0116,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.24
+        },
+        "fixture": {
+          "cpu_some_pct": 0.0,
+          "highest_interval_cores": 0.031,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0003,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.022,
+          "highest_interval_cores": 0.669,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.2754,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 2.283,
+          "p95": 4.04
+        },
+        "io_full": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "io_some": {
+          "mean": 0.001,
+          "p95": 0.0
+        },
+        "memory_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "memory_some": {
+          "mean": 0.0,
+          "p95": 0.0
+        }
+      },
+      "samples": 7,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 6.4
+    },
+    "browsers-formal/round-3-20": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4770.17,
+          "peak": 4779.15
+        },
+        "workspaces_pg_api": {
+          "median": 5047.96,
+          "peak": 5132.0
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 2.647,
+          "highest_interval_cores": 7.736,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 2.8821,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 17.65
+        },
+        "backend": {
+          "cpu_some_pct": 0.031,
+          "highest_interval_cores": 0.459,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0525,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.77
+        },
+        "fixture": {
+          "cpu_some_pct": 0.002,
+          "highest_interval_cores": 0.042,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0034,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.031,
+          "highest_interval_cores": 2.536,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 1.6464,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.909,
+          "p95": 15.07
+        },
+        "io_full": {
+          "mean": 0.003,
+          "p95": 0.02
+        },
+        "io_some": {
+          "mean": 0.004,
+          "p95": 0.02
+        },
+        "memory_full": {
+          "mean": 0.008,
+          "p95": 0.09
+        },
+        "memory_some": {
+          "mean": 0.008,
+          "p95": 0.09
+        }
+      },
+      "samples": 12,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 12.1
+    },
+    "mixed-control/output/mixed-1": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4769.89,
+          "peak": 4783.92
+        },
+        "workspaces_pg_api": {
+          "median": 5020.22,
+          "peak": 5435.45
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 2.479,
+          "highest_interval_cores": 8.206,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 2.4698,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 16.53
+        },
+        "backend": {
+          "cpu_some_pct": 0.027,
+          "highest_interval_cores": 0.547,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0513,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.68
+        },
+        "fixture": {
+          "cpu_some_pct": 0.002,
+          "highest_interval_cores": 0.047,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0031,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.048,
+          "highest_interval_cores": 3.342,
+          "io_some_pct": 0.001,
+          "mean_cores_per_container": 2.2406,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.091,
+          "p95": 12.22
+        },
+        "io_full": {
+          "mean": 0.003,
+          "p95": 0.01
+        },
+        "io_some": {
+          "mean": 0.003,
+          "p95": 0.01
+        },
+        "memory_full": {
+          "mean": 0.023,
+          "p95": 0.19
+        },
+        "memory_some": {
+          "mean": 0.023,
+          "p95": 0.2
+        }
+      },
+      "samples": 14,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 13.9
+    },
+    "mixed-control/output/mixed-2": {
+      "coincident_mib": {
+        "workspaces": {
+          "median": 4788.11,
+          "peak": 4795.21
+        },
+        "workspaces_pg_api": {
+          "median": 5070.4,
+          "peak": 5215.97
+        }
+      },
+      "completed": true,
+      "control_cpu_io": {
+        "api": {
+          "cpu_some_pct": 1.96,
+          "highest_interval_cores": 7.21,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 2.5248,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 12.5
+        },
+        "backend": {
+          "cpu_some_pct": 0.028,
+          "highest_interval_cores": 0.392,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.053,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 1.17
+        },
+        "fixture": {
+          "cpu_some_pct": 0.002,
+          "highest_interval_cores": 0.051,
+          "io_some_pct": 0.0,
+          "mean_cores_per_container": 0.0037,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        },
+        "pg": {
+          "cpu_some_pct": 0.044,
+          "highest_interval_cores": 3.384,
+          "io_some_pct": 0.004,
+          "mean_cores_per_container": 2.4901,
+          "memory_some_pct": 0.0,
+          "throttled_period_pct": 0.0
+        }
+      },
+      "host_oom_kills_delta": 0,
+      "host_pressure_pct": {
+        "cpu_full": {
+          "mean": 0.0,
+          "p95": 0.0
+        },
+        "cpu_some": {
+          "mean": 3.186,
+          "p95": 10.7
+        },
+        "io_full": {
+          "mean": 0.005,
+          "p95": 0.02
+        },
+        "io_some": {
+          "mean": 0.005,
+          "p95": 0.02
+        },
+        "memory_full": {
+          "mean": 0.075,
+          "p95": 0.31
+        },
+        "memory_some": {
+          "mean": 0.075,
+          "p95": 0.31
+        }
+      },
+      "samples": 12,
+      "window": "first login submitted to last successful interaction",
+      "window_seconds": 12.3
+    }
+  },
+  "container_roles": {
+    "api": {
+      "events": {
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0
+      },
+      "hwm_mib_range": [
+        179.84,
+        1479.34
+      ],
+      "incarnations": 2,
+      "limits_mib": [
+        2048.0
+      ],
+      "swap_limits_mib": [
+        2048.0
+      ]
+    },
+    "backend": {
+      "events": {
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0
+      },
+      "hwm_mib_range": [
+        232.09,
+        289.66
+      ],
+      "incarnations": 37,
+      "limits_mib": [
+        768.0
+      ],
+      "swap_limits_mib": [
+        0.0
+      ]
+    },
+    "fixture": {
+      "events": {
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0
+      },
+      "hwm_mib_range": [
+        29.48,
+        29.91
+      ],
+      "incarnations": 37,
+      "limits_mib": [
+        96.0
+      ],
+      "swap_limits_mib": [
+        0.0
+      ]
+    },
+    "pg": {
+      "events": {
+        "high": 0,
+        "max": 0,
+        "oom": 0,
+        "oom_kill": 0
+      },
+      "hwm_mib_range": [
+        90.23,
+        165.98
+      ],
+      "incarnations": 2,
+      "limits_mib": [
+        2048.0
+      ],
+      "swap_limits_mib": [
+        2048.0
+      ]
+    }
+  },
+  "discovery_errors": 0,
+  "measurement_notes": [
+    "All reports use MiB (2^20 bytes). The aggregate and per-owner pair high-water marks sum memory.current within each one-second sweep. Container lifetime high-water is cgroup memory.peak; peaks across cgroups need not coincide.",
+    "Workspaces include only the 20 owners\u2019 backends and companions. workspaces_pg_api additionally includes the candidate API and PostgreSQL. Browsers, storage VM, host processes and independent background modules are outside these sums.",
+    "Per-role high-water ranges cover every observed incarnation, including restart or recycling; guardrail events are the final observed lifetime counter for each incarnation. Account U had no workspace. Twenty-pair samples may be separated by recycling between trials.",
+    "CPU averages use CPU seconds divided by elapsed sampled seconds; throttled_period_pct is quota periods with any throttling, not time throttled. PSI is stall time as a fraction of elapsed time. Whole-host counters also see unrelated work.",
+    "Clean calibration, formal browser rounds and concurrent platform rounds are identified by their separate artifact paths. Browser windows use first login submit to last successful interaction; failed pre-login calibration uses browser start/end."
+  ],
+  "missing_pair_slots": [],
+  "pair_sampled_high_water_mib": {
+    "A": 249.49,
+    "B": 301.66,
+    "C": 259.07,
+    "D": 248.21,
+    "E": 258.01,
+    "F": 248.2,
+    "G": 255.64,
+    "H": 254.98,
+    "I": 260.81,
+    "J": 262.51,
+    "K": 262.02,
+    "L": 253.2,
+    "M": 251.98,
+    "N": 260.7,
+    "O": 256.56,
+    "P": 257.36,
+    "Q": 254.93,
+    "R": 258.16,
+    "S": 257.77,
+    "T": 254.67
+  },
+  "source": "One-second cgroup v2 memory.current samples, lifetime memory.peak and memory.events; CPU, IO, memory PSI; /proc/meminfo and /proc/vmstat. PG/API are matched by the candidate site label and process command or mount. Role discovery every three seconds.",
+  "while_all_twenty_cpu_io": {
+    "api": {
+      "cpu_some_pct": 0.456,
+      "highest_interval_cores": 8.206,
+      "io_some_pct": 0.0,
+      "mean_cores_per_container": 0.5001,
+      "memory_some_pct": 0.0,
+      "throttled_period_pct": 3.37
+    },
+    "backend": {
+      "cpu_some_pct": 0.076,
+      "highest_interval_cores": 0.994,
+      "io_some_pct": 0.134,
+      "mean_cores_per_container": 0.026,
+      "memory_some_pct": 0.0,
+      "throttled_period_pct": 1.33
+    },
+    "fixture": {
+      "cpu_some_pct": 0.097,
+      "highest_interval_cores": 0.518,
+      "io_some_pct": 0.0,
+      "mean_cores_per_container": 0.0018,
+      "memory_some_pct": 0.0,
+      "throttled_period_pct": 10.98
+    },
+    "pg": {
+      "cpu_some_pct": 0.022,
+      "highest_interval_cores": 3.384,
+      "io_some_pct": 0.0,
+      "mean_cores_per_container": 0.4692,
+      "memory_some_pct": 0.0,
+      "throttled_period_pct": 0.0
+    }
+  },
+  "while_all_twenty_pairs_present": {
+    "coincident_mib": {
+      "workspaces": {
+        "median": 4717.45,
+        "peak": 5059.57
+      },
+      "workspaces_pg_api": {
+        "median": 4945.98,
+        "peak": 6241.32
+      }
+    },
+    "first_utc": "2026-12-09T07:20:14+00:00",
+    "host_min_available_mib": 170807,
+    "host_oom_kills_delta": 0,
+    "host_pressure_pct": {
+      "cpu_full": {
+        "mean": 0.0,
+        "p95": 0.0
+      },
+      "cpu_some": {
+        "mean": 4.282,
+        "p95": 15.94
+      },
+      "io_full": {
+        "mean": 0.049,
+        "p95": 0.04
+      },
+      "io_some": {
+        "mean": 0.054,
+        "p95": 0.04
+      },
+      "memory_full": {
+        "mean": 0.088,
+        "p95": 0.09
+      },
+      "memory_some": {
+        "mean": 0.088,
+        "p95": 0.09
+      }
+    },
+    "host_swapin_pages_delta": 6,
+    "host_swapout_pages_delta": 0,
+    "last_utc": "2026-12-09T07:37:20+00:00",
+    "samples": 575
+  }
+}

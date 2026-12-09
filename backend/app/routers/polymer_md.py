@@ -19,6 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 
+from app.services.schema_readiness import read_schema_ready
 from app.auth.context import current_owner_id
 from task_usage import entitlements
 from app.postgres_database import PostgresUnavailableError
@@ -81,7 +82,7 @@ async def _ready(request):
     settings = request.app.state.settings
     if not getattr(settings, "polymer_md_enabled", getattr(settings, "polymer_md_dev_enabled", False)):
         raise PolymerMdError("feature_disabled", "真实聚合物 MD 尚未启用。", 503)
-    if not await asyncio.to_thread(_repository(request).schema_ready):
+    if not await read_schema_ready(request, _repository(request)):
         raise PolymerMdError("schema_not_ready", "需显式准备聚合物 MD 数据结构。", 503)
 
 
@@ -282,10 +283,12 @@ async def create_job(request: Request, payload: ScientificRequest, idempotency_k
 
 
 @router.get("/jobs")
-async def list_jobs(request: Request, page: int = Query(1, ge=1, le=10000), page_size: int = Query(20, ge=1, le=100)):
+async def list_jobs(request: Request, page: int = Query(1, ge=1, le=10000), page_size: int = Query(20, ge=1, le=100),
+                    view: Literal["full", "overview"] = "full"):
     await _ready(request)
-    result = await asyncio.to_thread(_repository(request).list_jobs, owner_user_id=current_owner_id(), page=page, page_size=page_size)
-    if not getattr(request.app.state.settings, "polymer_md_retention_enabled", True):
+    overview = view == "overview"
+    result = await asyncio.to_thread(_repository(request).list_jobs, owner_user_id=current_owner_id(), page=page, page_size=page_size, overview=overview)
+    if not overview and not getattr(request.app.state.settings, "polymer_md_retention_enabled", True):
         result = {**result, "items": [_present_job(request, item) for item in result["items"]]}
     return result
 

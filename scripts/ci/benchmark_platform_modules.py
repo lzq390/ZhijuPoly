@@ -2,7 +2,7 @@
 
 No production targets are accepted. The stand-alone synthetic fixture uses capacity-test-00..49
 and the seeded knowledge/polymer markers in the verification report. The station mode only
-reads existing business data, using sessions issued by the ten-site HTTPS authority.
+reads existing business data, using sessions issued by the isolated site's HTTPS authority.
 """
 
 import argparse
@@ -16,10 +16,10 @@ import threading
 import time
 from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_DNS, uuid4, uuid5
 
-STATION = "app.capacity10-m6.test"
-STATION_ORIGIN = f"https://{STATION}:19160"
+STATION_PROFILES = {10: "capacity_ten", 20: "capacity_twenty"}
 READS = [
     "session",
     "subscription",
@@ -63,18 +63,19 @@ class LocalHTTP(http.client.HTTPConnection):
 
 
 class StationLogin(http.client.HTTPSConnection):
-    def __init__(self, state):
+    def __init__(self, state, origin):
+        target = urlsplit(origin)
         super().__init__(
-            STATION,
-            19160,
+            target.hostname,
+            target.port,
             timeout=45,
             context=ssl.create_default_context(cafile=str(state / "tls.crt")),
         )
 
     def connect(self):
         self.sock = self._context.wrap_socket(
-            socket.create_connection(("127.0.0.1", 19160), self.timeout),
-            server_hostname=STATION,
+            socket.create_connection(("127.0.0.1", self.port), self.timeout),
+            server_hostname=self.host,
         )
 
 
@@ -83,7 +84,7 @@ class Actor:
         self.args, self.index, self.name, self.owner = args, index, name, owner
         self.password = password
         self.headers = {
-            "Origin": STATION_ORIGIN if args.station else "http://localhost:5173"
+            "Origin": args.station_origin if args.station else "http://localhost:5173"
         }
         self.record = None
         self.marker = ""
@@ -117,7 +118,7 @@ class Actor:
         elif route == "logout":
             method, expected = "POST", 204
         conn = (
-            StationLogin(self.args.station)
+            StationLogin(self.args.station, self.headers["Origin"])
             if self.args.station and route in ("login", "logout")
             else LocalHTTP(self.args.socket)
         )
@@ -285,17 +286,22 @@ def summary(samples):
 def actors_for(args):
     if args.station:
         stack = json.loads((args.station / "running.json").read_text())
-        if stack.get("capacity_ten") is not True or stack["parent"] != STATION_ORIGIN:
+        profiles = Path(__file__).resolve().parents[2] / "backend/app/auth/openscience_candidates.json"
+        key = STATION_PROFILES[args.clients]
+        profile = json.loads(profiles.read_text())["deploy-m6"][key]
+        if (stack.get(key) is not True or stack["parent"] != profile["parent"]
+                or len(stack["members"]) != profile["member_count"]):
             raise ValueError("Unexpected authority")
+        args.station_origin = profile["parent"]
         return [
             Actor(
                 args,
                 i,
                 m["username"],
                 m["user_id"],
-                (args.station / "credentials" / "abcdefghij"[i]).read_text().strip(),
+                (args.station / "credentials" / chr(ord("a") + i)).read_text().strip(),
             )
-            for i, m in enumerate(stack["members"][:10])
+            for i, m in enumerate(stack["members"][:args.clients])
         ]
     password = args.password_file.read_text().strip()
     actors = []
@@ -313,15 +319,18 @@ def main():
     access = p.add_mutually_exclusive_group(required=True)
     access.add_argument("--station", type=Path)
     access.add_argument("--password-file", type=Path)
-    p.add_argument("--clients", type=int, choices=(1, 10, 25, 50), default=10)
+    p.add_argument("--clients", type=int, choices=(1, 10, 20, 25, 50), default=10)
+    p.add_argument("--period-seconds", type=float, default=0.6,
+                   help="Minimum interval between the starts of one station member's business reads")
     p.add_argument("--passes", type=int, default=3)
     p.add_argument("--ready", type=Path)
     p.add_argument("--stop", type=Path)
     args = p.parse_args()
     if args.output.exists() or not args.socket.is_socket() or args.passes < 1:
         p.error("Expected a new output, active Unix socket and a positive pass count")
-    if args.station and (not args.ready or not args.stop or args.clients != 10):
-        p.error("Station series needs a load-start marker and a stop marker")
+    if args.station and (not args.ready or not args.stop or args.clients not in STATION_PROFILES
+                         or not math.isfinite(args.period_seconds) or args.period_seconds <= 0):
+        p.error("Station series needs a supported station size, positive period and ready/stop markers")
     actors = actors_for(args)
     phases = {}
 
@@ -354,10 +363,9 @@ def main():
         if any(r["error"] for r in checks):
             raise RuntimeError("Shared DB route preflight failed")
         start = time.monotonic()
-        period = 0.6
+        period = args.period_seconds
 
-        # Ten independent active sessions. Each has at most one pending action and 600 ms
-        # between starts, so a slow interaction reduces offered throughput rather than piling up.
+        # Each independent session has at most one action in flight.
         def workload(a):
             index = a.index
             time.sleep(period * index / len(actors))

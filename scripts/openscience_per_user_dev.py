@@ -39,6 +39,9 @@ CONTROL = "/run/nexpoly-m1-control"
 BACKEND_MEMORY_MIB = 2048
 FIXTURE_MEMORY_MIB = 96
 PAIR_MEMORY_MIB = BACKEND_MEMORY_MIB + FIXTURE_MEMORY_MIB
+# Local twenty-owner interactive station. The observed cold backend high-water mark
+# was 262 MiB; allow 768 MiB for growth and retain the network companion's limit.
+INTERACTIVE_BACKEND_MEMORY_MIB = 768
 VOLUME_RESERVE_MIB = 2048
 TEN_SPLIT_COLD = "OPENSCIENCE_M6_TEN_SPLIT_COLD"
 TEN_COLD_DOCKER_RESERVE_MIB = 1024
@@ -46,7 +49,7 @@ QUOTA_BACKEND = "ext4-user-quota"
 NFS_BACKEND = "nfs-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
-CANDIDATE_ROLES = "abcdefghijk"
+CANDIDATE_ROLES = "abcdefghijklmnopqrstu"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
                                   "offline-file", "abandon-pending-input"})
@@ -61,6 +64,7 @@ DEFAULT_CAPACITY = {"workspace_memory_mib": 2 * PAIR_MEMORY_MIB, "host_memory_fl
 TEN_CAPACITY = {"workspace_memory_mib": 10 * PAIR_MEMORY_MIB,
                 "host_memory_floor_mib": DEFAULT_CAPACITY["host_memory_floor_mib"] + 2 * PAIR_MEMORY_MIB,
                 "volume_free_floor_mib": DEFAULT_CAPACITY["volume_free_floor_mib"] + 2 * VOLUME_RESERVE_MIB}
+TWENTY_CAPACITY = {**TEN_CAPACITY, "workspace_memory_mib": 20 * (INTERACTIVE_BACKEND_MEMORY_MIB + FIXTURE_MEMORY_MIB)}
 RUNTIME = ["--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--log-opt", "max-size=2m", "--log-opt", "max-file=1"]
 ENV = {"HOME": "/openscience/home", "XDG_CONFIG_HOME": "/openscience/config", "XDG_STATE_HOME": "/openscience/state",
@@ -200,7 +204,7 @@ def account_uuid(user):
 
 
 def validate_candidate_owners(owners):
-    if (not isinstance(owners, dict) or len(owners) < 2
+    if (not isinstance(owners, dict) or not (2 <= len(owners) <= 11 or len(owners) == 21)
             or set(owners) != set(CANDIDATE_ROLES[:len(owners)])):
         raise Problem("Expected consecutive deployment storage slots beginning with a and b")
     fields = {"environment", "user_id", "workspace", "uid", "gid"}
@@ -308,13 +312,12 @@ def ten_docker_reserve_mib(docker_root, media_devices):
     return TEN_COLD_DOCKER_RESERVE_MIB
 
 
-class TenColdDisks(NamedTuple):
+class CandidateDisks(NamedTuple):
     docker_mib: int
     media_mib: int
     docker_reserve_mib: int
 
-    def check(self, count):
-        floor = TEN_CAPACITY["volume_free_floor_mib"]
+    def check(self, count, floor):
         for name, free, reserve in (("Docker", self.docker_mib, self.docker_reserve_mib),
                                     ("workspace media", self.media_mib, VOLUME_RESERVE_MIB)):
             required = floor + count * reserve
@@ -322,16 +325,25 @@ class TenColdDisks(NamedTuple):
                 raise CapacityRefusal("volume_free", f"{name} available_mib={free}, required_mib={required}")
 
 
-def check_ten_host_headroom(*media_free_mib, media_devices=()):
+def check_candidate_headroom(count, capacity, media_free_mib, media_devices):
     local_engine()
     root = docker_data_root()
     fs = os.statvfs(root)
     docker_free = fs.f_bavail * fs.f_frsize // 1024**2
-    reserve = ten_docker_reserve_mib(root, media_devices)
-    TenColdDisks(docker_free, min(media_free_mib, default=docker_free), reserve).check(10)
-    required = TEN_CAPACITY["host_memory_floor_mib"] + TEN_CAPACITY["workspace_memory_mib"]
+    reserve = ten_docker_reserve_mib(root, media_devices) if count == 10 else VOLUME_RESERVE_MIB
+    CandidateDisks(docker_free, min(media_free_mib, default=docker_free), reserve).check(
+        count, capacity["volume_free_floor_mib"])
+    required = capacity["host_memory_floor_mib"] + capacity["workspace_memory_mib"]
     if host_available_mib() < required:
-        raise CapacityRefusal("host_memory", f"Ten-owner preflight requires {required} MiB available")
+        raise CapacityRefusal("host_memory", f"{count}-owner preflight requires {required} MiB available")
+
+
+def check_ten_host_headroom(*media_free_mib, media_devices=()):
+    check_candidate_headroom(10, TEN_CAPACITY, media_free_mib, media_devices)
+
+
+def check_twenty_host_headroom(*media_free_mib, media_devices=()):
+    check_candidate_headroom(20, TWENTY_CAPACITY, media_free_mib, media_devices)
 
 
 def validated_capacity(limits):
@@ -419,7 +431,12 @@ class Registry:
             settings["candidate_owners"] = candidate_roster(json.loads(read_private(owner_file)),
                                                            json.loads(read_private(member_file)))
         count = len(settings["candidate_owners"]) if owner_file else 2
-        max_slots = min(10, count)
+        interactive = getattr(args, "memory_profile", None) == "interactive"
+        if interactive or count == 21:
+            if not interactive or (count, args.max_active) != (21, 20):
+                raise Problem("The interactive memory profile requires exactly 20 active slots and 21 registered owners")
+            settings["memory_profile"] = "interactive"
+        max_slots = 20 if interactive else min(10, count)
         if not 1 <= args.max_active <= max_slots or not 1 <= args.idle_seconds <= 86400:
             raise Problem(f"Expected 1–{max_slots} active instances and 1–86400 idle seconds")
         software_image(args.image)
@@ -442,6 +459,8 @@ class Registry:
                     raise Problem("Unexpected synthetic model template input")
                 write_atomic(self.root / name, data, 0o444)
             capacity = TEN_CAPACITY if count == 11 and args.max_active == 10 else DEFAULT_CAPACITY
+            if interactive:
+                capacity = TWENTY_CAPACITY
             self.data = {**settings, "format": 6 if owner_file else 1, "deployment": uuid4().hex, "workspaces": {},
                          "capacity": capacity.copy()}
             self.save()
@@ -451,9 +470,12 @@ class Registry:
         # Format-1 registries predate admission budgets. Apply the same defaults on first use.
         return validated_capacity(self.data.get("capacity", DEFAULT_CAPACITY))
 
+    def backend_memory_mib(self):
+        return INTERACTIVE_BACKEND_MEMORY_MIB if self.data.get("memory_profile") == "interactive" else BACKEND_MEMORY_MIB
+
     def capacity_station_slots(self):
         maximum = self.data.get("max_active")
-        if maximum in (5, 10) and len(self.data.get("candidate_owners", {})) == maximum + 1:
+        if maximum in (5, 10, 20) and len(self.data.get("candidate_owners", {})) == maximum + 1:
             return maximum
         return 0
 
@@ -485,6 +507,9 @@ class Registry:
             validate_candidate_owners(owners)
             if self.data["format"] not in (4, 5, 6):
                 raise Problem("Invalid deployment identity registry")
+        if "memory_profile" in self.data or self.data.get("max_active", 0) > 10 or len(owners or {}) == 21:
+            if self.data.get("memory_profile") != "interactive" or self.capacity_station_slots() != 20:
+                raise Problem("Invalid twenty-owner interactive memory profile")
         if self.data["format"] == 6 and (not owners or self.data["workspaces"] or "nfs_endpoints" in self.data):
             raise Problem("Unbound deployment registry requires registered owners and no attached workspaces")
         # Older supervisors must refuse quota registries. A missing pin must never select the Docker backend.
@@ -750,7 +775,7 @@ class Registry:
     def check_capacity(self, free_mib, count, limits):
         if count > self.data["max_active"]:
             raise CapacityRefusal("instance_count", f"required={count}, limit={self.data['max_active']}")
-        committed = count * PAIR_MEMORY_MIB
+        committed = count * (self.backend_memory_mib() + FIXTURE_MEMORY_MIB)
         budget = limits["workspace_memory_mib"]
         if committed > budget:
             raise CapacityRefusal("workspace_memory", f"required_mib={committed}, limit_mib={budget}")
@@ -760,8 +785,8 @@ class Registry:
         if available < required:
             raise CapacityRefusal("host_memory", f"available_mib={available}, required_mib={required}")
         available = free_mib()
-        if isinstance(available, TenColdDisks):
-            available.check(count)
+        if isinstance(available, CandidateDisks):
+            available.check(count, limits["volume_free_floor_mib"])
             return
         required = limits["volume_free_floor_mib"] + count * VOLUME_RESERVE_MIB
         if available < required:
@@ -969,7 +994,7 @@ class Workspace:
                 reserve = ten_docker_reserve_mib(root, devices)
                 root_fs = os.statvfs(root)
                 docker_free = min(int(value), root_fs.f_bavail * root_fs.f_frsize // 1024**2)
-                return TenColdDisks(docker_free, media_free, reserve)
+                return CandidateDisks(docker_free, media_free, reserve)
             return min(int(value), media_free)
         return int(value)
 
@@ -1143,6 +1168,7 @@ class Workspace:
         return fixture_id, backend_overlay, bool(fixture_overlay)
 
     def create_backend(self, fixture_id, backend_overlay, model_overlay):
+        memory = f"{self.registry.backend_memory_mib()}m"
         settings = dict(ENV)
         if model_overlay:
             settings["OPENSCIENCE_CONFIG"] = "/m3-code/config.json"
@@ -1154,8 +1180,8 @@ class Workspace:
                       "--health-interval", "30s", "--health-timeout", "10s", "--health-retries", "3",
                       "--health-start-period", f"{self.registry.readiness_seconds()}s"]
         return docker("run", "-d", *RUNTIME, *self.label_flags("backend"), "--name", self.backend, "--network",
-                      "container:" + fixture_id, "--user", self.identity, *health, "--memory", f"{BACKEND_MEMORY_MIB}m",
-                      "--memory-swap", f"{BACKEND_MEMORY_MIB}m",
+                      "container:" + fixture_id, "--user", self.identity, *health, "--memory", memory,
+                      "--memory-swap", memory,
                       "--cpus", "1", "--pids-limit", "256", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
                       "--mount", self.data_mount(MOUNT),
                       "--mount", self.bind(self.secret_dir, TOKEN_DIR), "--mount", self.bind(self.control, CONTROL),
@@ -2070,6 +2096,12 @@ def execute(args):
             output = registry.set_capacity(args.workspace_memory_mib, args.host_memory_floor_mib,
                                            args.volume_free_floor_mib)
         else:
+            # A fresh site starts its supervisor in format 4; that supervisor
+            # runs the poller needed to register the watermark. Check the live
+            # registry under the lifecycle lock before a prepared request can
+            # start a pair, including attach's cold fallback.
+            if getattr(args, "require_disk_watermark", False) and (registry.data or {}).get("format") != 5:
+                raise Problem("Register the candidate disk watermark before preparing or attaching workspaces")
             project = registry.workspace(args.environment, args.user_id, create=args.command == "ensure")
             if args.command == "ensure":
                 output = project.ensure(unlocked_readiness=True)
@@ -2096,6 +2128,8 @@ def main():
     init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 storage identity file")
     init.add_argument("--candidate-members", type=Path, help="Matching private platform member registration")
     init.add_argument("--max-active", type=int, default=2)
+    init.add_argument("--memory-profile", choices=["interactive"],
+                      help="Use the local twenty-owner interactive backend memory limit")
     init.add_argument("--idle-seconds", type=int, default=1800)
     upgrade = commands.add_parser("set-image", help="Change the pinned development image after recycling every instance")
     upgrade.add_argument("--image", required=True)
@@ -2128,6 +2162,9 @@ def main():
                                   "permission prompts keep alive; the prompts are abandoned, the volume is kept")
         sub.add_argument("--environment", required=True)
         sub.add_argument("--user-id", required=True)
+        if operation == "ensure":
+            sub.add_argument("--require-disk-watermark", action="store_true",
+                             help="Require a registered disk watermark for a capacity station handoff")
         if operation == "end":
             sub.add_argument("--lease", required=True)
         if operation == "abandon-pending-input":

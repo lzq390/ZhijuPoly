@@ -95,7 +95,7 @@ def apply(claim, mode, *, enable=False):
     rows = owners(claim)
     confirmed, errors = {}, {}
     probed = None
-    if len(rows) in (6, 11) and mode in ("inspect", "open"):
+    if len(rows) in (6, 11, 21) and mode in ("inspect", "open"):
         # blkid performs the same uncached per-device probes, without a guest
         # process launch for each disk. Always close disks independently.
         try:

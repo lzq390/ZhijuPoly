@@ -102,7 +102,7 @@ export async function toolRouter(config, auth, validate, services = null, { capa
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
-  if (![0, 5, 10].includes(predictionOwners)) throw Error("Invalid prediction capacity");
+  if (![0, 5, 10, 20].includes(predictionOwners)) throw Error("Invalid prediction capacity");
   const schedulePrediction = predictionOwners ? candidatePredictionQueue(predictionOwners) : null;
   const gc = () => {
     for (const [k, t] of turns)

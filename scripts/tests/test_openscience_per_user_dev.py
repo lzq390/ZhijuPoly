@@ -219,6 +219,69 @@ class ManagerTest(TestCase):
             with patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "0"}):
                 self.assertEqual(m1.ten_docker_reserve_mib(root, ["259:0"]), 2048)
 
+    def test_twenty_interactive_caps_match_admission_and_persist(self):
+        owners = {role: dict(environment=m1.DEPLOY_ENV, user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                  for uid, role in enumerate("abcdefghijklmnopqrstu", 211000)}
+        members = {"environment": m1.DEPLOY_ENV, "members": [
+            {"user_id": row["user_id"], "workspace_user_id": row["user_id"]} for row in owners.values()]}
+        root = self.registry.root / "twenty"
+        root.mkdir()
+        args = SimpleNamespace(max_active=20, idle_seconds=90, image="pinned")
+        for key, value in (("candidate_owners", owners), ("candidate_members", members)):
+            file = self.registry.root / key
+            file.write_text(json.dumps(value))
+            file.chmod(0o600)
+            setattr(args, key, file)
+        reg = m1.Registry(root)
+        with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+            with self.assertRaisesRegex(m1.Problem, "interactive memory profile"):
+                reg.initialize(args)
+            args.memory_profile = "interactive"
+            reg.initialize(args)
+            reg = m1.Registry(root)
+            reg.initialize(args)
+        self.assertEqual(reg.capacity_station_slots(), 20)
+        self.assertEqual(reg.capacity(), {"workspace_memory_mib": 17280, "host_memory_floor_mib": 20672,
+                                         "volume_free_floor_mib": 36864})
+        with patch.object(m1, "host_available_mib", return_value=37952) as host:
+            reg.check_capacity(lambda: 77824, 20, reg.capacity())
+            with self.assertRaisesRegex(m1.CapacityRefusal, "workspace_memory"):
+                reg.check_capacity(lambda: 77824, 20, {**reg.capacity(), "workspace_memory_mib": 17279})
+            with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                reg.check_capacity(lambda: 77823, 20, reg.capacity())
+            with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                reg.check_capacity(lambda: 77824, 21, reg.capacity())
+            host.return_value -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "host_memory"):
+                reg.check_capacity(lambda: 77824, 20, reg.capacity())
+
+        ws = m1.Workspace(reg, m1.DEPLOY_ENV, owners["a"]["user_id"], m1.new_row(owners["a"]["workspace"], 211000))
+        with (patch.object(ws, "rotate_credential"), patch.object(ws, "transport_program", return_value="transport.py"),
+              patch.object(m1, "docker", return_value="fixture") as docker):
+            ws.create_pair()
+        caps = [(args[args.index("--memory") + 1], args[args.index("--memory-swap") + 1])
+                for args, _ in docker.call_args_list]
+        self.assertEqual(caps, [("96m", "96m"), ("768m", "768m")])
+        reg.data.pop("memory_profile")
+        with self.assertRaisesRegex(m1.Problem, "interactive memory profile"):
+            reg.check_format()
+
+    def test_twenty_preflight_reserves_full_disk_budget_on_both_devices(self):
+        fs = SimpleNamespace(f_bavail=77824, f_frsize=1024**2)
+        with (patch.object(m1, "local_engine"), patch.object(m1, "docker_data_root", return_value=Path("/")),
+              patch.object(m1.os, "statvfs", return_value=fs), patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "1"}),
+              patch.object(m1, "host_available_mib", return_value=37952) as host):
+            m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+            with self.assertRaisesRegex(m1.CapacityRefusal, "workspace media"):
+                m1.check_twenty_host_headroom(77823, media_devices=["259:0"])
+            fs.f_bavail -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "Docker"):
+                m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+            fs.f_bavail += 1
+            host.return_value -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "host_memory"):
+                m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+
     def test_ten_host_preflight_enforces_each_disk_and_retains_memory_floor(self):
         root = Mock()
         root.stat.return_value.st_dev = m1.os.makedev(259, 4)

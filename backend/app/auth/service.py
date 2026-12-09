@@ -109,10 +109,10 @@ class AuthService:
     @contextmanager
     def connection(self, *, service=False):
         import psycopg
-        from psycopg.rows import dict_row
+        from app.postgres_pool import runtime_connection
         try:
-            with psycopg.connect(self.settings.service_dsn if service else self.settings.auth_dsn,
-                                 row_factory=dict_row, connect_timeout=3) as connection:
+            with runtime_connection("service" if service else "auth",
+                                    self.settings.service_dsn if service else self.settings.auth_dsn) as connection:
                 yield connection
         except psycopg.Error as exc:
             raise HTTPException(503, '认证服务暂不可用。') from exc

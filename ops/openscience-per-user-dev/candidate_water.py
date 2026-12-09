@@ -107,7 +107,7 @@ class CandidatePool:
                 or row["user_hard_bytes"] != 2_000_000_000
             ):
                 raise ValueError("Different source UID or hard quota")
-        if mode == "open" and len(self.keys) == 11:
+        if mode == "open" and len(self.keys) in (11, 21):
             sample["resident_confirmation"] = {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                                "started": started}
         return sample

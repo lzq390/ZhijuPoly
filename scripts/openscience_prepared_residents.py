@@ -1,4 +1,4 @@
-"""Read-side handoff for already admitted owners on the isolated ten-user station."""
+"""Read-side handoff for already admitted owners on the isolated capacity station."""
 
 from dataclasses import dataclass
 import json
@@ -167,7 +167,7 @@ class PreparedResidents:
 
     def require_owner(self, environment, owner):
         if environment != DEPLOY_ENV or owner not in self.owners:
-            raise ValueError("Owner is outside the ten-user preparation roster")
+            raise ValueError("Owner is outside the capacity station preparation roster")
 
     def register(self, owner, result, seconds, *, warm_sessions=False):
         self.require_owner(result["environment"], owner)
@@ -184,7 +184,7 @@ class PreparedResidents:
                 if (backend["id"] != result["container_id"] or backend["state"] != "running"
                         or fixture["state"] != "running" or result["generation"] != workspace.row["generation"]):
                     raise Problem("Prepared resident generation changed before registration")
-                if (not workspace.nfs or registry.capacity_station_slots() != 10
+                if (not workspace.nfs or registry.capacity_station_slots() not in (10, 20)
                         or result["workspace"] != workspace.row["id"] or result["uid"] != workspace.row["uid"]
                         or result["volume"] != workspace.volume or quota["uid"] != workspace.row["uid"]
                         or quota["filesystem_uuid"] != workspace.quota_binding["filesystem_uuid"]
@@ -259,7 +259,7 @@ class PreparedResidents:
         try:
             with locked_registry(self.root, False, operation="ensure", workspace=(environment, owner)) as registry:
                 workspace = registry.workspace(environment, owner)
-                if (registry.capacity_station_slots() != 10 or inputs(workspace) != entry.binding
+                if (registry.capacity_station_slots() not in (10, 20) or inputs(workspace) != entry.binding
                         or (workspace.control / "draining").exists()):
                     return None
                 # Release the cross-owner lifecycle lock for checks. The standard owner,

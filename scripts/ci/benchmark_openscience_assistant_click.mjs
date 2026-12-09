@@ -1,5 +1,5 @@
-// Ten real sidebar clicks on the independent capacity site. Run --seed once per
-// site before measuring. It creates ten named empty sessions without submitting a prompt.
+// Simultaneous real sidebar clicks on the independent capacity site. Run --seed once per
+// site before measuring. It creates one named empty session per active owner without submitting a prompt.
 // Run again with a new --output for each round; the process fails on any missing sample.
 import assert from "node:assert/strict";
 import { open, readFile } from "node:fs/promises";
@@ -11,25 +11,28 @@ import { armNativeInput, observeLogin, synchronizeLogins, typeAsAnimationEnds, w
 
 const { values } = parseArgs({ options: {
   state: { type: "string" }, mode: { type: "string" }, output: { type: "string" },
-  "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
+  users: {type:"string"}, "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
   "login-open-on-ready": {type:"boolean"}, "input-on-animation-end": {type:"boolean"}, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed | --login-preload [--login-open-on-ready | --input-on-animation-end]] [--loopback-ip 127.0.0.1|127.0.0.2]");
+  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed | --login-preload [--login-open-on-ready | --input-on-animation-end]] [--users N] [--loopback-ip 127.0.0.1|127.0.0.2]");
   process.exit(0);
 }
 assert.ok(values.state && values.output && ["shared", "isolated"].includes(values.mode));
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
-assert.ok(stack.capacity_ten && stack.environment === "deploy-m6");
+assert.ok((stack.capacity_ten || stack.capacity_twenty) && stack.environment === "deploy-m6");
 const { parent, agent } = stack;
 const mode = values.mode, ip = values["loopback-ip"] ?? (mode === "shared" ? "127.0.0.2" : "127.0.0.1");
 assert.equal(ip, mode === "shared" ? "127.0.0.2" : "127.0.0.1", "Shared and isolated trials use distinct loopback addresses");
 const members = enrolledMembers(stack);
-const actors = "abcdefghij".split("").map((tag, index) => ({ tag, member: members[index] }));
-assert.equal(new Set(actors.map(a => a.member.user_id)).size, 10);
+const tags = stack.capacity_twenty ? "abcdefghijklmnopqrst" : "abcdefghij";
+const users = values.users === undefined ? tags.length : Number(values.users);
+assert.ok(Number.isInteger(users) && users >= 1 && users <= tags.length && (!values.seed || users === tags.length));
+const actors = [...tags.slice(0, users)].map((tag, index) => ({ tag, member: members[index] }));
+assert.equal(new Set(actors.map(a => a.member.user_id)).size, users);
 const titlePrefix = "NexPoly click benchmark " + stack.deployment + " ";
-const testTitles = actors.map(a => titlePrefix + a.tag);
+const testTitles = [...tags].map(tag => titlePrefix + tag);
 const timeout = 90000, frameSelector = 'iframe[title="智聚万物智能体工作台"]';
 const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
 const loginPreload = !!values["login-preload"];
@@ -61,7 +64,7 @@ function category(request) {
   if (url.pathname === "/openscience-api/session" && request.method() === "GET") return "session_list";
   if (/\/session\/[^/]+\/(prompt_async|message)$/.test(url.pathname) && request.method() === "POST") return "prompt_submit";
 }
-async function setup(a) {
+async function setup(a, beforeSubmit) {
   const ctx = await suite.device();
   a.page = await ctx.newPage();
   a.page.setDefaultTimeout(timeout);
@@ -89,7 +92,7 @@ async function setup(a) {
   });
   if (loginPreload) await observeLogin(a.page, {parentOrigin:parent,agentOrigin:agent,frameSelector,editorSelector,title:titlePrefix+a.tag});
   await a.page.goto(parent + "/research-tools", { waitUntil: "domcontentloaded" });
-  const identity = await suite.login(a.page, a.member.username, a.tag, loginBarrier);
+  const identity = await suite.login(a.page, a.member.username, a.tag, beforeSubmit);
   assert.equal(identity.user_id, a.member.user_id);
   assert.equal(new URL(a.page.url()).pathname, "/research-tools");
   await toolsButton(a).waitFor();
@@ -242,7 +245,7 @@ async function prepareBeforeClick(a, phase) {
     assert.ok(a.warm && a.events.filter(e=>e.type==="ticket").length===1 && a.events.some(e=>e.type==="ticket" && e.status===200),
       "Expected exactly one real ticket during login preparation");
     if (inputAtEnd) await armNativeInput(a.page.frameLocator(frameSelector).locator(editorSelector), "timing-" + a.tag);
-  } else if (phase === "first" && mode === "isolated") {
+  } else if (phase === "first" && mode === "isolated" && !values.seed) {
     assert.ok(!a.events.some(e => e.type === "ticket"), "Private ticket was issued before first click");
     assert.equal(await a.page.locator(frameSelector).count(), 0, "Private frame mounted before first click");
   }
@@ -355,13 +358,19 @@ try {
   suite = await developmentBrowser(state, stack, [], {loopbackIp:ip,nativeCache:true});
   report.browser = suite.browser.version();
   const immediateAccounts = openOnReady && Object.fromEntries(actors.map(a=>[a.tag, {ok:false}]));
-  await Promise.all(actors.map(async a => {
+  // Stage only the synthetic browser setup before the shared login barrier.
+  // All users still submit together and click the already loaded portal together.
+  const stageForms = loginPreload && stack.capacity_twenty;
+  const formReady = stageForms ? actors.map(() => Promise.withResolvers()) : [];
+  await Promise.all(actors.map(async (a, index) => {
+    if (stageForms && index >= 4) await formReady[index - 4].promise;
     try {
-      await setup(a);
+      await setup(a, stageForms ? () => { formReady[index].resolve(); return loginBarrier(); } : loginBarrier);
       a.prepared = true;
       report.setup[a.tag] = {ok:true, ...a.warm?.fields, ...(loginPreload && {login_network:net(a,0,a.warm.fields.login_submit_epoch_ms)})};
     }
     catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+    finally { if (stageForms) formReady[index].resolve(); }
     if (immediateAccounts) {
       try {
         await prepareBeforeClick(a,"first");

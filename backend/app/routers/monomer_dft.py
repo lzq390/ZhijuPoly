@@ -17,6 +17,7 @@ from task_usage import native_entitlements as ne
 from task_usage.entitlement_policy import InvalidSpecification, EntitlementPolicyError as PolicyValidationError
 
 from app.postgres_database import PostgresUnavailableError
+from app.services.schema_readiness import read_schema_ready
 from app.auth.context import current_owner_id
 
 from app.services.monomer_dft_models import (
@@ -319,7 +320,7 @@ async def _schema_ready(request: Request) -> bool:
         # Lightweight route test doubles predate the governed schema probe.
         # Production always installs ``MonomerDftRepository``.
         return True
-    return bool(await asyncio.to_thread(checker))
+    return await read_schema_ready(request, repository)
 
 
 async def _require_schema_ready(request: Request) -> None:

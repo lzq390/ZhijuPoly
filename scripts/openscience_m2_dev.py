@@ -22,7 +22,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from openscience_per_user_dev import (
-    CANDIDATE_ROLES, KNOWN_STATES, MOUNT, TEN_CAPACITY, candidate_roster, check_ten_host_headroom, local_engine, locked_registry,
+    CANDIDATE_ROLES, KNOWN_STATES, MOUNT, TEN_CAPACITY, TWENTY_CAPACITY, candidate_roster, check_ten_host_headroom,
+    check_twenty_host_headroom, local_engine, locked_registry,
     pilot_module, validate_quota_binding, write_atomic,
 )
 from openscience_per_user_service import ensure_timeout_seconds
@@ -370,14 +371,19 @@ def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
     capacity_ten = getattr(args, "capacity_ten", False)
-    profile = candidate_profile(environment, capacity_five, capacity_ten)
+    capacity_twenty = getattr(args, "capacity_twenty", False)
+    prepared_station = capacity_ten or capacity_twenty
+    profile = candidate_profile(environment, capacity_five, capacity_ten, capacity_twenty)
     capacity_flag = None
     if capacity_five:
         capacity_flag = "capacity_five"
     elif capacity_ten:
         capacity_flag = "capacity_ten"
+    elif capacity_twenty:
+        capacity_flag = "capacity_twenty"
     database = candidate_database(environment)
-    members = candidate_members(environment, args.candidate_members, capacity_five=capacity_five, capacity_ten=capacity_ten)
+    members = candidate_members(environment, args.candidate_members, capacity_five=capacity_five,
+                                capacity_ten=capacity_ten, capacity_twenty=capacity_twenty)
     slots = CANDIDATE_ROLES[:len(members)]
     users = {m["workspace_user_id"] for m in members}
     node = shutil.which("node")
@@ -401,17 +407,18 @@ def run_stack(args, stack):
         count = profile["member_count"]
         if registry["max_active"] != count - 1 or len(registry.get("candidate_owners", {})) != count:
             raise ValueError("Capacity profile differs from the registered workspace or overflow roster")
-    if capacity_ten:
-        if registry.get("capacity") != TEN_CAPACITY:
-            raise ValueError("Ten-owner rollout requires its dedicated memory budget and shared-host reserves")
+    if prepared_station:
+        if registry.get("capacity") != (TWENTY_CAPACITY if capacity_twenty else TEN_CAPACITY):
+            raise ValueError("This capacity profile requires its dedicated memory budget and shared-host reserves")
         media = registry.get("host_media", {})
         if set(media) != {f"{environment}/{user}" for user in users}:
-            raise ValueError("Missing ten-owner host media or overflow binding")
+            raise ValueError("Missing registered host media or overflow binding")
         # A fresh NFS claim is format 4 until its supervisor registers the disk watermark.
         if registry.get("format") not in (4, 5) or set(registry.get("nfs_endpoints", {})) != set(media):
-            raise ValueError("Ten-owner rollout requires registered quota NFS media")
-        check_ten_host_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
-                                media_devices={pin["device"] for pin in media.values()})
+            raise ValueError("This capacity profile requires registered quota NFS media")
+        check_headroom = check_twenty_host_headroom if capacity_twenty else check_ten_host_headroom
+        check_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
+                       media_devices={pin["device"] for pin in media.values()})
     required = {f"{environment}/{user}" for user in users}
     if not required.issubset(registry["workspaces"]) or (environment != "dev-m1" and set(registry["workspaces"]) != required):
         raise ValueError("All workspace bindings must belong to the selected candidate environment")
@@ -466,7 +473,7 @@ def run_stack(args, stack):
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", port))
-    transport = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="np-m2-", dir="/tmp" if capacity_ten else None)))
+    transport = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="np-m2-", dir="/tmp" if prepared_station else None)))
     logs = state / "logs"
     logs.mkdir(exist_ok=True)
     pg_socket, api_socket = transport / "pg", transport / "auth"
@@ -543,9 +550,9 @@ def run_stack(args, stack):
         "--label",
         label + "=" + deploy,
         "--memory",
-        "512m",
+        "2g" if capacity_twenty else "512m",
         "--cpus",
-        "1",
+        "8" if capacity_twenty else "1",
         *mount(pg_socket, "/m2pg", True),
         *mount(cred / "admin", "/admin-pw"),
         *mount(hba, "/m2_hba.conf"),
@@ -625,8 +632,9 @@ def run_stack(args, stack):
         env["OPENSCIENCE_M6_OPERATOR_ID"] = str(args.m6_operator_id)
     if capacity_flag:
         env[f"OPENSCIENCE_M6_{capacity_flag.upper()}"] = "1"
-    if capacity_ten:
-        env["OPENSCIENCE_M6_TEN_AUTH_MODE"] = os.environ.get("OPENSCIENCE_M6_TEN_AUTH_MODE", "startup")
+    if prepared_station:
+        env["OPENSCIENCE_M6_TEN_AUTH_MODE"] = os.environ.get(
+            "OPENSCIENCE_M6_TEN_AUTH_MODE", "batch-reuse" if capacity_twenty else "startup")
     common = [
         "--label",
         label + "=" + deploy,
@@ -638,7 +646,7 @@ def run_stack(args, stack):
         "--memory",
         "6g" if args.m3_adapters else "2g",
         "--cpus",
-        "2",
+        "8" if capacity_twenty else "2",
         "--user",
         f"{os.getuid()}:{os.getgid()}",
         *mount(ROOT / "backend", "/app/backend"),
@@ -647,6 +655,8 @@ def run_stack(args, stack):
     ]
 
     m3_api, manager_env, tool_config = [], dict(os.environ), {}
+    if capacity_twenty:
+        manager_env.setdefault("OPENSCIENCE_M6_TEN_PROBE_CHANNEL", "1")
     member_snapshot = None
     if environment == "deploy-m6":
         member_snapshot = transport / "members.json"
@@ -999,7 +1009,7 @@ def run_stack(args, stack):
 
     stack.callback(recycle_workspaces, targets, attempt_recycle)
     socket_dir = args.registry
-    if capacity_ten:
+    if prepared_station:
         # Node also derives each workspace's transport/api path from this parent.
         # Keep the durable registry path for ownership, NFS claims and Docker binds.
         socket_dir = transport / "ws"
@@ -1015,7 +1025,7 @@ def run_stack(args, stack):
                 str(ROOT / "scripts/openscience_per_user_service.py"),
                 "--state-dir",
                 str(args.registry),
-                *(["--socket-dir", str(socket_dir)] if capacity_ten else []),
+                *(["--socket-dir", str(socket_dir)] if prepared_station else []),
             ],
             env=manager_env,
         )
@@ -1066,7 +1076,8 @@ def run_stack(args, stack):
             "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
             "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
             "VITE_OPENSCIENCE_PER_USER": "true",
-            "VITE_OPENSCIENCE_REUSE_FRAME": "true" if capacity_ten else "false",
+            "VITE_OPENSCIENCE_REUSE_FRAME": "true" if prepared_station else "false",
+            **({"VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL": "true"} if capacity_twenty else {}),
             "VITE_SERVER_MONITORING_ENABLED": "false",
             "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
             "DEV_PROXY_TARGET": authority_url,
@@ -1221,6 +1232,8 @@ def main():
                         help="Use the separate loopback capacity profile for five active instances and one overflow owner")
     capacity.add_argument("--capacity-ten", action="store_true",
                           help="Use the isolated ten-active station with one overflow owner")
+    capacity.add_argument("--capacity-twenty", action="store_true",
+                          help="Use the isolated twenty-active interactive station with one overflow owner")
     parser.add_argument("--m5-quota-files", action="store_true",
                         help="Enable quota-aware files on verified dev-m1 NFS volumes, with the selected M3/M4 services")
     parser.add_argument("--m6-operator-id", type=UUID,
@@ -1261,7 +1274,7 @@ def main():
     parser.add_argument("--m4-deepseek-config", type=Path,
                         help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
     args = parser.parse_args()
-    if (args.capacity_five or args.capacity_ten) and (args.environment != "deploy-m6" or not args.state_dir or not args.registry
+    if (args.capacity_five or args.capacity_ten or args.capacity_twenty) and (args.environment != "deploy-m6" or not args.state_dir or not args.registry
                                or not args.candidate_members or args.recovery_authority_vm or args.m6_operator_id
                                or any(p.resolve().is_relative_to(DEPLOY_ROOT.resolve())
                                       for p in (args.state_dir, args.registry, args.candidate_members))):

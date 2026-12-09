@@ -149,8 +149,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (origin.origin !== c.public_origin || origin.port !== String(c.listen_port) ||
       !Array.isArray(parents) || !parents.length || parents.some(p => new URL(p).origin !== p || p === origin.origin) ||
       !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname)) throw Error("Invalid isolated router configuration")
-  const capacityProfiles = ["capacity_five", "capacity_ten"].filter(key => c[key] === true)
+  const capacityProfiles = ["capacity_five", "capacity_ten", "capacity_twenty"].filter(key => c[key] === true)
   if (capacityProfiles.length > 1 || (capacityProfiles.length && c.environment !== "deploy-m6")) throw Error("Invalid capacity environment")
+  const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
   let predictionOwners = 0
   if (c.environment !== "dev-m1") {
     const candidates = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url), "utf8"))
@@ -168,7 +169,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
   if (authorityKey.length < 32) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, c.capacity_ten === true)
+  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation)
   const developmentAssets = new Map()
   let index = baseIndex
   if (c.m3?.adapters) {
@@ -249,8 +250,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   function workspace(owner) {
     if (!startups.has(owner)) {
-      startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:c.capacity_ten ? "attach" : "ensure",environment:c.environment,user_id:owner},
-        startupSeconds * 1000, c.capacity_ten === true)
+      startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:preparedStation ? "attach" : "ensure",environment:c.environment,user_id:owner},
+        startupSeconds * 1000, preparedStation)
         .then(async r => {
           if (r.environment !== c.environment || r.user_id !== owner || r.state !== "running" || !/^[0-9a-f]{32}$/.test(r.workspace))
             throw new Refusal(503,"workspace_unavailable")
@@ -468,7 +469,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   async function handle(req, res) {
     if (req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//")) throw new Refusal(403,"origin_denied")
     const url = new URL(req.url, origin), path = url.pathname
-    if (c.capacity_ten === true && (path === "/_nexpoly/auth/exchange" || path === "/_nexpoly/status" || path === "/openscience-api/session"))
+    if (preparedStation && (path === "/_nexpoly/auth/exchange" || path === "/_nexpoly/status" || path === "/openscience-api/session"))
       res.workspaceTiming = {id: randomBytes(8).toString("hex"), start: performance.now(), durations: {}}
     res.setHeader("Referrer-Policy","no-referrer")
     res.setHeader("X-Content-Type-Options","nosniff")
@@ -479,7 +480,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (path === "/_nexpoly/browser.js" && req.method === "GET") return reply(res,200,boot,MIME[".js"])
     if (path === "/_nexpoly/status" && req.method === "GET") {
       const page = scope(req,url)
-      await validate(page, res.workspaceTiming, c.capacity_ten === true && req.headers["x-nexpoly-entry-check"] === "1")
+      await validate(page, res.workspaceTiming, preparedStation && req.headers["x-nexpoly-entry-check"] === "1")
       gate(page)
       if (page.clientClosed) throw new Refusal(401,"session_expired")
       return reply(res,200,{authorized:true,valid_until_ms:page.until})

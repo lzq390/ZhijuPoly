@@ -72,11 +72,12 @@ def pooled(output):
 
 
 @contextmanager
-def recorded_gate(stack, registry, report):
+def recorded_gate(stack, registry, report, active=ACTIVE):
     # Preserve verification that the gate closed, including after a failed seed,
     # partial preparation or signal. A failure to close must still propagate.
     failure = None
-    with browser_gate(stack, registry):
+    gate = browser_gate(stack, registry) if active == ACTIVE else browser_gate(stack, registry, active)
+    with gate:
         try:
             yield
         except BaseException as error:

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import verify_openscience_ten_assistant_click as trial
+import verify_openscience_twenty_interactive as twenty
 
 
 class TenClickTrialTests(TestCase):
@@ -93,3 +94,14 @@ class TenClickTrialTests(TestCase):
         self.assertTrue(report["measurement_complete"])
         self.assertTrue(report["ok"])
         self.assertFalse(report["pooled"]["shared"]["return"]["meets_2000ms"])
+
+    def test_twenty_user_summary_counts_only_planned_owners_and_load(self):
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            # The overflow account has a result but the twentieth active account is missing.
+            accounts = {tag: {"ok": True, "interactive_ms": 900} for tag in "abcdefghijklmnopqrsu"}
+            for index, planned_users in enumerate((20, 1, 20), 1):
+                sample = {"planned_users": planned_users, "rounds": {"first": {"accounts": accounts}}}
+                (output / f"round-{index}-20.json").write_text(json.dumps(sample))
+            result = twenty.summarize(output, 20)["first"]
+            self.assertEqual(result, {"planned": 60, "successful": 38, "within_2s": 38, "p95_all_ms": None})
