@@ -706,7 +706,9 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                         or not 0 <= usage["output_tokens"] <= work["max_output"]
                     ):
                         raise ValueError("Invalid worker receipt")
-                    finish_reason = "length" if usage["output_tokens"] == work["max_output"] else "stop"
+                    # An actual EOS can be the final allowed token. Older workers omitted this bit.
+                    at_cap = usage["output_tokens"] == work["max_output"]
+                    finish_reason = "length" if at_cap and item.get("ended_with_eos") is not True else "stop"
                     if external:
                         finish_reason = item.get("finish")
                         if finish_reason not in {"stop", "length", "tool_calls"} or ((native_call is not None) != (finish_reason == "tool_calls")):

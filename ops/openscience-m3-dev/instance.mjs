@@ -190,13 +190,14 @@ export async function formTool(name, args) {
   return r.json();
 }
 
-export function modelHeaders(session, message) {
+export function modelHeaders(session, message, background = false) {
   const entry = turns.get(session + "/" + message);
   if (!entry || entry.until <= Date.now()) throw Error("A current workspace turn is required");
   return {
     "x-m4-handle": entry.handle,
     "x-m4-session": session,
     "x-m4-turn": message,
+    ...(background && {"x-m4-background": "1"}),
     "x-m4-request": crypto.randomUUID(),
   };
 }

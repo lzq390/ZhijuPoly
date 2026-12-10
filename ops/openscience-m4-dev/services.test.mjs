@@ -9,13 +9,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { services } from "./services.mjs";
 
-async function modelRelay(t, respond) {
+async function modelRelay(t, respond, queued = false) {
   const dir = await mkdtemp(join(tmpdir(), "np-m4-stream-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = {
     model_key_file: join(dir, "model"),
     knowledge_key_file: join(dir, "kb"),
     authority_socket: join(dir, "test.sock"),
+    ...(queued && {local_queue_owners: 20}),
   };
   const tokenFile = join(dir, "generation");
   await Promise.all([
@@ -28,7 +29,7 @@ async function modelRelay(t, respond) {
     session: "ses_current",
     credential: generation,
     until: Date.now() + 60000,
-    page: { grant: "synthetic-login", active: new Set(), route: { tokenFile } },
+    page: { user: "enrolled-A", grant: "synthetic-login", active: new Set(), route: { tokenFile } },
   };
   const upstream = http.createServer(respond);
   const service = await services(config, async () => {});
@@ -46,11 +47,11 @@ async function modelRelay(t, respond) {
       return new Promise((done) => s.close(done));
     });
   }
-  async function open(requestId) {
+  async function open(requestId, path = "/v1/chat/completions") {
     const req = http.request({
       host: "127.0.0.1",
       port: server.address().port,
-      path: "/v1/chat/completions",
+      path,
       method: "POST",
       headers: {
         "x-m4-session": turn.session, "x-m4-turn": "msg_current", "x-m4-request": requestId,
@@ -105,4 +106,21 @@ test("the relay forwards the unconfirmed request ID only for the matching model 
     response.resume();
     await once(response, "end");
   }
+});
+
+test("a waiting Responses call loses its slot when the workspace is revoked during a chat stream", {timeout:12000}, async t => {
+  const dispatched=[];
+  const {open,tokenFile}=await modelRelay(t,(req,res)=>{
+    dispatched.push(req.url);
+    req.resume();
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    res.write("data: active\n\n");
+  },true);
+  const first=await open(randomUUID());
+  first.resume();
+  const closed=once(first,"aborted");
+  const waiting=assert.rejects(open(randomUUID(),"/v1/responses"));
+  await writeFile(tokenFile,"restarted");
+  await Promise.all([closed,waiting]);
+  assert.deepEqual(dispatched,["/internal/openscience/m4/model/v1/chat/completions"]);
 });

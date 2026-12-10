@@ -133,6 +133,10 @@ def workspace_overlay(args, state, transport):
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         code = Path(tmp) / "code"
         model_options = {"model_id": DEEPSEEK_ID} if getattr(args, "m4_deepseek_config", None) else {}
+        if getattr(args, "m4_local_cpus", None):
+            model_options["queued_model"] = True
+            if getattr(args, "m4_public_prefix", False):
+                model_options["cache_public"] = True
         runpy.run_path(str(ROOT / "ops/openscience-m3-dev/workspace.py"))["prepare"](
             code, args.registry, args.m3_adapters, args.m4, args.verify_retries,
             **model_options,
@@ -414,6 +418,25 @@ def platform_server_tls(state, hosts):
     return chain, key
 
 
+def local_model_placement(cpu_list):
+    """Use one logical sibling per physical core in a single host NUMA domain."""
+    if not re.fullmatch(r"[0-9]+(?:,[0-9]+)*", cpu_list):
+        raise ValueError("Provide a comma-separated list of physical CPU IDs for local inference")
+    cpus = [int(part) for part in cpu_list.split(",")]
+    if not 1 <= len(cpus) <= 32 or not set(cpus) <= os.sched_getaffinity(0):
+        raise ValueError("Local model CPU set exceeds the permitted host cores")
+    nodes, cores = set(), set()
+    for cpu in cpus:
+        root = Path(f"/sys/devices/system/cpu/cpu{cpu}")
+        (node,) = root.glob("node[0-9]*")
+        nodes.add(int(node.name[4:]))
+        cores.add(((root / "topology/physical_package_id").read_text().strip(),
+                   (root / "topology/core_id").read_text().strip()))
+    if len(nodes) != 1 or len(cores) != len(cpus):
+        raise ValueError("Local inference needs distinct physical cores within one NUMA node")
+    return {"cpus": ",".join(map(str, cpus)), "threads": len(cpus), "numa": nodes.pop()}
+
+
 def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
@@ -429,6 +452,14 @@ def run_stack(args, stack):
             raise ValueError("The complete platform requires an owner-private twenty-workspace platform directory")
         if not (platform / "www/index.html").is_file():
             raise ValueError("Build the isolated NexPoly frontend in the platform directory before launch")
+    placement = None
+    if getattr(args, "m4_local_cpus", None):
+        if not platform or not args.m4 or args.m4_deepseek_config or args.verify_retries:
+            raise ValueError("The model queue requires the complete dedicated station with local Qwen")
+        placement = local_model_placement(args.m4_local_cpus)
+    cache_public = getattr(args, "m4_public_prefix", False)
+    if cache_public and not placement:
+        raise ValueError("The public prefix requires the dedicated local model queue")
     profile = candidate_profile(environment, capacity_five, capacity_ten, capacity_twenty)
     capacity_flag = None
     if capacity_five:
@@ -855,6 +886,15 @@ def run_stack(args, stack):
         else:
             worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
             worker_module = "app.auth.openscience_m4_provider:create_app"
+        threads = placement["threads"] if placement else 4
+        if placement:
+            m4_config["local_queue_owners"] = len(members) - 1
+            if cache_public:
+                worker_args += mount(overlay / "code/public-research.txt", "/m4-public-research.txt")
+                worker_args += ["-e", "M4_PUBLIC_RESEARCH_PREFIX=1"]
+            worker_args += ["--cpuset-cpus", placement["cpus"], "--cpuset-mems", str(placement["numa"]),
+                            "-e", "M4_LOCAL_MODEL_QUEUE=1", "-e", "OMP_PROC_BIND=close",
+                            "-e", "OMP_PLACES=cores", "-e", "OMP_WAIT_POLICY=PASSIVE"]
         worker = container(
             stack,
             "--label",
@@ -869,7 +909,7 @@ def run_stack(args, stack):
             "--memory-swap",
             "512m" if remote else "22g",
             "--cpus",
-            "4",
+            str(threads),
             "--pids-limit",
             "128",
             "--user",
@@ -889,9 +929,9 @@ def run_stack(args, stack):
             "-e",
             "CUDA_VISIBLE_DEVICES=",
             "-e",
-            "OMP_NUM_THREADS=4",
+            f"OMP_NUM_THREADS={threads}",
             "-e",
-            "MKL_NUM_THREADS=4",
+            f"MKL_NUM_THREADS={threads}",
             "-e",
             "OPENBLAS_NUM_THREADS=1",
             "-e",
@@ -1263,6 +1303,9 @@ http {{
 
         wait(model_ready, "private M4 model worker", 180)
         ready.update(m4=True, model_image=API_IMAGE, model_id=DEEPSEEK_ID if remote else "qwen2.5-7b")
+        if placement:
+            ready["local_model_queue"] = {**placement, "owners": len(members) - 1, "streams": 1,
+                                          "public_prefix": cache_public}
         if remote:
             route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
             ready["model_route_sha256"] = hashlib.sha256(
@@ -1357,6 +1400,10 @@ def main():
         help="Local immutable Qwen2.5-7B release verified by the development worker",
     )
     parser.add_argument("--recovery-authority-vm", type=Path, help="Private loopback guest directory for the deploy-m6 recovery login API")
+    parser.add_argument("--m4-local-cpus", default=os.environ.get("OPENSCIENCE_M4_LOCAL_CPUS"),
+                        help="Dedicated NUMA-local physical CPU IDs for the twenty-member offline model queue")
+    parser.add_argument("--m4-public-prefix", action="store_true", default=os.environ.get("OPENSCIENCE_M4_PUBLIC_PREFIX") == "1",
+                        help="Opt in to the immutable public Qwen research prefix after local quality validation")
     parser.add_argument("--m4-deepseek-config", type=Path,
                         help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
     args = parser.parse_args()

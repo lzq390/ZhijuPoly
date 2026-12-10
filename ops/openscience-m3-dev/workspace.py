@@ -80,14 +80,14 @@ def reviewed_image(image):
         raise ValueError("The scoped workspace requires an explicitly reviewed runtime image")
 
 
-def model_settings(fixture=None, model_id="qwen2.5-7b"):
+def model_settings(fixture=None, model_id="qwen2.5-7b", queued_model=False):
     model_name = {"qwen2.5-7b": "Qwen2.5-7B", "deepseek-v4-flash-agent": "DeepSeek V4 Flash"}[model_id]
     protocols = {"m4local": "@ai-sdk/openai-compatible", "m4local-responses": "@ai-sdk/openai"}
     providers = {
         name: {
             "npm": sdk,
             "name": model_name + " · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
-            "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 300000},
+            "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 900000 if queued_model else 300000},
             "models": {model_id: {"name": model_name, "limit": {"context": 16384, "output": 128 if model_id == "qwen2.5-7b" else 1024}}},
         } for name, sdk in protocols.items()
     }
@@ -100,7 +100,7 @@ def model_settings(fixture=None, model_id="qwen2.5-7b"):
                 enabled_providers=list(providers), provider=providers)
 
 
-def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b"):
+def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b", queued_model=False, cache_public=False):
     image = json.loads((registry / "registry.json").read_text())["image"]
     reviewed_image(image)
     root.mkdir()
@@ -118,6 +118,12 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
         text=True,
     ).strip()
     try:
+        if cache_public:
+            public = root / "public-research.txt"
+            subprocess.run(["docker", "cp", cid + ":/app/backend/cli/src/agent/prompt/research.txt", str(public)],
+                           check=True)
+            if hashlib.sha256(public.read_bytes()).hexdigest() != "b205871ffcda34bff41a932aa4958dd386a52d93e294b3615d279829a71d2ec6":
+                raise ValueError("Unexpected immutable workspace research prompt")
         sources = dict(SOURCES)
         if m4:
             sources.update(
@@ -174,10 +180,11 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             if (!overflow && !predictionRecovered) {""")
                 source = anchor(source, '          if (blocked) return "stop"', '          if (blocked || predictionRecovered) return "stop"')
             elif name == "llm":
+                background = ", input.small === true" if queued_model else ""
                 source = 'import { modelHeaders } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
                     "        ...input.model.headers,\n        ...headers,",
-                    '        ...input.model.headers,\n        ...headers,\n        ...(["m4local", "m4local-responses"].includes(input.model.providerID) ? modelHeaders(input.sessionID, input.user.id) : {}),',
+                    '        ...input.model.headers,\n        ...headers,\n        ...(["m4local", "m4local-responses"].includes(input.model.providerID) ? modelHeaders(input.sessionID, input.user.id' + background + ') : {}),',
                 )
             elif name == "provider":
                 source = 'import { modelFetch } from "/m3-code/instance.mjs"\n' + anchor(
@@ -287,7 +294,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
                 "import asyncio, runpy\nasyncio.run(runpy.run_path('/m2-loopback.py')['main']())\n"
             )
         fixture = config["provider"]["m0fixture"] if verify_retries else None
-        config.update(model_settings(fixture, model_id))
+        config.update(model_settings(fixture, model_id, queued_model))
         for tool in [
             "knowledge_service_kb_search",
             "knowledge_service_kb_read_citation",

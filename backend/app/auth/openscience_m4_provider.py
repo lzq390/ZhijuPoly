@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 from contextlib import closing
@@ -13,7 +15,7 @@ from pathlib import Path
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,6 +26,7 @@ DEEPSEEK_MODEL = "deepseek-v4-flash-agent"
 DEEPSEEK_INPUT_CEILING = 65536
 DEEPSEEK_MAX_OUTPUT = 1024
 MANIFEST = "2cdb0c3afafb408c85ae429636bfb4e19f2f0342fbd8d6fa0491b6db92f8d04a"
+PUBLIC_RESEARCH_PROMPT_SHA256 = "b205871ffcda34bff41a932aa4958dd386a52d93e294b3615d279829a71d2ec6"
 CONTEXT = 16384
 MAX_OUTPUT = 12
 MAX_TOOL_OUTPUT = 128
@@ -61,6 +64,36 @@ def verified_weights(directory):
                 raise ValueError("Unexpected Qwen development asset: " + name)
 
 
+class PublicResearchPrefix:
+    """The cached tensors originate solely from the release file, never from an admitted request."""
+
+    def __init__(self, model, tokenizer, path, *, reuse=True):
+        template = path.read_bytes()
+        if hashlib.sha256(template).hexdigest() != PUBLIC_RESEARCH_PROMPT_SHA256:
+            raise ValueError("Unexpected public workspace research template")
+        tokens = tokenizer.encode("<|im_start|>system\n" + template.decode("utf-8").rstrip(),
+                                  add_special_tokens=False, return_tensors="pt")
+        # The final BPE token can join suffix punctuation. Exact token comparison still gates every reuse.
+        self.tokens = tokens[:, :((tokens.shape[1] - 1) // 512) * 512]
+        self.model = model
+        self.cache = self.prefill() if reuse else None
+
+    def prefill(self):
+        import torch
+
+        with torch.inference_mode():
+            return self.model.model(input_ids=self.tokens, use_cache=True).past_key_values
+
+    def for_request(self, ids):
+        import torch
+
+        length = self.tokens.shape[1]
+        if ids.shape[1] <= length or not torch.equal(ids[:, :length], self.tokens):
+            return {}
+        # Hugging Face mutates cache objects during generation. Every caller owns its layers and tensors.
+        return {"past_key_values": deepcopy(self.cache) if self.cache is not None else self.prefill()}
+
+
 def create_app():
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
@@ -72,9 +105,13 @@ def create_app():
     model = AutoModelForCausalLM.from_pretrained(
         directory, dtype=torch.bfloat16, local_files_only=True, trust_remote_code=False
     ).eval()
+    public_prefix = None
+    if os.environ.get("M4_PUBLIC_RESEARCH_PREFIX") == "1":
+        public_prefix = PublicResearchPrefix(model, tokenizer, Path("/m4-public-research.txt"))
+    queued = os.environ.get("M4_LOCAL_MODEL_QUEUE") == "1" or public_prefix is not None
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # A cancelled request may still be finishing its current CPU forward pass.
-    slots = threading.BoundedSemaphore(3)
+    slots = threading.BoundedSemaphore(1 if queued else 3)
 
     receipt_file = os.environ.get("M4_MODEL_RECEIPTS", "/m4provider/receipts.sqlite")
     with closing(sqlite3.connect(receipt_file)) as db:
@@ -117,8 +154,11 @@ def create_app():
         return {"input_tokens": encode(body).shape[1]}
 
     @app.post("/generate")
-    async def generate(body: Generate):
+    async def generate(body: Generate, request: Request):
         ids = encode(body)
+        eos_ids = [tokenizer.eos_token_id]
+        if body.messages:
+            eos_ids.append(tokenizer.convert_tokens_to_ids("<|im_end|>"))
         stopped = threading.Event()
         loop = asyncio.get_running_loop()
         queue = asyncio.Queue()
@@ -173,8 +213,16 @@ def create_app():
         stop = Stop()
 
         def infer():
+            started = time.monotonic()
             try:
                 with torch.inference_mode():
+                    cached = public_prefix.for_request(ids) if public_prefix else {}
+                    if queued:
+                        logging.getLogger("uvicorn.error").info(
+                            "local_model_prefill request=%s input=%d public_prefix=%d",
+                            hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], ids.shape[1],
+                            public_prefix.tokens.shape[1] if cached else 0,
+                        )
                     generated = model.generate(
                         ids,
                         attention_mask=torch.ones_like(ids),
@@ -182,8 +230,8 @@ def create_app():
                         do_sample=False,
                         pad_token_id=tokenizer.eos_token_id,
                         streamer=stream,
-                        eos_token_id=[tokenizer.eos_token_id, tokenizer.convert_tokens_to_ids("<|im_end|>")]
-                        if body.messages else tokenizer.eos_token_id,
+                        **cached,
+                        eos_token_id=eos_ids,
                         stopping_criteria=StoppingCriteriaList([stop]),
                     )
                 inputs = ids.shape[1]
@@ -192,10 +240,18 @@ def create_app():
                 # Persist counts before returning them; never write the prompt or generation.
                 with closing(sqlite3.connect(receipt_file)) as db, db:
                     db.execute("INSERT INTO receipts VALUES (?,?,?)", (str(body.request_id), inputs, outputs))
-                emit({"usage": {"input_tokens": inputs, "output_tokens": outputs}, "text_limit": stop.text_limit})
+                ended_with_eos = outputs > 0 and generated[0, -1].item() in eos_ids
+                emit({"usage": {"input_tokens": inputs, "output_tokens": outputs},
+                      "ended_with_eos": ended_with_eos, "text_limit": stop.text_limit and not ended_with_eos})
             except Exception:
                 emit({"error": "inference_failed"})
             finally:
+                if queued:
+                    logging.getLogger("uvicorn.error").info(
+                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d",
+                        hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], stopped.is_set(),
+                        (time.monotonic() - started) * 1000,
+                    )
                 slots.release()
                 emit(None)
 
@@ -209,9 +265,21 @@ def create_app():
         # Encoding on this CPU worker may itself outlast a turn that was valid at dispatch.
         if body.turn_expires_ms <= time.time_ns() // 1_000_000:
             raise HTTPException(412, "Model turn expired before worker admission")
-        if not slots.acquire(blocking=False):
-            raise HTTPException(429, "Local model concurrency reached")
-        threading.Thread(target=infer, daemon=True).start()
+        while not slots.acquire(blocking=False):
+            if not queued:
+                raise HTTPException(429, "Local model concurrency reached")
+            # After cancellation the preceding forward pass can still own the physical slot.
+            # Only the router's next already-authorized request waits here.
+            if await request.is_disconnected() or body.turn_expires_ms <= time.time_ns() // 1_000_000:
+                raise HTTPException(412, "Model turn expired before worker admission")
+            await asyncio.sleep(0.1)
+        try:
+            if (queued and await request.is_disconnected()) or body.turn_expires_ms <= time.time_ns() // 1_000_000:
+                raise HTTPException(412, "Model turn expired before worker admission")
+            threading.Thread(target=infer, daemon=True).start()
+        except BaseException:
+            slots.release()
+            raise
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
     return app

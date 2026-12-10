@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
+import { localModelQueue } from "./model-queue.mjs";
 
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const kb = "/kbs/" + uuid;
@@ -16,6 +17,7 @@ const deny = (status, msg) => Object.assign(Error(msg), { status });
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 export async function services(config, validate) {
+  const queue = config.local_queue_owners ? localModelQueue(config.local_queue_owners) : null;
   const secrets = {};
   for (const audience of ["knowledge", "model"]) {
     secrets[audience] = (await readFile(config[audience + "_key_file"], "utf8")).trim();
@@ -41,12 +43,12 @@ export async function services(config, validate) {
     req.end(data);
     return (await response)[0];
   }
-  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders) {
+  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders, background = false) {
     const controller = new AbortController();
     const close = () => controller.abort();
     page.active.add(controller);
     res.once("close", close);
-    let timer;
+    let timer, release;
     try {
       await validate(page);
       timer = setInterval(async () => {
@@ -57,6 +59,18 @@ export async function services(config, validate) {
           close();
         }
       }, 3000).unref();
+      if (queue && modelHeaders) {
+        const arriving = performance.now();
+        const id = modelHeaders["x-m4-request"];
+        release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+        await validate(page);
+        if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
+          throw deny(401, "workspace_generation_changed");
+        controller.signal.throwIfAborted();
+        if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
+        console.info(JSON.stringify({event:"local_model_dispatch",request:digest(id).slice(0,16),
+          background,wait_ms:Math.round(performance.now()-arriving)}));
+      }
       const source = await request(
         service,
         path,
@@ -91,6 +105,7 @@ export async function services(config, validate) {
     } finally {
       clearInterval(timer);
       controller.abort();
+      release?.();
       page.active.delete(controller);
       res.removeListener("close", close);
     }
@@ -157,6 +172,7 @@ export async function services(config, validate) {
           "x-m4-request": id,
           "x-m4-turn-expires-ms": String(turn.until),
         },
+        req.headers["x-m4-background"] === "1",
       );
     },
     async knowledge(t, method, params) {

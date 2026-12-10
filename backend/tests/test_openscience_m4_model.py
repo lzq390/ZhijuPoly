@@ -193,6 +193,41 @@ def test_model_protocols_missing_usage_and_interrupted_provider(ledger):
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("protocol", ["chat/completions", "responses"])
+@pytest.mark.parametrize("ended_with_eos", [False, True])
+def test_full_output_budget_reports_the_observed_last_token(ledger, protocol, ended_with_eos):
+    ident = actor()
+
+    def principal(request: Request):
+        return ident
+
+    def worker(request):
+        if request.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 8})
+        receipt = {"usage": {"input_tokens": 8, "output_tokens": 4}, "ended_with_eos": ended_with_eos}
+        return httpx.Response(200, text='{"text":"Hello"}\n' + json.dumps(receipt) + "\n")
+
+    app = FastAPI()
+    install_model(app, principal, request_key=b"terminal-test", transport=httpx.MockTransport(worker), ledger=ledger)
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            body = {"model": "qwen2.5-7b", "max_output_tokens": 4}
+            if protocol == "responses":
+                body["input"] = "Hello"
+            else:
+                body["messages"] = [{"role": "user", "content": "Hello"}]
+            response = await client.post(BASE + "/v1/" + protocol, json=body)
+            assert response.status_code == 200
+            if protocol == "responses":
+                assert response.json()["status"] == ("completed" if ended_with_eos else "incomplete")
+            else:
+                assert response.json()["choices"][0]["finish_reason"] == ("stop" if ended_with_eos else "length")
+            assert ledger.summary(ident["user_id"])["used_tokens"] == 12
+
+    asyncio.run(check())
+
+
 def test_model_does_not_accept_user_selected_provider():
     with pytest.raises(HTTPException):
         provider_input(
