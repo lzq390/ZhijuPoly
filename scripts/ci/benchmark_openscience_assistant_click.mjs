@@ -2,6 +2,8 @@
 // site before measuring. It creates one named empty session per active owner without submitting a prompt.
 // Run again with a new --output for each round; the process fails on any missing sample.
 import assert from "node:assert/strict";
+import { waitForWave } from "./openscience_wave_gate.mjs";
+import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -11,7 +13,7 @@ import { armNativeInput, observeLogin, synchronizeLogins, typeAsAnimationEnds, w
 
 const { values } = parseArgs({ options: {
   state: { type: "string" }, mode: { type: "string" }, output: { type: "string" },
-  users: {type:"string"}, "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
+  "gate-prefix": {type:"string"}, users: {type:"string"}, "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
   "login-open-on-ready": {type:"boolean"}, "input-on-animation-end": {type:"boolean"}, help: { type: "boolean" },
 } });
 if (values.help) {
@@ -29,6 +31,7 @@ const members = enrolledMembers(stack);
 const tags = stack.capacity_twenty ? "abcdefghijklmnopqrst" : "abcdefghij";
 const users = values.users === undefined ? tags.length : Number(values.users);
 assert.ok(Number.isInteger(users) && users >= 1 && users <= tags.length && (!values.seed || users === tags.length));
+if (values["gate-prefix"]) assert.ok(users===20 && mode==="isolated" && !values.seed && !values["login-open-on-ready"]);
 const actors = [...tags.slice(0, users)].map((tag, index) => ({ tag, member: members[index] }));
 assert.equal(new Set(actors.map(a => a.member.user_id)).size, users);
 const titlePrefix = "NexPoly click benchmark " + stack.deployment + " ";
@@ -51,10 +54,6 @@ const now = () => performance.timeOrigin + performance.now();
 const ms = v => Number(v.toFixed(2));
 const assistant = a => a.page.locator(".np-sidebar-desktop").getByRole("button", {name: "智能助手", exact: true});
 const toolsButton = a => a.page.locator(".np-sidebar-desktop").getByRole("button", {name: "实验工具", exact: true});
-function errorText(err) {
-  // Error messages from the browser may contain query strings. Never serialize ticket URLs.
-  return String(err?.message ?? err).split("\n")[0].replace(/https?:\/\/\S+/g, "[url]").slice(0, 220);
-}
 function category(request) {
   const url = new URL(request.url());
   if (url.origin === parent && url.pathname === "/api/v1/openscience/workspace-ticket") return "ticket";
@@ -327,7 +326,7 @@ async function measure(a, phase, result) {
     if (phase === "first") { a.firstDoc = session.doc; a.firstOk = true; }
     result.ok = true;
   } catch (err) {
-    result.error = errorText(err);
+    result.error = safeErrorKind(err);
     result.ui = await failureState(a);
     const t = await a.page.evaluate(() => window.__npClickTrial?.click).catch(() => null);
     if (t) result.click_epoch_ms = ms(t);
@@ -347,12 +346,13 @@ function summary(all) {
 async function collect(phase) {
   const accounts = Object.fromEntries(actors.map(a=>[a.tag, {ok:false}]));
   const preparation = await Promise.allSettled(actors.map(a=>prepareBeforeClick(a,phase)));
+  const gate = await waitForWave(values["gate-prefix"], phase, actors.length, preparation.filter(r => r.status === "fulfilled").length);
   await Promise.all(actors.map(async (a,i) => {
     const r = preparation[i];
-    if (r.status === "rejected") accounts[a.tag].error = errorText(r.reason);
+    if (r.status === "rejected") accounts[a.tag].error = safeErrorKind(r.reason);
     else await measure(a,phase,accounts[a.tag]);
   }));
-  report.rounds[phase] = { accounts, summary:summary(accounts) };
+  report.rounds[phase] = { accounts, summary:summary(accounts), ...(gate && {gate}) };
 }
 try {
   suite = await developmentBrowser(state, stack, [], {loopbackIp:ip,nativeCache:true});
@@ -369,13 +369,13 @@ try {
       a.prepared = true;
       report.setup[a.tag] = {ok:true, ...a.warm?.fields, ...(loginPreload && {login_network:net(a,0,a.warm.fields.login_submit_epoch_ms)})};
     }
-    catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+    catch (err) { report.setup[a.tag] = {ok:false,error:safeErrorKind(err)}; }
     finally { if (stageForms) formReady[index].resolve(); }
     if (immediateAccounts) {
       try {
         await prepareBeforeClick(a,"first");
         await measure(a,"first",immediateAccounts[a.tag]);
-      } catch (err) { immediateAccounts[a.tag].error = errorText(err); }
+      } catch (err) { immediateAccounts[a.tag].error = safeErrorKind(err); }
     }
   }));
   if (values.seed) {
@@ -386,7 +386,7 @@ try {
         await waitForActiveDocument(a);
         await sessionProbe(a, true);
       }
-      catch (err) { report.setup[a.tag] = {ok:false,error:errorText(err)}; }
+      catch (err) { report.setup[a.tag] = {ok:false,error:safeErrorKind(err)}; }
     }));
     report.ok = Object.values(report.setup).every(r=>r.ok);
   } else {
@@ -395,7 +395,7 @@ try {
     await collect("return");
     report.ok = Object.values(report.rounds).every(r=>r.summary.successes === actors.length);
   }
-} catch (err) { report.ok = false; report.error = errorText(err); }
+} catch (err) { report.ok = false; report.error = safeErrorKind(err); }
 finally {
   await suite?.browser.close();
   report.ended = new Date().toISOString();

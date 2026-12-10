@@ -1,0 +1,94 @@
+"""Reconcile the bounded station model wave without storing account, login, prompt or provider credentials."""
+
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from openscience_m3_ledger import pg_target, query, require
+from openscience_m4_ledger import match_provider_receipts
+
+
+def main():
+    spec = json.load(sys.stdin)
+    state = Path(spec["state"])
+    stack = json.loads((state / "running.json").read_bytes())
+    require(stack.get("capacity_twenty") and stack.get("model_id") == "qwen2.5-7b" and
+            spec["pg"] == stack["pg"] and spec["deployment"] == stack["deployment"], "Wrong local station")
+    pg = pg_target(stack)
+    sessions = spec["sessions"]
+    rows, tools = query(pg, """
+        SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.created_at),'[]') FROM (
+            SELECT request_id,workspace_session,owner_id,workspace_user_id,login_id,workspace_generation_fingerprint,
+                   state,reason,protocol,model,input_tokens,output_tokens,reserved_input,max_output,estimated_tokens,
+                   created_at,settled_at
+            FROM openscience_m4.model_requests
+            WHERE workspace_session IN (SELECT jsonb_array_elements_text(:'spec'::jsonb->'sessions'))
+        ) q;
+        SELECT count(*) FROM openscience_m3.operations
+        WHERE workspace_session IN (SELECT jsonb_array_elements_text(:'spec'::jsonb->'sessions'));
+    """, {"sessions": list(sessions)}, "nexpoly_deploy_m6")
+    waits = {}
+    prefills = {}
+    finishes = {}
+    if spec.get("final") and rows:
+        with (state / "logs/router.log").open() as router:
+            for line in router:
+                if line.startswith('{"event":"local_model_dispatch",'):
+                    event = json.loads(line)
+                    waits[event["request"]] = event
+        cid = spec["worker"]
+        require(re.fullmatch(r"[a-f0-9]{12,64}", cid), "Unexpected model worker identity")
+        result = subprocess.run(["docker", "logs", "--timestamps", "--since", spec["start"], cid], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, check=True, timeout=15)
+        for line in result.stdout.splitlines():
+            prefill = re.search(r"local_model_prefill request=([0-9a-f]{16}) input=(\d+) public_prefix=(\d+)", line)
+            finish = re.search(r"local_model_finished request=([0-9a-f]{16}) cancelled=(True|False) elapsed_ms=(\d+)(?: eos=(True|False|None))?", line)
+            if prefill or finish:
+                stamp = datetime.fromisoformat(line.split(" ", 1)[0].replace("Z", "+00:00"))
+                epoch_ms = round(stamp.timestamp() * 1000)
+                if prefill:
+                    key, input_tokens, prefix = prefill.groups()
+                    prefills[key] = (int(input_tokens), int(prefix), epoch_ms)
+                if finish:
+                    key, cancelled, elapsed, eos = finish.groups()
+                    finishes[key] = (cancelled == "True", int(elapsed), epoch_ms, eos)
+    output = {"per_owner": {}, "states": dict(Counter(r["state"] for r in rows)),
+              "reasons": dict(Counter(r["reason"] for r in rows if r["reason"])),
+              "query_at": datetime.now(timezone.utc).isoformat(), "session_tool_calls": tools}
+    for session, member in sessions.items():
+        own = [r for r in rows if r["workspace_session"] == session]
+        public = []
+        for row in own:
+            require(row["model"] == "qwen2.5-7b" and row["owner_id"] == row["workspace_user_id"] == member["owner"]
+                    and row["login_id"] == member["login"] and row["workspace_generation_fingerprint"] == member["generation"],
+                    "Unexpected actor or generation in model ledger")
+            key = hashlib.sha256(row["request_id"].encode()).hexdigest()[:16]
+            item = {k:row[k] for k in ("state","reason","input_tokens","output_tokens","reserved_input","max_output","estimated_tokens",
+                                       "protocol","created_at","settled_at")}
+            item["request_fingerprint"] = key
+            if key in waits:
+                item.update(queue_wait_ms=waits[key]["wait_ms"], background=waits[key]["background"])
+            if key in prefills:
+                total, reused, start_ms = prefills[key]
+                require(total == row["reserved_input"], "Worker prefill input and reserved prompt disagree")
+                item.update(public_prefix_tokens=reused, physical_prefill_epoch_ms=start_ms)
+            if key in finishes:
+                cancelled, elapsed, epoch_ms, eos = finishes[key]
+                item.update(worker_cancelled=cancelled, worker_elapsed_ms=elapsed, physical_finish_epoch_ms=epoch_ms)
+                if eos in {"True", "False"}:
+                    item["worker_eos"] = eos == "True"
+            public.append(item)
+        actual = [r for r in own if r["state"] == "actual"]
+        output["per_owner"][member["tag"]] = {"actual_local_receipts":match_provider_receipts(state,actual), "rows":public}
+    output["actual_local_receipts"] = sum(r["actual_local_receipts"] for r in output["per_owner"].values())
+    output["sessions_with_rows"] = sum(bool(r["rows"]) for r in output["per_owner"].values())
+    print(json.dumps(output))
+
+
+if __name__ == "__main__":
+    main()

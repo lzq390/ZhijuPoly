@@ -2,7 +2,7 @@
 """Exercise the capacity20 station through its TLS portal. Only aggregate identities are exported."""
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -140,10 +140,10 @@ def measured(actor, label, phase, due=None):
             "scheduled_ms": round((end - (due if due is not None else start)) * 1000, 2)}
 
 
-def summary(rows):
+def summary(rows, planned=None):
     vals = sorted(r["scheduled_ms"] for r in rows)
     ok = [r["scheduled_ms"] for r in rows if not r["error"]]
-    rank = math.ceil(.95 * len(rows))
+    rank = math.ceil(.95 * max(len(rows), planned or 0))
     def metric(frac, samples):
         return round(sorted(samples)[math.ceil(len(samples)*frac)-1], 2) if samples else None
     return {"n": len(rows), "ok": len(ok), "errors": dict(Counter(
@@ -161,6 +161,16 @@ def breakdown(rows, key):
     for row in rows:
         groups[row[key]].append(row)
     return {k: summary(v) for k, v in sorted(groups.items())}
+
+
+def scheduled_slots(start, cadence, cap, finish_file=None):
+    if finish_file is None:
+        return cap
+    try:
+        finished = finish_file.stat().st_mtime
+    except FileNotFoundError:
+        return cap
+    return max(1, min(cap, math.ceil((finished - start) / cadence)))
 
 
 def container_metrics(cid):
@@ -278,6 +288,8 @@ def main():
     p.add_argument("--duration", type=int, default=1800)
     p.add_argument("--cadence", type=float, default=3)
     p.add_argument("--skip-stress", action="store_true", help="Finish after the twenty-owner steady load")
+    p.add_argument("--until-browser-finished", action="store_true",
+                   help="Run through the next complete per-owner slot after OUTPUT/browser-finished is created; duration caps the window")
     p.add_argument("--recovery-gate", action="store_true",
                    help="After the soak and stress, keep private sessions/records live up to 5 min for a coordinated dedicated-API restart")
     p.add_argument("--recover-open-gate", action="store_true", help="Trigger a coordinated recovery on the verified dedicated API")
@@ -306,6 +318,8 @@ def main():
     err = ""
     start_utc = end_utc = ""
     elapsed = 0
+    slots = math.floor(args.duration / args.cadence)
+    planned_slots = slots
     stress = {}
     routes = READS + ["overview", "detail", "foreign", "standardize"]
     with ThreadPoolExecutor(max_workers=20) as pool:
@@ -332,7 +346,8 @@ def main():
                 for route in routes:
                     rows.append(measured(actor, route, "single"))
             schedule = time.monotonic() + 1
-            slots = math.floor(args.duration / args.cadence)
+            schedule_epoch = time.time() + schedule - time.monotonic()
+            finish_file = args.output / "browser-finished" if args.until_browser_finished else None
             stride = max(2, round(300 / args.cadence))
             start_utc = stamp()
             def load(a):
@@ -340,6 +355,8 @@ def main():
                     burst = slot % stride in (0, 1)
                     due = schedule + args.cadence * (slot + (0 if burst else a.index / len(actors)))
                     time.sleep(max(0, due - time.monotonic()))
+                    if slot >= scheduled_slots(schedule_epoch, args.cadence, slots, finish_file):
+                        break
                     route = ("overview" if slot % stride == 0 else "library_list") if burst else routes[(slot + a.index) % len(routes)]
                     if not burst and slot % stride == 2:
                         route = "rename"
@@ -364,10 +381,15 @@ def main():
                 write_json(args.output / "progress.json", {"started": start_utc, "at": stamp(),
                            "elapsed_s": round(time.monotonic()-schedule, 1), **summary(actual),
                            "last_resource": resources[-1]})
-                remaining = schedule + args.duration - time.monotonic()
+                planned_slots = scheduled_slots(schedule_epoch, args.cadence, slots, finish_file)
+                duration = args.duration if planned_slots == slots else planned_slots * args.cadence
+                remaining = schedule + duration - time.monotonic()
                 if remaining <= 0:
                     break
-                time.sleep(min(30, remaining))
+                if finish_file is None:
+                    time.sleep(min(30, remaining))
+                else:
+                    wait(pending, timeout=min(30, remaining))
             for f in pending:
                 f.result()
             elapsed, end_utc = round(time.monotonic() - schedule, 2), stamp()
@@ -408,13 +430,14 @@ def main():
               "metrics": {"p95_ms":"elapsed time for every observed outcome, including errors",
                           "p95_correct_all_ms":"nearest rank over all scheduled attempts, failed attempts exceed all correct outcomes; null if unachievable"},
               "elapsed_s": elapsed, "requested_duration_s": args.duration, "cadence_s": args.cadence,
-              "planned": 20 * math.floor(args.duration/args.cadence), "abort": err,
-              "all_steady": summary(actual), "by_owner_steady": breakdown(actual, "owner"),
+              "planned": 20 * planned_slots, "browser_finished_observed": args.until_browser_finished and (args.output / "browser-finished").is_file(),
+              "abort": err,
+              "all_steady": summary(actual, 20 * planned_slots), "by_owner_steady": breakdown(actual, "owner"),
               "by_route_steady": breakdown(actual, "route"), "by_phase": breakdown(rows, "phase"),
               "by_route_single": breakdown([r for r in rows if r["phase"] == "single"], "route"),
               "stress_waves": stress,
               "first_5min": summary([r for r in actual if r["slot"]*args.cadence < 300]),
-              "last_5min": summary([r for r in actual if r["slot"]*args.cadence >= max(0, args.duration-300)]),
+              "last_5min": summary([r for r in actual if r["slot"]*args.cadence >= max(0, planned_slots*args.cadence-300)]),
               "all_failures": [{k:r[k] for k in ("phase","route","status","error")} for r in rows if r["error"]][:60]}
     write_json(args.output / "summary.json", report)
     write_json(args.output / "resources.json", resources)

@@ -1,12 +1,14 @@
 // Click as soon as the ordinary login releases the portal. Never await hidden iframe readiness before clicking.
 import assert from "node:assert/strict";
+import {waitForWave} from "./openscience_wave_gate.mjs";
+import {safeErrorKind} from "./openscience_platform_result.mjs";
 import {open, readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {parseArgs} from "node:util";
 import {developmentBrowser, enrolledMembers} from "./openscience_dev_browser.mjs";
 import {synchronizeLogins} from "./openscience_login_preload_trial.mjs";
 
-const {values} = parseArgs({options:{state:{type:"string"}, users:{type:"string"}, output:{type:"string"}, role:{type:"string"}}});
+const {values} = parseArgs({options:{"gate-prefix":{type:"string"},state:{type:"string"}, users:{type:"string"}, output:{type:"string"}, role:{type:"string"}}});
 const state = resolve(values.state), count = Number(values.users);
 const stack = JSON.parse(await readFile(resolve(state,"running.json")));
 assert.ok(stack.capacity_twenty && [1,20].includes(count));
@@ -17,7 +19,9 @@ const members = enrolledMembers(stack).slice(first,first+count);
 const suite = await developmentBrowser(state,stack,[],{nativeCache:true});
 const output = await open(resolve(values.output),"wx",0o600);
 const report = {start:new Date().toISOString(), planned:count, accounts:[]};
+if (values["gate-prefix"]) assert.equal(count,20);
 const barrier = synchronizeLogins(count,120000);
+let wave;
 const editor = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
 const frame = 'iframe[title="智聚万物智能体工作台"]';
 
@@ -75,6 +79,10 @@ async function visit(member,index) {
     await form.getByLabel("用户名",{exact:true}).fill(member.username);
     await form.getByLabel("密码",{exact:true}).fill((await readFile(resolve(state,"credentials",tag),"utf8")).trim());
     await barrier();
+    if (values["gate-prefix"]) {
+      wave ??= waitForWave(values["gate-prefix"], "strict", count, count);
+      report.gate = await wave;
+    }
     await form.getByRole("button",{name:"登录",exact:true}).click();
     await sidebar.getByRole("button",{name:"账号菜单："+member.username,exact:true}).waitFor();
     await sidebar.getByRole("button",{name:"智能助手",exact:true}).click();
@@ -93,7 +101,7 @@ async function visit(member,index) {
     });
     const t=await p.evaluate(()=>window.loginCompletionProbe);
     assert.ok(t.click && t.released && t.submit && timing.input>=t.click && timing.input<=timing.listStarted);
-    Object.assign(result,{submit_to_visible_ms:Math.round(t.released-t.submit),
+    Object.assign(result,{submit_epoch_ms:Math.round(t.submit),click_epoch_ms:Math.round(t.click),submit_to_visible_ms:Math.round(t.released-t.submit),
       click_after_visible_ms:Math.round(t.click-t.released), click_to_input_ms:Math.round(timing.input-t.click),
       input_to_followup_read_ms:Math.round(timing.listStarted-timing.input),
       followup_list_ms:Math.round(timing.complete-timing.listStarted),click_to_interactive_ms:Math.round(timing.complete-t.click),
@@ -104,7 +112,7 @@ async function visit(member,index) {
       "The portal released login before the workspace completed its authenticated preparation");
     result.ok=true;
   } catch(e) {
-    result.error=String(e.message).split("\n")[0].slice(0,160).replace(/https?:\/\/\S+/g,"[url]");
+    result.error=safeErrorKind(e);
     result.responses=responses;
     result.portal=await p.evaluate(()=>{
       const t=window.loginCompletionProbe??{};
