@@ -7,7 +7,7 @@ const authority = [
   "admission_batch_wait", "admission_batch_fallback",
 ]
 const router = ["router_total", "redeem", "final_recheck", "attach", "validate_wait", "validate_cached",
-  "validate_join", "validate_call", "transport_check", "upstream_headers"]
+  "validate_join", "validate_call", "transport_check", "write_admission", "upstream_headers"]
 const known = new Set([...authority, ...router, ...authority.map(k => "redeem_" + k), ...authority.map(k => "validate_" + k)])
 
 export function readDurations(header, authorityOnly = false) {

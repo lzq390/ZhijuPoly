@@ -159,12 +159,35 @@ def isolated(state, active=10):
             and (source_live is None or (source_live["deployment"] == source_deployment and stack["pg"] != source_live["pg"]))
             and stack["deployment"] != source_deployment and reg["deployment"] != source["deployment"],
             "Expected a separate capacity site, database and registry")
-    require(reg["max_active"] == active and reg["format"] == 5 and reg["capacity"] == limits(source, active)
+    direct = reg["format"] == 7 and active == 20
+    watermark = source["disk_watermark"]
+    if direct:
+        filesystem_uuid = subprocess.check_output(
+            ["findmnt", "-nro", "UUID", "--mountpoint", "/data"], text=True, timeout=5).strip()
+        require(bool(filesystem_uuid), "Cannot identify the direct candidate data disk")
+        watermark = {**watermark, "filesystem_uuid": filesystem_uuid}
+        owners = reg["candidate_owners"]
+        keys = {"deploy-m6/" + owner["user_id"] for owner in owners.values()}
+        pins = reg["direct_storage"]
+        require("nfs_endpoints" not in reg and set(pins) == keys
+                and len({pin["source"] for pin in pins.values()}) == len(roles)
+                and set(pins) == set(reg["quota_storage"]) == set(reg["host_media"]),
+                "Incomplete or duplicated direct storage bindings")
+        for role, owner in owners.items():
+            key = "deploy-m6/" + owner["user_id"]
+            pin, binding, media = pins[key], reg["quota_storage"][key], reg["host_media"][key]
+            require(pin["role"] == role and pin["uid"] == owner["uid"]
+                    and pin["filesystem_uuid"] == binding["filesystem_uuid"] and pin["file"] == media["file"],
+                    "Direct storage identity differs from the enrolled owner or backing file")
+    require(reg["max_active"] == active and (reg["format"] == 5 or direct) and reg["capacity"] == limits(source, active)
             and (active != 20 or reg.get("memory_profile") == "interactive")
-            and set(reg["candidate_owners"]) == set(roles) and reg["disk_watermark"] == source["disk_watermark"],
+            and set(reg["candidate_owners"]) == set(roles) and reg["disk_watermark"] == watermark,
             "Unexpected capacity roster, watermarks or capacity")
-    for table, fields in (("candidate_owners", ("user_id", "uid", "workspace")), ("nfs_endpoints", ("volume",)),
-                          ("quota_storage", ("filesystem_uuid",)), ("host_media", ("inode",))):
+    tables = [("candidate_owners", ("user_id", "uid", "workspace")),
+              ("quota_storage", ("filesystem_uuid",)), ("host_media", ("inode",))]
+    if not direct:
+        tables.append(("nfs_endpoints", ("volume",)))
+    for table, fields in tables:
         for field in fields:
             def identities(rows):
                 return {(row["device"], row[field]) if table == "host_media" else row[field] for row in rows}

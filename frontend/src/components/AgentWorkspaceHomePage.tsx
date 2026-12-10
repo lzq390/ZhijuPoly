@@ -1,4 +1,4 @@
-import { PrivateAgentFrame, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./PrivateAgentFrame";
+import { PrivateAgentFrame, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket, type WorkspaceEntryRef } from "./PrivateAgentFrame";
 import { isLocalOnly } from "../auth/access";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
@@ -101,6 +101,7 @@ export function agentWorkspaceUrl() {
 type AgentWorkspaceHomePageProps = {
   active?: boolean;
   iframeRef?: Ref<HTMLIFrameElement>;
+  entryRef?: WorkspaceEntryRef;
   onLoad?: () => void;
   onVerified?: () => void;
   onUnavailable?: () => void;
@@ -145,6 +146,7 @@ function PreservedQuestion({ draft, onClear }: { draft: string; onClear: () => v
 function IdentityWorkspace({
   active = true,
   iframeRef,
+  entryRef,
   onLoad,
   onVerified,
   onUnavailable,
@@ -184,7 +186,7 @@ function IdentityWorkspace({
       : workspaceUrl && privateMode ? <PrivateAgentFrame
         key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
         url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined}
-        homeRequest={reusable ? (prepareAtLogin ? entry.serial : reloadKey) : undefined} iframeRef={iframeRef}
+        homeRequest={reusable ? (prepareAtLogin ? entry.serial : reloadKey) : undefined} iframeRef={iframeRef} entryRef={entryRef}
         onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable}
         onLoginPreparation={auth?.finishWorkspaceLogin} /> : workspaceUrl ? <iframe
         key={reloadKey}

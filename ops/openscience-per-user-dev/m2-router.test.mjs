@@ -112,6 +112,7 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
       assert.equal(req.headers.authorization, "Bearer " + String(idx+1).repeat(64))
       assert.equal(req.headers.cookie, undefined)
       assert.equal(req.headers["x-nexpoly-page"], undefined)
+      assert.equal(req.headers["x-nexpoly-native-action-id"], undefined)
       if (req.method === "POST") writes++
       if (req.method === "DELETE" && req.url === "/file/content") fileDeletes++
       if (disconnected.has(owner)) { req.socket.destroy(); return }
@@ -183,6 +184,11 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
   assert.equal(untimed.status, 200)
   assert.equal(untimed.headers.has("Server-Timing"), false)
   assert.equal(untimed.headers.has("X-Nexpoly-Timing-Id"), false)
+  const forgedTrace = await read(a,"/openscience-api/session/ses_sample/message",{
+    "X-Nexpoly-Action-Timing":"1", "X-Nexpoly-Native-Action-Id":"0000000000000001",
+  })
+  assert.equal(forgedTrace.status,200)
+  assert.equal(forgedTrace.headers.has("X-Nexpoly-Timing-Id"),false)
   await t.test("file removal requires the quota profile, matching page cookie and write origin", async t => {
     const route = "/openscience-api/file/content"
     const remove = (origin, headers, query = "") => fetch(origin+route+query, {

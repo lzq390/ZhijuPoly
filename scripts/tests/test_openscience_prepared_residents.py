@@ -85,6 +85,21 @@ class PreparedTest(unittest.TestCase):
         self.assertGreater(self.ws.row["last_activity"], 0)
         self.registry.save.assert_called_once()
 
+    def test_direct_handoff_rechecks_its_pinned_volume_and_gate_before_each_return(self):
+        self.ws.nfs = None
+        self.ws.direct = {"role": "a"}
+        self.registry.capacity_station_slots.return_value = 20
+        self.pool.release("deploy-m6", "A")
+        direct = Mock(CLIENT_CHECK="pass", client_args=Mock(return_value=()))
+        with patch.object(prepared, "pilot_module", side_effect={"quota_direct": direct, "candidate_water": self.water}.__getitem__):
+            self.pool.register("A", {**self.row, "storage_backend": prepared.DIRECT_BACKEND}, 300)
+            self.assertEqual(self.attach()["storage_backend"], prepared.DIRECT_BACKEND)
+            direct.inspect_volume.assert_called_once_with(self.ws.direct, self.ws.quota_binding, self.probe)
+            direct.inspect_volume.side_effect = ValueError("closed kernel gate")
+            self.assertIsNone(self.attach())
+            self.assertEqual(self.probe.call_count, 1)
+            self.assertEqual(self.registry.save.call_count, 1)
+
     def test_changed_generation_pid_storage_binding_and_draining_miss(self):
         self.ws.row["generation"] += 1
         self.assertIsNone(self.attach())

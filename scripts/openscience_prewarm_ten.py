@@ -12,7 +12,7 @@ import time
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS / "ci"))
 from verify_openscience_m6_ten_capacity import isolated, require
-from openscience_per_user_dev import CANDIDATE_ROLES
+from openscience_per_user_dev import CANDIDATE_ROLES, DIRECT_BACKEND, NFS_BACKEND
 from openscience_prepared_residents import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS
 
 
@@ -36,7 +36,7 @@ def connect_supervisor(deadline):
             raise
 
 
-def prepare(role, binding, timeout, hold_seconds, release, resident_only=False):
+def prepare(role, binding, timeout, hold_seconds, release, resident_only=False, *, expected_backend=NFS_BACKEND):
     start = time.monotonic()
     deadline = start + timeout
     request = {"operation": "release-prepared" if release else "prepare", "environment": "deploy-m6", "user_id": binding["user_id"]}
@@ -60,7 +60,7 @@ def prepare(role, binding, timeout, hold_seconds, release, resident_only=False):
         return {"role": role, "released": True}
     require(row["environment"] == "deploy-m6" and row["state"] == "running" and row["user_id"] == binding["user_id"]
             and row["workspace"] == binding["workspace"] and row["uid"] == binding["uid"]
-            and row["storage_backend"] == "nfs-ext4-user-quota", f"Unexpected prepared workspace for {role}")
+            and row["storage_backend"] == expected_backend, f"Unexpected prepared workspace for {role}")
     prepared = {"role": role, "container_id": row["container_id"], "generation": row["generation"],
                 "prepare_seconds": round(time.monotonic() - start, 3)}
     if "resident_probe_channel" in row:
@@ -90,9 +90,10 @@ def main():
     # already owns the listener. A relative socket name avoids long checkout paths.
     os.chdir(stack["registry"])
     roles = CANDIDATE_ROLES[:args.active]
+    backend = DIRECT_BACKEND if registry["format"] == 7 else NFS_BACKEND
     with ThreadPoolExecutor(args.parallel) as pool:
         futures = [pool.submit(prepare, role, registry["candidate_owners"][role], stack["startup_timeout_seconds"],
-                               args.hold_seconds, args.release, args.resident_only)
+                               args.hold_seconds, args.release, args.resident_only, expected_backend=backend)
                    for role in roles]
         result = [job.result() for job in futures]
     if not args.release:

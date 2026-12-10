@@ -30,7 +30,7 @@ import {
   type AppShellModuleItem
 } from "./components/AppShell";
 import { AgentWorkspaceHomePage, agentWorkspaceUrl } from "./components/AgentWorkspaceHomePage";
-import { prepareWorkspaceTicket, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket } from "./components/PrivateAgentFrame";
+import { prepareWorkspaceTicket, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket, type PreparedWorkspaceEntry } from "./components/PrivateAgentFrame";
 import type { DatasetKey } from "./components/database-analysis/types";
 import type { LabDataView } from "./components/LabDataPage";
 import type { StructureCanvasOwnerHandle } from "./components/StructureWorkbenchPage";
@@ -179,6 +179,7 @@ function AppContent() {
   const agentWorkspaceIframeRef = useRef<HTMLIFrameElement | null>(null);
   const pendingWorkspaceTicket = useRef<PreparedWorkspaceTicket | null>(null);
   const hasOpenedPrivateFrame = useRef(false);
+  const workspaceEntry = useRef<(() => PreparedWorkspaceEntry | null) | null>(null);
   const takeWorkspaceTicket = useCallback(() => {
     hasOpenedPrivateFrame.current = true;
     const ticket = pendingWorkspaceTicket.current;
@@ -598,10 +599,17 @@ function AppContent() {
   }
 
   function openGeneralWorkspace() {
+    let prepared: PreparedWorkspaceEntry | null = null;
     navigate({ module: "home", datasetKey: null }, {
       kind: "command",
       prepare: reusePrivateWorkspace() ? () => {
-        if (hasOpenedPrivateFrame.current || !getSession().capabilities["openscience.use"] || !agentWorkspaceUrl()) return;
+        if (!getSession().capabilities["openscience.use"] || !agentWorkspaceUrl()) return;
+        if (hasOpenedPrivateFrame.current) {
+          // The prepared check belongs to a parked frame. A click inside the assistant
+          // already commits immediately and uses the ordinary visibility gate.
+          if (activeModuleRef.current !== "home") prepared = workspaceEntry.current?.() ?? null;
+          return prepared?.cancel;
+        }
         const ticket = prepareWorkspaceTicket();
         pendingWorkspaceTicket.current = ticket;
         return () => {
@@ -610,6 +618,7 @@ function AppContent() {
         };
       } : undefined,
       onCommit: () => {
+        prepared?.commit();
         setAgentWorkspaceView("general");
         setGeneralSessionSnapshot(null);
         if (reusePrivateWorkspace()) {
@@ -918,6 +927,7 @@ function AppContent() {
         {canUseSharedWorkspace || localOnly ? <AgentWorkspaceHomePage
           active={activeModule === "home"}
           iframeRef={agentWorkspaceIframeRef}
+          entryRef={workspaceEntry}
           src={agentWorkspaceFrameUrl}
           reloadKey={agentWorkspaceReloadKey}
           takeTicket={takeWorkspaceTicket}

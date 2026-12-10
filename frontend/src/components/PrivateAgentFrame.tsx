@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState, type Ref } from "react";
-import { assertSessionEpoch, getSessionEpoch, privateFetch } from "../auth/session";
+import { useEffect, useRef, useState, type Ref, type RefObject } from "react";
+import { assertSessionEpoch, getSessionEpoch, onSessionRetired, privateFetch } from "../auth/session";
 import { withAuthMutationLock } from "../auth/authMutationLock";
 import { randomId } from "../auth/randomId";
 import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
+
+export type PreparedWorkspaceEntry = { commit: () => void; cancel: () => void };
+export type WorkspaceEntryRef = RefObject<(() => PreparedWorkspaceEntry | null) | null>;
 
 type Props = {
   url: string;
   homeRequest?: number;
   takeTicket?: () => PreparedWorkspaceTicket | null;
   iframeRef?: Ref<HTMLIFrameElement>;
+  entryRef?: WorkspaceEntryRef;
   onLoad?: () => void;
   onVerified?: () => void;
   onUnavailable?: () => void;
@@ -18,6 +22,7 @@ type Props = {
 export const privateWorkspaceEnabled = () => import.meta.env.VITE_OPENSCIENCE_PER_USER === "true";
 export const reusePrivateWorkspace = () => privateWorkspaceEnabled() && import.meta.env.VITE_OPENSCIENCE_REUSE_FRAME === "true";
 export const preloadWorkspaceAtLogin = () => reusePrivateWorkspace() && import.meta.env.VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL === "true";
+export const earlyWorkspaceEntryEnabled = () => preloadWorkspaceAtLogin() && import.meta.env.VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL === "true";
 export const waitForWorkspaceAtLogin = () => preloadWorkspaceAtLogin() && import.meta.env.VITE_OPENSCIENCE_WAIT_AT_LOGIN === "true";
 
 function browserGroup(signal: AbortSignal) {
@@ -56,7 +61,7 @@ export function prepareWorkspaceTicket() {
 
 export type PreparedWorkspaceTicket = ReturnType<typeof prepareWorkspaceTicket>;
 
-export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onLoad, onVerified, onUnavailable, onLoginPreparation }: Props) {
+export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, entryRef, onLoad, onVerified, onUnavailable, onLoginPreparation }: Props) {
   const reusable = homeRequest !== undefined;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [name] = useState(() => "nexpoly-agent-" + randomId());
@@ -73,7 +78,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
   verified.current = onVerified;
   const loginPreparation = useRef(onLoginPreparation);
   loginPreparation.current = onLoginPreparation;
-  const verifyLoadedFrame = useRef<() => void>(() => {});
+  const verifyLoadedFrame = useRef<(navigation?: boolean) => void>(() => {});
   useEffect(() => {
     let controller = new AbortController();
     const origin = new URL(url).origin;
@@ -86,9 +91,36 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
     let lastHomeRequest = checkingRequest;
     let active = true;
     let cleanupOnly = false;
+    const epoch = getSessionEpoch();
+    let supportsEarlyEntry = false;
+    let pendingEntry: { nonce: string; prior: number; committed: boolean; started: number } | null = null;
+    const earlyEntry = reusable && entryRef && earlyWorkspaceEntryEnabled();
+    const discardEntry = () => {
+      if (!pendingEntry) return;
+      frame.current?.contentWindow?.postMessage({
+        type: "nexpoly:openscience:cancel-entry", page_context: context, nonce: pendingEntry.nonce,
+      }, origin);
+      pendingEntry = null;
+    };
+    const prepareEntry = (): PreparedWorkspaceEntry | null => {
+      if (!active || !supportsEarlyEntry || visibilityNonce || !context || cleanupOnly || document.hidden ||
+          !frame.current?.contentWindow || getSessionEpoch() !== epoch) return null;
+      discardEntry();
+      const entry = { nonce: randomId(), prior: currentHomeRequest.current, committed: false, started: performance.now() };
+      pendingEntry = entry;
+      frame.current.contentWindow.postMessage({
+        type: "nexpoly:openscience:prepare-entry", page_context: context, nonce: entry.nonce,
+      }, origin);
+      return {
+        commit: () => { if (pendingEntry === entry) entry.committed = true; },
+        cancel: () => { if (pendingEntry === entry) discardEntry(); },
+      };
+    };
+    if (earlyEntry) entryRef.current = prepareEntry;
     const fail = (message: string) => {
       if (!active) return;
       active = false;
+      discardEntry();
       controller.abort();
       clearTimeout(timeout);
       setError(message);
@@ -110,6 +142,18 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       }
       if (context && data.type === "nexpoly:openscience:verified" && data.page_context === context &&
           visibilityNonce && data.nonce === visibilityNonce && checkingRequest === currentHomeRequest.current && !document.hidden) {
+        if (earlyEntry && getSessionEpoch() !== epoch) return;
+        if (pendingEntry?.nonce === visibilityNonce) {
+          const entry = pendingEntry;
+          pendingEntry = null;
+          // A backgrounded or overloaded parent may receive a successful child message too late.
+          if (!Number.isFinite(data.valid_until_ms) || data.valid_until_ms <= Date.now() ||
+              performance.now() - entry.started >= 20_000) {
+            verify();
+            return;
+          }
+        }
+        supportsEarlyEntry = data.phased_entry_check === true;
         if (!cleanupOnly && loginPreparation.current && !preparationNonce) {
           preparationNonce = visibilityNonce;
           frame.current.contentWindow?.postMessage({type:"nexpoly:openscience:prepare-login",page_context:context,nonce:preparationNonce},origin);
@@ -155,6 +199,8 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       }
     }
     const conceal = () => {
+      discardEntry();
+      supportsEarlyEntry = false;
       visibilityNonce = "";
       preparationNonce = "";
       if (reusable) setConfirmedRequest(null);
@@ -169,22 +215,27 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       void fetch(endpoint, {method: "POST", credentials: "include", mode: "no-cors", keepalive: true, body}).catch(() => {});
     };
     const pageHide = (event: PageTransitionEvent) => { conceal(); if (!event.persisted) release(); };
-    const verify = () => {
+    const verify = (navigation = false) => {
       if (!active || !context || document.hidden) return;
       preparationNonce = "";
-      visibilityNonce = randomId();
       checkingRequest = currentHomeRequest.current;
+      const usePrepared = navigation && pendingEntry?.committed &&
+        checkingRequest === pendingEntry.prior + 1 && getSessionEpoch() === epoch;
+      if (!usePrepared) discardEntry();
+      visibilityNonce = (usePrepared && pendingEntry) ? pendingEntry.nonce : randomId();
       if (!cleanupOnly && checkingRequest !== lastHomeRequest) {
         clearTimeout(timeout);
         timeout = window.setTimeout(timedOut, 60_000);
       }
       frame.current?.contentWindow?.postMessage({
-        type: "nexpoly:openscience:recheck", page_context: context, nonce: visibilityNonce,
+        type: usePrepared ? "nexpoly:openscience:commit-entry" : "nexpoly:openscience:recheck",
+        page_context: context, nonce: visibilityNonce,
         ...(preloadWorkspaceAtLogin() && { freshAuthorization: true }),
         ...(reusable && {returnHome: !cleanupOnly && checkingRequest !== lastHomeRequest}),
       }, origin);
     };
     verifyLoadedFrame.current = verify;
+    const retire = earlyEntry ? onSessionRetired(() => fail("工作区授权已失效，请重新验证。")) : undefined;
     const visibility = () => { if (document.hidden) conceal(); else verify(); };
     const restored = (event: PageTransitionEvent) => { if (event.persisted) verify(); };
     window.addEventListener("message", receive);
@@ -225,6 +276,9 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
     })().catch(e => fail(e instanceof Error ? e.message : "工作区启动失败，请重试。"));
     return () => {
       release();
+      discardEntry();
+      retire?.();
+      if (entryRef?.current === prepareEntry) entryRef.current = null;
       active = false;
       controller.abort();
       clearTimeout(timeout);
@@ -233,8 +287,8 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [attempt, name, url, reusable, takeTicket]);
-  useEffect(() => { if (homeRequest !== undefined) verifyLoadedFrame.current(); }, [homeRequest]);
+  }, [attempt, name, url, reusable, takeTicket, entryRef]);
+  useEffect(() => { if (homeRequest !== undefined) verifyLoadedFrame.current(true); }, [homeRequest]);
   const waiting = !cleanupUrl && (!destination || (reusable && confirmedRequest !== homeRequest));
   return <>
     {(error || cleanupUrl) && <div role="alert">{error || "工作区容量已满，请稍后重试。"}

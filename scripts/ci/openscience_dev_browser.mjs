@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -33,22 +34,55 @@ export function retainedBindings(stack, registry) {
   const users = enrolledMembers(stack).map(m => m.workspace_user_id);
   assert.deepEqual(Object.keys(stack.user_volumes).sort(), [...users].sort());
   const bindings = {};
+  const mountRows = registry.format === 7 ? readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n").map(r => r.split(" ")) : [];
   for (const user of users) {
     const owner = environment + "/" + user;
     const row = registry.workspaces[owner], volume = stack.user_volumes[user];
     assert.ok(row.initialized && row.uid > 0);
     if (stack.quota_files) {
-      const pin = registry.quota_storage[owner], endpoint = registry.nfs_endpoints[owner];
+      const pin = registry.quota_storage[owner];
       assert.deepEqual([pin.environment, pin.user_id, pin.workspace, pin.uid], [environment, user, row.id, row.uid]);
       let role = user.at(-1);
       if (environment === "deploy-m6") {
         role = Object.keys(registry.candidate_owners).find(k => registry.candidate_owners[k].user_id === user);
         assert.deepEqual([row.id, row.uid], [registry.candidate_owners[role].workspace, registry.candidate_owners[role].uid]);
       }
-      assert.ok(["src-", "dst-"].some(prefix => endpoint.slot === prefix + role));
-      assert.match(endpoint.run_id, /^[0-9a-f]{12}$/);
-      assert.equal(endpoint.volume, "nexpoly-m5-" + endpoint.run_id + "-" + endpoint.slot);
-      assert.equal(volume, endpoint.volume);
+      if (registry.format === 7) {
+        assert.ok(stack.capacity_twenty && environment === "deploy-m6" && users.length === 21);
+        assert.equal(registry.nfs_endpoints, undefined);
+        const direct = registry.direct_storage[owner], claim = registry.native_claim;
+        assert.deepEqual([direct.uid, direct.user_id, direct.workspace, direct.role], [row.uid, user, row.id, role]);
+        assert.match(pin.filesystem_uuid, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+        assert.equal(direct.source, resolve(pin.mount, "workspace"));
+        assert.equal(direct.filesystem_uuid, pin.filesystem_uuid);
+        assert.equal(claim.phase, "src");
+        assert.equal(claim.deployment, registry.deployment);
+        assert.equal(direct.deployment, claim.deployment);
+        assert.equal(direct.registry_sha256, claim.registry_sha256);
+        assert.equal(claim.registry_sha256, createHash("sha256").update(resolve(stack.registry)).digest("hex"));
+        assert.equal(claim.filesystem_uuids[role], pin.filesystem_uuid);
+        assert.deepEqual(registry.host_media[owner], {file: direct.file, device: direct.device, inode: direct.inode});
+        const roots = mountRows.filter(fields => fields[4] === pin.mount);
+        assert.equal(roots.length, 1);
+        const mount = roots[0];
+        assert.deepEqual(mount.slice(2, 4), [direct.workspace_device, "/"]);
+        assert.equal(mount[mount.indexOf("-") + 1], "ext4");
+        assert.ok(!mountRows.some(fields => fields[4] === direct.source || fields[4].startsWith(direct.source + "/")));
+        const host = mountRows.filter(fields => direct.file.startsWith(fields[4] === "/" ? "/" : fields[4] + "/"))
+          .sort((a, b) => b[4].length - a[4].length)[0];
+        assert.ok(host && host[2] === direct.device && host[host.indexOf("-") + 1] === "ext4");
+        const workspace = lstatSync(direct.source), image = lstatSync(direct.file);
+        assert.ok(workspace.isDirectory() && image.isFile() && image.nlink === 1);
+        assert.deepEqual([workspace.ino, workspace.uid, workspace.gid, workspace.mode & 0o777, image.ino],
+          [direct.workspace_inode, row.uid, row.uid, 0o700, direct.inode]);
+        assert.equal(volume, "ext4:" + pin.filesystem_uuid);
+      } else {
+        const endpoint = registry.nfs_endpoints[owner];
+        assert.ok(["src-", "dst-"].some(prefix => endpoint.slot === prefix + role));
+        assert.match(endpoint.run_id, /^[0-9a-f]{12}$/);
+        assert.equal(endpoint.volume, "nexpoly-m5-" + endpoint.run_id + "-" + endpoint.slot);
+        assert.equal(volume, endpoint.volume);
+      }
     } else {
       assert.equal(volume, "nexpoly-m1-" + registry.deployment.slice(0, 12) + "-" + row.id + "-data");
     }

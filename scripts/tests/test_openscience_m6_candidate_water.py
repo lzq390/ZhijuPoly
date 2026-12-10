@@ -53,6 +53,87 @@ class CandidateGuard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             quota_nfs.host_space(pin)
 
+    def test_direct_inode_reserve_has_distinct_trigger_and_recovery_boundaries(self):
+        import candidate_direct_guard as direct
+
+        sample = direct.inode_space(SimpleNamespace(f_files=234_422_272, f_favail=1_000_000))
+        sample["available_bytes"] = self.policy["recover_bytes"] + 1
+        self.assertEqual((sample["low_inodes"], sample["recover_inodes"]), (234_423, 293_029))
+        self.assertFalse(host.water_monitor.capacity_low(self.policy, "normal", sample))
+        for available, previous, expected in (
+            (234_423, "normal", True), (234_424, "normal", False),
+            (293_028, "low", True), (293_029, "low", False), (293_028, "unavailable", True),
+        ):
+            with self.subTest(available=available, previous=previous):
+                self.assertEqual(host.water_monitor.capacity_low(
+                    self.policy, previous, dict(sample, available_inodes=available)), expected)
+        with self.assertRaisesRegex(ValueError, "inode sample"):
+            host.water_monitor.capacity_low(self.policy, "normal", dict(sample, available_inodes=-1))
+
+    def test_direct_rebind_invalidates_watchdog_proof_even_if_all_uuids_match(self):
+        self.registry.data["direct_storage"] = {
+            r: dict(role=r, guard_revision=2, guard_containers=["1" * 64, "2" * 64],
+                    workspace_device=f"7:{i}", workspace_inode=12)
+            for i, r in enumerate("ab")
+        }
+        pool = host.CandidatePool(self.registry, self.policy)
+        pool.control.mkdir(mode=0o700)
+        before = host.installation_record(pool)
+        host.water_monitor.publish(pool.control / "installed.json", before)
+        self.assertTrue(host.installation_matches(pool))
+        self.registry.data["direct_storage"]["b"]["workspace_device"] = "7:100"
+        self.assertFalse(host.installation_matches(pool))
+        self.registry.data["direct_storage"]["b"]["workspace_device"] = "7:1"
+        self.registry.data["direct_storage"]["b"]["guard_containers"][0] = "3" * 64
+        self.assertFalse(host.installation_matches(pool))
+        # Recovery after a rebind saved its watermark but left the previous
+        # generation's installed.json behind.
+        self.registry.data["disk_watermark"] = self.policy
+        with (
+            patch.object(host, "polling", return_value=True),
+            patch.object(host.CandidatePool, "space"),
+            patch.object(host.CandidatePool, "guest", return_value={
+                "errors": {}, "workspaces": {"a": {}, "b": {}}
+            }) as install,
+            patch.object(host, "observe", return_value={"state": "normal"}),
+        ):
+            self.assertEqual(host.configure(self.registry, self.policy, None)["state"], "normal")
+            install.assert_called_once_with("install")
+            self.assertTrue(host.installation_matches(pool))
+
+    def test_direct_watchdog_can_attempt_expiry_while_rpc_owns_the_lock(self):
+        import candidate_direct_guard as direct
+
+        self.assertEqual(direct.LEASE_SECONDS, guest.LEASE_SECONDS)
+        with patch.object(direct, "ADMIN", self.root):
+            with direct.locked() as owner:
+                self.assertTrue(owner)
+                with direct.locked(blocking=False) as acquired:
+                    self.assertFalse(acquired)
+            with direct.locked(blocking=False) as acquired:
+                self.assertTrue(acquired)
+
+    def test_holder_can_fence_while_watchdog_keeps_the_lock(self):
+        import candidate_direct_guard as direct
+
+        with patch.object(direct, "ADMIN", self.root), direct.locked():
+            # Simulate a stalled watchdog that never releases its advisory lock.
+            with patch.object(direct, "clock", side_effect=[5., 5.3]):
+                with direct.locked() as acquired:
+                    self.assertFalse(acquired)
+            (self.root / "deadline").write_text("20")
+            (self.root / "heartbeat").write_text("1")
+            handles = {"a": (12, 210000)}
+            with patch.object(direct, "clock", return_value=5.), patch.object(
+                direct, "close_all", side_effect=[{"a": "retry"}, {}]
+            ) as close:
+                direct.fence_stale_lease(handles)
+                self.assertTrue((self.root / "deadline").exists())
+                direct.fence_stale_lease(handles)
+                self.assertFalse((self.root / "deadline").exists())
+                self.assertEqual(close.call_count, 2)
+                close.assert_called_with(handles)
+
     def test_absent_supervisor_and_stale_lock_file_do_not_authorize_registration(self):
         self.assertFalse(host.polling(self.root))
         with self.assertRaisesRegex(ValueError, "updated candidate supervisor"):

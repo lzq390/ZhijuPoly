@@ -7,11 +7,12 @@ import { parseArgs } from "node:util";
 import { developmentBrowser, enrolledMembers } from "./openscience_dev_browser.mjs";
 import { firstVisibleFullReply, isSingleTestPrompt } from "./openscience_chat_diagnostics.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
+import { observeActionNetwork } from "./openscience_chat_action_network.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 
 const { values } = parseArgs({ options: {
   state: {type:"string"}, output: {type:"string"}, "history-run": {type:"string"},
-  "gate-prefix": {type:"string"}, users: {type:"string",default:"20"},
+  "gate-prefix": {type:"string"}, segments:{type:"boolean",default:false}, users: {type:"string",default:"20"},
 } });
 const site = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(site,"running.json")));
@@ -57,9 +58,11 @@ async function stampTrustedClick(locator,key) {
 async function prepare(a) {
   a.row.setup_step = "login";
   a.context = await suite.device();
+  if (values.segments) a.readNetwork = observeActionNetwork(a.context, stack.agent);
   a.bodyReads = new Map();
   a.loadedHistories = new Map();
   a.pendingHistories = new Map();
+  a.oldResponses = new Map();
   a.context.on("request",r => {
     const url = new URL(r.url());
     if (url.origin !== stack.agent || r.method() !== "GET") return;
@@ -77,6 +80,7 @@ async function prepare(a) {
     const loaded = r.json().then(messages=>{
       if (!Array.isArray(messages)) return null;
       a.loadedHistories.set(match[1],messages);
+      if (values.segments && match[1] === a.old) a.oldResponses.set(r.request(),messages);
       return messages;
     }).catch(()=>null);
     a.pendingHistories.set(match[1], loaded);
@@ -165,14 +169,17 @@ async function prepare(a) {
   // A separate authenticated SSE subscription does not rely on the composer's optimistic DOM.
   a.row.setup_step = "subscribe_native_events";
   await frame.evaluate(async suffix => {
-    const seen = window.__npChatAction = {users:{},bodies:[]};
+    const seen = window.__npChatAction = {users:{},bodies:[],created:{},userInfo:{}};
     const source = seen.source = new EventSource("/openscience-api/event"+suffix);
     source.onmessage = event => {
       const item = JSON.parse(event.data), payload = item.payload ?? item;
       const info = payload.properties?.info;
+      if (payload.type === "session.created" && info?.id && window.__npFirstSend)
+        seen.created[info.id] ??= {received_epoch_ms:performance.timeOrigin+performance.now(), record_epoch_ms:info.time?.created};
       if (payload.type === "message.updated" && info?.role === "user" && window.__npFirstSend) {
         const turns = seen.users[info.sessionID] ??= {};
         turns[info.id] ??= performance.timeOrigin + performance.now();
+        seen.userInfo[info.id] ??= info.time?.created;
       }
     };
     await new Promise((resolve,reject) => {
@@ -181,12 +188,34 @@ async function prepare(a) {
       source.onerror = () => {clearTimeout(timeout); reject(Error("SSE unavailable"));};
     });
   },suffix);
+  if (values.segments) {
+    await a.context.setExtraHTTPHeaders({"x-nexpoly-action-timing":"1"});
+    a.row.clock_samples = [await sampleClock(frame)];
+    if (a.tag === "a") {
+      // Validate the complete diagnostic path on a different session before consuming the timed wave.
+      const other = fixture.existing.find(id => id !== a.old && /^ses_[\w-]+$/.test(id));
+      assert.ok(other);
+      a.row.trace_probe = await frame.evaluate(async ({other,suffix}) => {
+        const r = await fetch("/openscience-api/session/"+other+"/message"+suffix+"&limit=1");
+        await r.arrayBuffer();
+        return {http:r.status,id:r.headers.get("x-nexpoly-timing-id")};
+      },{other,suffix});
+      assert.equal(a.row.trace_probe.http,200);
+      assert.match(a.row.trace_probe.id,/^[a-f0-9]{16}$/);
+    }
+  }
   a.row.setup_step = "fill_composer";
   await a.editor.fill(question);
   assert.equal((await a.editor.innerText()).trim(),question);
   await stampTrustedClick(submitButton(a),"__npFirstSend");
   a.row.prepared = true;
   delete a.row.setup_step;
+}
+
+async function sampleClock(frame) {
+  const before = Date.now();
+  const frameEpoch = await frame.evaluate(() => performance.timeOrigin+performance.now());
+  return {host_before_ms:before, browser_epoch_ms:frameEpoch, host_after_ms:Date.now()};
 }
 
 async function send(a) {
@@ -202,6 +231,9 @@ async function send(a) {
   assert.ok(a.row.correct_post && a.row.submissions === 1 && (!a.requestId || a.requestId === msg));
   assert.ok(at >= a.row.send_click_epoch_ms);
   a.row.message_id = msg;
+  if (values.segments) a.row.native_event_times = await a.frame.evaluate(({session,msg}) => ({
+    created:window.__npChatAction.created[session] ?? null, user_created_epoch_ms:window.__npChatAction.userInfo[msg] ?? null,
+  }),{session:a.fresh,msg});
   a.row.server_event_epoch_ms = at;
   a.row.send_to_server_event_ms = Math.round(at-a.row.send_click_epoch_ms);
 }
@@ -232,7 +264,7 @@ async function armOld(a) {
     let revision = 0;
     window.addEventListener("message", event => {
       const data = event.data, c = candidates.get(data?.revision);
-      if (event.origin === portal && event.source === parent && data?.type === "np-trial:old-body-visible" && c?.id === data.id && !c.visible) {
+      if (event.origin === portal && event.source === parent && data?.type === "np-trial:old-body-visible" && c && c.id === data.id && !c.visible) {
         c.visible = true;
         seen.bodies.push({id:c.id, at:data.at, normalized:c.normalized});
       }
@@ -240,6 +272,7 @@ async function armOld(a) {
     const sample = () => {
       if (seen.stop) return;
       if (location.pathname === "/chat/"+old) {
+        seen.old_route_epoch_ms ??= performance.timeOrigin+performance.now();
         for (const node of document.querySelectorAll('[data-message-id] [data-slot="session-turn-markdown"]')) {
           const id = node.closest("[data-message-id]").dataset.messageId;
           const rect = node.getBoundingClientRect();
@@ -298,9 +331,21 @@ async function openOld(a) {
   a.row.old_body_epoch_ms = visible.at;
   a.row.old_to_body_ms = Math.round(visible.at-a.row.old_click_epoch_ms);
   a.row.old_body_matched = true;
+  if (values.segments) {
+    a.row.old_route_epoch_ms = await a.frame.evaluate(() => window.__npChatAction.old_route_epoch_ms);
+    a.row.clock_samples.push(await sampleClock(a.frame));
+    a.matchesOld = data => data?.some(m => m.info?.id === replies[0].info.id &&
+      m.info?.parentID === users[0].info.id && normalized === (m.parts.filter(p=>p.type==="text" && !p.synthetic)
+        .map(p=>p.text).join(" ").toLowerCase().match(/[a-z0-9]+/g)?.join(" ") ?? ""));
+  }
   await a.frame.evaluate(() => { window.__npChatAction.stop = true; });
 }
 const userTurns = messages => messages.filter(m => m.info?.role === "user" && m.parts?.some(p => p.type === "text" && p.text === question));
+function saveNetwork(a) {
+  if (a.readNetwork && Number.isFinite(a.row.send_click_epoch_ms))
+    a.row.action_requests = a.readNetwork(a.old,a.fresh,a.row.send_click_epoch_ms,
+      request => !!a.matchesOld?.(a.oldResponses.get(request)));
+}
 function countOldReads(a) {
   const starts = (a.bodyReads.get(a.old) ?? []).map(({request,observed}) => {
     const start = request.timing().startTime;
@@ -340,6 +385,7 @@ try {
   const readers = ready.filter(a=>a.armedOld);
   report.stages.old = await gate("return",readers.length);
   await stage("open_old",readers,openOld);
+  for (const a of ready) saveNetwork(a);
   report.timed_windows_ended = new Date().toISOString();
   await save();
   // Readback begins after all timed open attempts, so validation does not add load to their window.
@@ -364,6 +410,7 @@ try {
   }));
   if (report.summary.send.verified !== count || report.summary.old_conversation.verified !== count) process.exitCode=2;
 } finally {
+  for (const a of actors) saveNetwork(a);
   report.ended = new Date().toISOString();
   await save();
   await suite.browser.close();

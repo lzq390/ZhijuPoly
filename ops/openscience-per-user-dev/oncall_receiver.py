@@ -52,7 +52,8 @@ def initialize(root):
     owners = registry["candidate_owners"]
     claim = registry["native_claim"]
     if (
-        registry["format"] != 5
+        registry["format"] not in (5, 7)
+        or (registry["format"] == 7 and (len(owners) != 21 or len(registry.get("direct_storage", {})) != 21))
         or not (2 <= len(owners) <= 11 or len(owners) == 21) or sorted(owners) != list("abcdefghijklmnopqrstu"[:len(owners)])
         or any(row["environment"] != "deploy-m6" for row in owners.values())
         or claim["phase"] != "src"

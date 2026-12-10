@@ -58,14 +58,28 @@ async function visit(member,index) {
         if(e.data?.type==="nexpoly:openscience:ready") t.exchanged??=now();
         if(e.data?.type==="nexpoly:openscience:login-prepared") t.prepared??=now();
         if(e.data?.type==="nexpoly:openscience:login-unavailable" || e.data?.type==="nexpoly:openscience:error" ||
-            e.data?.type==="nexpoly:openscience:expired") t.workspaceFailure=e.data.type;
-        if(e.data?.type==="nexpoly:openscience:verified") t.verified??=now();
+            e.data?.type==="nexpoly:openscience:expired") {
+          t.workspaceFailure = e.data.type;
+          t.workspaceFailureAt = now();
+          const reasons = ["workspace_unavailable","workspace_timeout","workspace_disk_low_watermark",
+            "workspace_disk_monitor_unavailable","workspace_restarting","workspace_transport_unavailable",
+            "workspace_capacity","session_expired","authority_unavailable","stale_handoff","invalid_handoff"];
+          t.workspaceFailureReason = reasons.includes(e.data.reason) ? e.data.reason : null;
+        }
+        if(e.data?.type==="nexpoly:openscience:verified") {
+          t.verified??=now();
+          if (t.click) t.verifiedAfterClick??=now();
+        }
         if(e.data?.type==="general.sessions.snapshot") t.history??=now();
       });
       new MutationObserver(()=>{
         const account=document.querySelector('.np-sidebar-desktop [aria-label^="账号菜单："]');
         if (account?.getClientRects().length && !account.closest('[hidden],[inert],[aria-hidden=true]')) t.released??=now();
         if(document.querySelector('[role=dialog] [data-workspace-login-status]')) t.preparing??=now();
+        if (t.click && !t.animationEnd && location.pathname === "/") {
+          const home=document.querySelector('main[aria-busy="false"] [data-module-content="home"][data-module-phase="idle"]');
+          if (home && !home.hasAttribute("inert")) t.animationEnd=now();
+        }
       }).observe(document,{subtree:true,childList:true,attributes:true});
       document.addEventListener("click",e=>{
         if(e.isTrusted && e.target.closest('button')?.textContent.trim()==="智能助手") t.click=performance.timeOrigin+e.timeStamp;
@@ -103,6 +117,8 @@ async function visit(member,index) {
     assert.ok(t.click && t.released && t.submit && timing.input>=t.click && timing.input<=timing.listStarted);
     Object.assign(result,{submit_epoch_ms:Math.round(t.submit),click_epoch_ms:Math.round(t.click),submit_to_visible_ms:Math.round(t.released-t.submit),
       click_after_visible_ms:Math.round(t.click-t.released), click_to_input_ms:Math.round(timing.input-t.click),
+      click_to_verified_ms:t.verifiedAfterClick ? Math.round(t.verifiedAfterClick-t.click) : null,
+      click_to_animation_end_ms:t.animationEnd ? Math.round(t.animationEnd-t.click) : null,
       input_to_followup_read_ms:Math.round(timing.listStarted-timing.input),
       followup_list_ms:Math.round(timing.complete-timing.listStarted),click_to_interactive_ms:Math.round(timing.complete-t.click),
       prepared_before_visible:!!t.prepared&&t.prepared<=t.released,
@@ -117,7 +133,10 @@ async function visit(member,index) {
     result.portal=await p.evaluate(()=>{
       const t=window.loginCompletionProbe??{};
       return {received:Object.keys(t),visibility:document.visibilityState,visibilityChanges:t.visibilityChanges??0,
-        failure:t.workspaceFailure??null,preparation:document.querySelector("[data-workspace-login-status]")?.textContent??null,
+        failure:t.workspaceFailure??null,failure_reason:t.workspaceFailureReason??null,
+        submit_epoch_ms:t.submit ? Math.round(t.submit) : null,
+        failure_after_submit_ms:t.workspaceFailureAt && t.submit ? Math.round(t.workspaceFailureAt-t.submit) : null,
+        preparation:document.querySelector("[data-workspace-login-status]")?.textContent??null,
         dialog:document.querySelector("[role=dialog]")?.getAttribute("aria-label")??null};
     }).catch(()=>null);
     const workspace=p.frames().find(f=>f.url().startsWith(stack.agent+"/"));

@@ -153,3 +153,95 @@ it("opens the scoped cleanup document on request and clears it on expiry", async
   expect(screen.queryByRole("button",{name:"清理我的项目文件"})).toBeNull();
   expect(verified).not.toHaveBeenCalled();
 });
+
+it("uses only the committed navigation's early check and invalidates it on concealment", async () => {
+  for (const name of ["VITE_OPENSCIENCE_PER_USER", "VITE_OPENSCIENCE_REUSE_FRAME",
+    "VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL", "VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL"]) vi.stubEnv(name, "true");
+  try {
+    issue.mockResolvedValue(ticket());
+    const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    const entryRef: import("./PrivateAgentFrame").WorkspaceEntryRef = { current: null };
+    const verified = vi.fn();
+    const pane = (homeRequest: number) => <PrivateAgentFrame url={origin} homeRequest={homeRequest}
+      entryRef={entryRef} onVerified={verified} />;
+    const view = render(pane(0));
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const tell = (data: Record<string, unknown>) => fireEvent(window, new MessageEvent("message", {
+      origin, source: frame.contentWindow, data: { page_context: "page", ...data },
+    }));
+    expect(entryRef.current!()).toBeNull();
+    tell({ type: "nexpoly:openscience:ready", handoff_id: "current" });
+    const messages = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    const last = () => messages.mock.calls.at(-1)![0];
+    const ack = (nonce: string, until = Date.now() + 15000) => tell({
+      type: "nexpoly:openscience:verified", nonce, valid_until_ms: until, phased_entry_check: true,
+    });
+    fireEvent.load(frame);
+    // An already-open older frame lacks the candidate protocol. It still enters on an ordinary recheck.
+    tell({ type: "nexpoly:openscience:verified", nonce: last().nonce });
+    expect(entryRef.current!()).toBeNull();
+    view.rerender(pane(1));
+    expect(last().type).toBe("nexpoly:openscience:recheck");
+    ack(last().nonce);
+    const stale = entryRef.current!()!;
+    const first = last();
+    expect(first.type).toBe("nexpoly:openscience:prepare-entry");
+    const live = entryRef.current!()!;
+    const second = last();
+    expect(second.nonce).not.toBe(first.nonce);
+    stale.commit();
+    stale.cancel();
+    ack(second.nonce);
+    expect(verified).toHaveBeenCalledTimes(2);
+    live.commit();
+    view.rerender(pane(2));
+    expect(last()).toMatchObject({ type: "nexpoly:openscience:commit-entry", nonce: second.nonce, returnHome: true });
+    expect(frame.hidden).toBe(true);
+    ack(first.nonce);
+    expect(frame.hidden).toBe(true);
+    ack(second.nonce);
+    expect(frame.hidden).toBe(false);
+    expect(verified).toHaveBeenCalledTimes(3);
+    const delayed = entryRef.current!()!;
+    const delayedNonce = last().nonce;
+    delayed.commit();
+    view.rerender(pane(3));
+    ack(delayedNonce, Date.now() - 1);
+    expect(frame.hidden).toBe(true);
+    expect(last().type).toBe("nexpoly:openscience:recheck");
+    ack(last().nonce);
+    const abandoned = entryRef.current!()!;
+    const abandonedNonce = last().nonce;
+    abandoned.cancel();
+    expect(last()).toMatchObject({ type: "nexpoly:openscience:cancel-entry", nonce: abandonedNonce });
+    abandoned.commit();
+    view.rerender(pane(4));
+    expect(last().type).toBe("nexpoly:openscience:recheck");
+    ack(abandonedNonce);
+    expect(frame.hidden).toBe(true);
+    ack(last().nonce);
+    const hiddenEntry = entryRef.current!()!;
+    const hiddenNonce = last().nonce;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(last()).toMatchObject({ type: "nexpoly:openscience:cancel-entry", nonce: hiddenNonce });
+    expect(entryRef.current!()).toBeNull();
+    hiddenEntry.commit();
+    view.rerender(pane(5));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(last().type).toBe("nexpoly:openscience:recheck");
+    ack(hiddenNonce);
+    expect(frame.hidden).toBe(true);
+    ack(last().nonce);
+    expect(frame.hidden).toBe(false);
+    fireEvent.load(frame);
+    const reloadNonce = last().nonce;
+    expect(entryRef.current!()).toBeNull();
+    tell({ type: "nexpoly:openscience:verified", nonce: reloadNonce });
+    expect(entryRef.current!()).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

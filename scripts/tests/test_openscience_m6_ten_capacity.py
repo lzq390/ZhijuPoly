@@ -68,6 +68,49 @@ class TenPreflightTest(TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 ten.limits({**self.source, field: value})
 
+    def test_direct_station_keeps_per_owner_pins_and_source_watermark_thresholds(self):
+        with TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            original, station = parent / "original", parent / "isolated"
+            profile = ten.PROFILES["capacity_twenty"]
+            source_deployment = "1" * 32
+            water = {"filesystem_uuid": "source-fs", "low_bytes": 32*ten.GIB, "recover_bytes": 36*ten.GIB}
+            source = {**self.source, "candidate_owners": {r: dict(user_id=r, uid=i, workspace=r)
+                      for i, r in enumerate("ab")}, "deployment": source_deployment, "disk_watermark": water,
+                      "quota_storage": {}, "host_media": {}}
+            owners = {tag: dict(user_id="user-"+tag, uid=210000+i, workspace="work-"+tag)
+                      for i, tag in enumerate("abcdefghijklmnopqrstu")}
+            direct, quotas, media = {}, {}, {}
+            for i, (role, owner) in enumerate(owners.items()):
+                key = "deploy-m6/" + owner["user_id"]
+                direct[key] = dict(uid=owner["uid"], role=role, source="/d/"+role, file="/img/"+role, filesystem_uuid=role)
+                quotas[key] = {"filesystem_uuid": role}
+                media[key] = dict(device="259:0", inode=100+i, file="/img/"+role)
+            reg = dict(deployment="candidate", format=7, memory_profile="interactive", max_active=20,
+                       candidate_owners=owners, capacity=ten.TWENTY_CAPACITY, disk_watermark={**water, "filesystem_uuid":"data-fs"},
+                       direct_storage=direct, quota_storage=quotas, host_media=media)
+            stack = dict(capacity_twenty=True, registry=str(station/"ws"), state_dir=str(station/"site"),
+                         deployment="site-candidate", environment="deploy-m6", parent=profile["parent"], agent=profile["agent"])
+            for directory in (original, station):
+                (directory/"site").mkdir(parents=True)
+                (directory/"ws").mkdir()
+            (original/"ws/registry.json").write_text(json.dumps(source))
+            (original/"site/deployment").write_text(source_deployment)
+            (station/"site/deployment").write_text(stack["deployment"])
+            (station/"site/running.json").write_text(json.dumps(stack))
+            with patch.object(ten, "SOURCE", original), patch.object(ten.subprocess, "check_output", return_value="data-fs\n"):
+                def validate(candidate):
+                    (station/"ws/registry.json").write_text(json.dumps(candidate))
+                    return ten.isolated(station/"site", 20)
+                self.assertEqual(validate(reg), (stack, reg))
+                with self.assertRaisesRegex(ValueError, "watermarks"):
+                    validate({**reg, "disk_watermark": water})
+                with self.assertRaisesRegex(ValueError, "direct storage bindings"):
+                    validate({**reg, "nfs_endpoints": {}})
+                direct["deploy-m6/user-a"]["uid"] = owners["b"]["uid"]
+                with self.assertRaisesRegex(ValueError, "enrolled owner"):
+                    validate(reg)
+
     def test_prepare_uses_short_cold_and_long_interactive_residency(self):
         with TemporaryDirectory() as tmp:
             source_path = Path(tmp) / "nexpoly-m6-deploy-01"

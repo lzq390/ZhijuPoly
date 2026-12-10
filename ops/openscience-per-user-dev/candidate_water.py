@@ -1,6 +1,7 @@
 """Sample the deploy-m6 host backing filesystem and lease the guest quota gates."""
 
 import fcntl
+import hashlib
 from datetime import datetime
 import json
 import os
@@ -27,6 +28,7 @@ class CandidatePool:
         self.policy = policy
         self.keys = registry.quota_keys()
         self.claim = registry.data["native_claim"]
+        self.direct = registry.data.get("direct_storage")
         self.control = registry.root / "host-watermark"
 
     @property
@@ -40,7 +42,7 @@ class CandidatePool:
         if (
             len({pin["device"] for pin in media}) != 1
             or len({pin["inode"] for pin in media}) != len(media)
-            or any(
+            or not self.direct and any(
                 self.registry.data["nfs_endpoints"][key]["slot"] != "src-" + role
                 for role, key in zip(sorted(self.claim["filesystem_uuids"]), self.keys, strict=True)
             )
@@ -68,14 +70,41 @@ class CandidatePool:
             or self.policy["recover_bytes"] >= samples[0][1]
         ):
             raise ValueError("Invalid target size or recovery threshold")
+        inode_sample = {}
+        if self.direct:
+            from candidate_direct_guard import inode_space
+
+            fd = os.open(media[0]["file"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if st.st_dev != device.st_rdev or st.st_ino != media[0]["inode"]:
+                    raise ValueError("Cannot verify outer inode watermark")
+                inode_sample = inode_space(os.fstatvfs(fd))
+            finally:
+                os.close(fd)
         return dict(
-            filesystem_uuid=self.policy["filesystem_uuid"],
+            **inode_sample, filesystem_uuid=self.policy["filesystem_uuid"],
             filesystem_type="ext4",
             available_bytes=min(value[0] for value in samples),
             total_bytes=samples[0][1],
         )
 
     def guest(self, action):
+        if self.direct:
+            from candidate_direct_guard import request
+
+            endpoint = self.direct[self.keys[0]]
+            reply = request(endpoint["socket"], endpoint["claim"], action)
+            if any(reply.get(k) != self.claim[k] for k in ("deployment", "registry_sha256")):
+                raise ValueError("The direct quota guard is bound to a different registry")
+            for role, key in zip(sorted(self.claim["filesystem_uuids"]), self.keys, strict=True):
+                pin = self.direct[key]
+                row = reply["workspaces"].get(role)
+                if (pin["claim"] != endpoint["claim"] or pin["socket"] != endpoint["socket"]
+                        or row and any(row[k] != pin[k] for k in
+                                       ("source", "workspace_device", "workspace_inode", "filesystem_uuid", "uid"))):
+                    raise ValueError("Direct storage guard or workspace identity changed")
+            return reply
         endpoint = self.registry.data["nfs_endpoints"][self.keys[0]]
         result = quota_nfs.guest_client(endpoint).run(
             "python3",
@@ -163,17 +192,19 @@ def configure(registry, policy, alert_socket):
                 deployment=pool.claim["deployment"],
             )
         ready = pool.control / "installed.json"
-        initial = not current or not ready.exists()
+        # A rebind may have saved the policy before removing the old proof.
+        # Explicit configuration must recover that interrupted installation.
+        initial = not current or not ready.exists() or (pool.direct and not installation_matches(pool))
         if initial:
             # Commit fail-closed host admission before enabling the guest watchdog.
-            registry.data.update(format=5, disk_watermark=policy)
+            registry.data.update(format=7 if pool.direct else 5, disk_watermark=policy)
             registry.save()
+            if pool.direct:
+                ready.unlink(missing_ok=True)
             result = pool.guest("install")
             if result["errors"] or set(result["workspaces"]) != set(pool.claim["filesystem_uuids"]):
                 raise ValueError("All candidate watchdog gates must be available")
-            water_monitor.publish(
-                ready, dict(claim=pool.claim, filesystem_uuid=policy["filesystem_uuid"])
-            )
+            water_monitor.publish(ready, installation_record(pool))
         elif policy != current:
             registry.data["disk_watermark"] = policy
             registry.save()
@@ -190,12 +221,28 @@ def observe(pool):
     )
 
 
+def installation_record(pool):
+    record = dict(claim=pool.claim, filesystem_uuid=pool.policy["filesystem_uuid"])
+    if pool.direct:
+        endpoints = [pool.direct[key] for key in pool.keys]
+        revisions = {ep.get("guard_revision", 1) for ep in endpoints}
+        if revisions == {2}:
+            # A new pair of daemons or changed loop assignment must re-install,
+            # even when every persistent UUID and workspace inode is unchanged.
+            pins = [(ep["role"], sorted(ep["guard_containers"]), ep["workspace_device"], ep["workspace_inode"])
+                    for ep in endpoints]
+            record["direct_guard_sha256"] = hashlib.sha256(
+                json.dumps(sorted(pins), separators=(",", ":")).encode()
+            ).hexdigest()
+        elif revisions != {1}:
+            raise ValueError("Direct endpoints have incompatible guard revisions")
+    return record
+
+
 def installation_matches(pool):
     try:
-        return water_monitor.read(pool.control / "installed.json") == dict(
-            claim=pool.claim, filesystem_uuid=pool.policy["filesystem_uuid"]
-        )
-    except (OSError, ValueError):
+        return water_monitor.read(pool.control / "installed.json") == installation_record(pool)
+    except (OSError, ValueError, TypeError, KeyError):
         return False
 
 
@@ -226,7 +273,7 @@ def readable_resident(registry):
     space = pool.space()
     rows = current["workspaces"]
     water_monitor.checked_sample(pool.monitor_policy, {**space, "workspaces": rows})
-    return space["available_bytes"] > pool.policy["low_bytes"] and all(
+    return not water_monitor.capacity_low(pool.policy, "normal", space) and all(
         row["group_gate"] == "open" and row["group_hard_kib"] == row["group_hard_inodes"] == 0
         and row["user_hard_bytes"] == 2_000_000_000 and row["uid"] == registry.data["candidate_owners"][role]["uid"]
         for role, row in rows.items()
@@ -359,7 +406,7 @@ def overlapping_confirmation(pool, origin):
         space = pool.space()
         rows = current["workspaces"]
         water_monitor.checked_sample({**pool.policy, "claim": pool.claim}, {**space, "workspaces": rows})
-        if space["available_bytes"] <= pool.policy["low_bytes"] or not all(
+        if water_monitor.capacity_low(pool.policy, "normal", space) or not all(
             row["group_gate"] == "open" and row["group_hard_kib"] == row["group_hard_inodes"] == 0
             and row["user_hard_bytes"] == 2_000_000_000
             and row["uid"] == pool.registry.data["candidate_owners"][role]["uid"]

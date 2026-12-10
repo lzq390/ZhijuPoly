@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from openscience_per_user_dev import (
-    CANDIDATE_ROLES, KNOWN_STATES, MOUNT, TEN_CAPACITY, TWENTY_CAPACITY, candidate_roster, check_ten_host_headroom,
+    CANDIDATE_ROLES, KNOWN_STATES, DIRECT_BACKEND, MOUNT, NFS_BACKEND, TEN_CAPACITY, TWENTY_CAPACITY, candidate_roster, check_ten_host_headroom,
     check_twenty_host_headroom, local_engine, locked_registry,
     pilot_module, validate_quota_binding, write_atomic,
 )
@@ -137,6 +137,8 @@ def workspace_overlay(args, state, transport):
             model_options["queued_model"] = True
             if getattr(args, "m4_public_prefix", False):
                 model_options["cache_public"] = True
+        if getattr(args, "capacity_twenty", False) and os.environ.get("OPENSCIENCE_M6_FRESH_SESSION_LIST") == "1":
+            model_options["fresh_session_list"] = True
         runpy.run_path(str(ROOT / "ops/openscience-m3-dev/workspace.py"))["prepare"](
             code, args.registry, args.m3_adapters, args.m4, args.verify_retries,
             **model_options,
@@ -196,9 +198,10 @@ def attachment_matches(row, overlay):
     attached = mounts(row["container_id"])
     if row.get("environment") == "deploy-m6":
         volume = attached.get(MOUNT, {})
-        if "nfs_client_source" in row:
+        bind_source = row.get("direct_source") or row.get("nfs_client_source")
+        if bind_source:
             if (volume.get("Type"), volume.get("Source"), volume.get("Propagation"), volume.get("RW")) != (
-                    "bind", row["nfs_client_source"], "rprivate", True):
+                    "bind", bind_source, "rprivate", True):
                 return False
         elif volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
             return False
@@ -333,12 +336,15 @@ def require_quota_workspaces(rows, environment="dev-m1", users=("test-user-a", "
     expected = {(environment, user) for user in users}
     if len(expected) < 2 or len(rows) != len(expected) or {(r.get("environment"), r.get("user_id")) for r in rows} != expected:
         raise RuntimeError("Expected the selected candidate's registered quota workspaces")
+    backend = rows[0].get("storage_backend")
+    if backend != NFS_BACKEND and not (backend == DIRECT_BACKEND and environment == "deploy-m6" and len(rows) == 21):
+        raise RuntimeError("Expected the selected candidate's enforced storage provider")
     for row in rows:
         # list/status reads the owner, actual filesystem and enforced kernel
         # policy. A requested tier or an unverified Docker volume label cannot
         # enable mutation controls on a standard development workspace.
         policy = row.get("quota")
-        if (row.get("storage_backend") != "nfs-ext4-user-quota" or not isinstance(policy, dict)
+        if (row.get("storage_backend") != backend or not isinstance(policy, dict)
                 or type(row.get("uid")) is not int or policy.get("uid") != row["uid"]
                 or policy.get("accounting") is not True or policy.get("enforced") is not True
                 or policy.get("hard_bytes") != 2_000_000_000):
@@ -349,26 +355,32 @@ def deployment_workspaces(root, deployment, members, *, attest_storage):
     """Inspect both registered Docker pairs without requiring both volumes to be online on resume."""
     with locked_registry(root, False, operation="list") as registry:
         registry.check_format()
-        if registry.data["deployment"] != deployment or registry.data["format"] not in (4, 5):
-            raise ValueError("Expected this candidate's claimed NFS quota registry")
+        if registry.data["deployment"] != deployment or registry.data["format"] not in (4, 5, 7):
+            raise ValueError("Expected this candidate's claimed quota registry")
         candidate_roster(registry.data.get("candidate_owners"), {"environment": "deploy-m6", "members": members})
         found = set()
         rows = []
         for ws in registry.bindings():
             validate_quota_binding(ws.quota_binding, local=False)
-            slot = ws.nfs["slot"]
-            run_id = ws.nfs["run_id"]
-            if (not re.fullmatch(r"[0-9a-f]{12}", run_id)
-                    or ws.volume != f"nexpoly-m5-{run_id}-{slot}"
-                    or ws.quota_binding["mount"] != f"{pilot_module('quota_nfs').GUEST_ROOT}/{slot}"):
-                raise ValueError("Deployment workspace differs from its registered NFS slot")
+            if ws.nfs:
+                slot = ws.nfs["slot"]
+                run_id = ws.nfs["run_id"]
+                if (not re.fullmatch(r"[0-9a-f]{12}", run_id)
+                        or ws.volume != f"nexpoly-m5-{run_id}-{slot}"
+                        or ws.quota_binding["mount"] != f"{pilot_module('quota_nfs').GUEST_ROOT}/{slot}"):
+                    raise ValueError("Deployment workspace differs from its registered NFS slot")
             if attest_storage:
                 row = ws.state()
             else:
                 backend = ws.resource("backend")
                 row = dict(environment=ws.env, user_id=ws.user, workspace=ws.row["id"], volume=ws.volume,
                            state=backend["state"] if backend else "recycled", container_id=backend["id"] if backend else None)
-            if ws.nfs.get("per_account"):
+            if ws.direct:
+                row["direct_source"] = ws.direct["source"]
+                if not attest_storage and backend:
+                    ws.quota_status()
+                    ws.verify_live_quota_mount(backend)
+            if ws.nfs and ws.nfs.get("per_account"):
                 row["nfs_client_source"] = str(pilot_module("quota_nfs").namespace_mount(ws.nfs, ws.quota_binding)[0])
                 if not attest_storage and backend:
                     ws.verify_live_quota_mount(backend)
@@ -509,7 +521,10 @@ def run_stack(args, stack):
         if set(media) != {f"{environment}/{user}" for user in users}:
             raise ValueError("Missing registered host media or overflow binding")
         # A fresh NFS claim is format 4 until its supervisor registers the disk watermark.
-        if registry.get("format") not in (4, 5) or set(registry.get("nfs_endpoints", {})) != set(media):
+        if registry.get("format") == 7:
+            if not capacity_twenty or set(registry.get("direct_storage", {})) != set(media):
+                raise ValueError("Direct quota media require the twenty-owner capacity profile")
+        elif registry.get("format") not in (4, 5) or set(registry.get("nfs_endpoints", {})) != set(media):
             raise ValueError("This capacity profile requires registered quota NFS media")
         check_headroom = check_twenty_host_headroom if capacity_twenty else check_ten_host_headroom
         check_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
@@ -1163,6 +1178,10 @@ def run_stack(args, stack):
         config["quota_files"] = True
     if capacity_flag:
         config[capacity_flag] = True
+    if capacity_twenty and os.environ.get("OPENSCIENCE_M6_FRESH_SESSION_LIST") == "1":
+        config["chat_action_timing"] = True
+    if capacity_twenty and os.environ.get("OPENSCIENCE_M6_EARLY_ENTRY_CHECK") == "1":
+        config["phased_entry_check"] = True
     if args.m4:
         config["m4"] = m4_config
     if args.m3_gateway_image:
@@ -1195,6 +1214,7 @@ def run_stack(args, stack):
                 "VITE_OPENSCIENCE_PER_USER": "true",
                 "VITE_OPENSCIENCE_REUSE_FRAME": "true" if prepared_station else "false",
                 **({"VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL": "true"} if capacity_twenty else {}),
+                "VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL": "true" if config.get("phased_entry_check") else "false",
                 "VITE_SERVER_MONITORING_ENABLED": "false",
                 "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
                 "DEV_PROXY_TARGET": authority_url,

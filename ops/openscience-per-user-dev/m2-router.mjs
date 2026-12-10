@@ -134,10 +134,12 @@ function staticPath(path) {
     if (directory === "/openscience/files/general" || directory.startsWith("/openscience/files/projects/")) return "/index.html"
   }
 }
-async function pinnedUi(uiRoot, parents, prioritizeSessions) {
+async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry) {
   const boot = await readFile(resolve(HERE, "m2-browser.js"))
   const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents, prioritizeSessions)
-  const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>", '<head><script src="/_nexpoly/browser.js"></script>')
+  const entryAttribute = phasedEntry ? ' data-np-phased-entry="1"' : ""
+  const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>",
+    '<head><script src="/_nexpoly/browser.js"' + entryAttribute + '></script>')
   return {boot, index, patchedApp}
 }
 export async function startRouter(c, loadUi = pinnedUi) {
@@ -169,7 +171,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
   if (authorityKey.length < 32) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation)
+  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation,
+    c.capacity_twenty === true && c.phased_entry_check === true)
   const developmentAssets = new Map()
   let index = baseIndex
   if (c.m3?.adapters) {
@@ -258,7 +261,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
           const runtime = resolve(dirname(c.supervisor_socket), r.workspace)
           const socket = resolve(runtime, "transport/api")
           if (!(await stat(socket)).isSocket()) throw new Refusal(503,"workspace_transport_unavailable")
-          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume:r.storage_backend === "nfs-ext4-user-quota"}
+          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume:["nfs-ext4-user-quota","direct-ext4-user-quota"].includes(r.storage_backend)}
         }).finally(() => startups.delete(owner)))
     }
     return startups.get(owner)
@@ -380,6 +383,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (page.clientClosed) throw new Refusal(401, "session_expired")
     const headers = {host:"127.0.0.1:4096", connection:"close", "accept-encoding":"identity"}
     for (const k of ["accept","content-type","x-openscience-directory"]) if (typeof req.headers[k] === "string") headers[k] = req.headers[k]
+    if (res.workspaceTiming?.action) headers["x-nexpoly-native-action-id"] = res.workspaceTiming.id
     if (payload) headers["content-length"] = String(payload.length)
     url.searchParams.delete("np_page")
     const controller = new AbortController()
@@ -398,7 +402,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
         controller.signal.throwIfAborted()
         if (needsSpace && (page.route.quotaVolume || c.quota_files === true)) {
           try {
-            const permit = await rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner})
+            const permit = await timeOperation(res.workspaceTiming?.action ? res.workspaceTiming : null, "write_admission", () =>
+              rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner}))
             if (permit?.write_allowed !== true) throw Error("Missing disk admission")
           } catch (error) {
             if (error instanceof Refusal && error.status === 507) throw error
@@ -469,8 +474,13 @@ export async function startRouter(c, loadUi = pinnedUi) {
   async function handle(req, res) {
     if (req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//")) throw new Refusal(403,"origin_denied")
     const url = new URL(req.url, origin), path = url.pathname
-    if (preparedStation && (path === "/_nexpoly/auth/exchange" || path === "/_nexpoly/status" || path === "/openscience-api/session"))
-      res.workspaceTiming = {id: randomBytes(8).toString("hex"), start: performance.now(), durations: {}}
+    const action = c.capacity_twenty === true && c.chat_action_timing === true &&
+      req.headers["x-nexpoly-action-timing"] === "1" && (
+        (req.method === "POST" && path === "/openscience-api/session") ||
+        (["GET","POST"].includes(req.method) && /^\/openscience-api\/session\/ses_[a-zA-Z0-9_-]+\/message$/.test(path))
+      )
+    if (preparedStation && (action || path === "/_nexpoly/auth/exchange" || path === "/_nexpoly/status" || path === "/openscience-api/session"))
+      res.workspaceTiming = {id: randomBytes(8).toString("hex"), start: performance.now(), durations: {}, action}
     res.setHeader("Referrer-Policy","no-referrer")
     res.setHeader("X-Content-Type-Options","nosniff")
     res.setHeader("Content-Security-Policy","frame-ancestors " + parents.join(" ") + "; connect-src 'self'; object-src 'none'; base-uri 'self'")

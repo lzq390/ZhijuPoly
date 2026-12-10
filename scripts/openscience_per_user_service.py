@@ -266,7 +266,7 @@ def serve(root, interval, socket_dir=None):
         slots = registry.capacity_station_slots()
         warm_owners = ({registry.data["candidate_owners"][role]["user_id"]
                         for role in sorted(registry.data["candidate_owners"])[:slots]}
-                       if slots in (10, 20) and registry.data["format"] in (4, 5) else set())
+                       if slots in (10, 20) and registry.data["format"] in (4, 5, 7) else set())
     address = (socket_dir or root) / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

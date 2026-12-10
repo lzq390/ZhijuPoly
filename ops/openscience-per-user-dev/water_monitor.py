@@ -127,6 +127,17 @@ def low_water(policy, previous, free):
     )
 
 
+def capacity_low(policy, previous, sample):
+    if "total_inodes" in sample:
+        available, total = sample["available_inodes"], sample["total_inodes"]
+        low, recover = sample["low_inodes"], sample["recover_inodes"]
+        if not (0 <= available <= total and 0 < low < recover < total):
+            raise ValueError("Invalid physical pool inode sample")
+        if available <= low or (previous in ("low", "unavailable") and available < recover):
+            return True
+    return low_water(policy, previous, sample["available_bytes"])
+
+
 def previous_observation(root, policy, *, replay=True):
     state_file = root / "state.json"
     previous = read(state_file) if state_file.exists() else {}
@@ -166,7 +177,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
             sample = checked_space(policy, pool.space())
         else:
             sample = checked_sample(policy, pool.sample())
-        low = low_water(policy, old, sample["available_bytes"])
+        low = capacity_low(policy, old, sample)
         state = "low" if low else "normal"
         target = "block" if low else "open"
         if refresh or any(
@@ -175,7 +186,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
             sample = checked_sample(policy, pool.gate(target, policy))
             # Background I/O can consume the recovered margin while the two
             # kernel limits are opening. Check the returned physical sample.
-            if target == "open" and low_water(policy, old, sample["available_bytes"]):
+            if target == "open" and capacity_low(policy, old, sample):
                 state, target = "low", "block"
                 sample = checked_sample(policy, pool.gate(target, policy))
         if any(v["group_gate"] != target for v in sample["workspaces"].values()):
@@ -247,6 +258,9 @@ def record_observation(root, policy, previous, state, reason, sample=None, gate_
         workspaces=sample["workspaces"] if sample else {},
         **identity,
     )
+    if sample and "total_inodes" in sample:
+        for key in ("available_inodes", "total_inodes", "low_inodes", "recover_inodes"):
+            current[key] = sample[key]
     if state == "normal" and sample and "resident_confirmation" in sample:
         current["resident_confirmation"] = sample["resident_confirmation"]
     if gate_errors:

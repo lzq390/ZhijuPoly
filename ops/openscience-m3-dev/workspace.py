@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 
@@ -13,6 +14,12 @@ SOURCES = {
     "prompt": ("session/prompt.ts", "0b8c811b1872384f2ca22a576eb655fca8eb468a5d31aae307cb1b82f66704a1"),
     "server": ("server/server.ts", "8391babd70cd487e430851c9df7364d1e526462bc498cebf62f23a0ccf2171e5"),
 }
+SESSION_LIST_SOURCES = {
+    "session-index": ("session/index.ts", "e13db202b77533f208cea601989f72781a3358f5b615e85474646c1bf7bd677c"),
+    "storage": ("storage/storage.ts", "88b5385285c74bd265b2b3cac7c68426f601d5439fbd20f08f019d6ea1a7fc6d"),
+    "records": ("storage/records.ts", "59aa62d76634da184a1c6210bd99f8ff2e033fa9f4bb3f162c0f515696f9e085"),
+}
+ACTION_MESSAGE = ("session/message-v2.ts", "602a187c2214c61d504b47d77d8ba2980594959926c997c61f18a5bd33f5e5ee")
 
 
 # The reviewed image's server.ts wires the per-user activity middleware as
@@ -62,6 +69,45 @@ def wire_activity(source):
     return source
 
 
+def wire_session_list(name, source):
+    """Read the current project files directly. Keep the upstream query, order and legacy layout."""
+    if name == "session-index":
+        return anchor(source, '''    for (const item of await Storage.list(["session", project.id])) {
+      yield Storage.read<Info>(item)
+    }''', '''    yield* Storage.sessionValues<Info>(project.id)''')
+    if name == "storage":
+        before = "  export async function list(prefix: string[]) {"
+        return anchor(source, before, '''  export async function* sessionValues<T>(projectID: string) {
+    const current = await state()
+    if (current.mode === "records") {
+      yield* current.store.sessionValues<T>(projectID)
+      return
+    }
+    for (const key of await list(["session", projectID])) yield read<T>(key)
+  }
+
+''' + before)
+    if name == "records":
+        before = "      async read<T>(key: string[]) {"
+        return anchor(source, before, '''      async *sessionValues<T>(projectID: string) {
+        const ids = await folders(layout.project(projectID).sessions)
+        // Small bounded batches overlap file I/O without opening the entire history at once.
+        for (let offset = 0; offset < ids.length; offset += 4) {
+          const rows = await Promise.allSettled(ids.slice(offset, offset + 4).map(async id => {
+            const target = layout.session(projectID, id).info
+            using _ = await Lock.read(target)
+            return await load<T>(target)
+          }))
+          for (const row of rows) {
+            if (row.status === "fulfilled") yield row.value
+            else if (!(row.reason instanceof NotFoundError) && row.reason?.code !== "EISDIR") throw row.reason
+          }
+        }
+      },
+''' + before)
+    raise ValueError("Unexpected session list source")
+
+
 def reviewed_image(image):
     if image == IMAGE:
         return
@@ -100,7 +146,8 @@ def model_settings(fixture=None, model_id="qwen2.5-7b", queued_model=False):
                 enabled_providers=list(providers), provider=providers)
 
 
-def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b", queued_model=False, cache_public=False):
+def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b", queued_model=False, cache_public=False,
+            fresh_session_list=False):
     image = json.loads((registry / "registry.json").read_text())["image"]
     reviewed_image(image)
     root.mkdir()
@@ -125,6 +172,11 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             if hashlib.sha256(public.read_bytes()).hexdigest() != "b205871ffcda34bff41a932aa4958dd386a52d93e294b3615d279829a71d2ec6":
                 raise ValueError("Unexpected immutable workspace research prompt")
         sources = dict(SOURCES)
+        if fresh_session_list:
+            sources.update(SESSION_LIST_SOURCES)
+            sources["message-v2"] = ACTION_MESSAGE
+            patch_action_trace = runpy.run_path(str(HERE / "action_trace.py"))["patch_source"]
+            shutil.copyfile(HERE / "action-trace.mjs", root / "action-trace.mjs")
         if m4:
             sources.update(
                 processor=(
@@ -149,7 +201,9 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
                 raise ValueError("Unrecognized M1 " + name)
             source = file.read_text()
-            if name == "server":
+            if name in SESSION_LIST_SOURCES:
+                source = wire_session_list(name, source)
+            elif name == "server":
                 source = wire_activity(source)
                 source = 'import { withToolTurn } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
@@ -192,7 +246,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
                     '      const customFetch = options["fetch"]',
                     '      const customFetch = ["m4local", "m4local-responses"].includes(model.providerID) ? modelFetch : options["fetch"]',
                 )
-            else:
+            elif name == "prompt":
                 source = 'import { rememberTurn, toolsForTurn } from "/m3-code/instance.mjs"\n' + source
                 source = anchor(
                     source,
@@ -223,6 +277,8 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
       }
       if (result === "stop") break
       if (result === "overflow") {""")
+            if fresh_session_list:
+                source = patch_action_trace(name, source)
             file.write_text(source)
         if adapters:
             bridge = root / "capability-form-bridge.mjs"

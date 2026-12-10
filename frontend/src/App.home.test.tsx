@@ -252,7 +252,8 @@ describe("智聚万物首页", () => {
     expect(submitted).toHaveBeenCalledOnce();
   });
 
-  it("十户登录准备在后台完成，首次点击复用同一页并要求新的授权确认", async () => {
+  it.each([false, true])("登录预热后逐次复核，提前复核开关 %s", async early => {
+    vi.stubEnv("VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL", String(early));
     vi.stubEnv("VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL", "true");
     const {origin, fetch, submitted} = renderPrivateResearchTools("true", true);
     await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
@@ -260,21 +261,24 @@ describe("智聚万物首页", () => {
     const send = (data: Record<string, unknown>) => fireEvent(window, new MessageEvent("message", {source:frame.contentWindow,origin,data}));
     send({type:"nexpoly:openscience:ready", page_context:"page", handoff_id:"handoff"});
     const messages = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
-    const check = () => messages.mock.calls.filter(([data]) => data.type === "nexpoly:openscience:recheck").at(-1)![0];
+    const check = () => messages.mock.calls.filter(([data]) => ["nexpoly:openscience:recheck", "nexpoly:openscience:commit-entry"].includes(data.type)).at(-1)![0];
     fireEvent.load(frame);
     const initial = check();
     expect(initial.freshAuthorization).toBe(true);
-    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce});
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce,phased_entry_check:early});
     send({namespace:"openscience.zhijupoly",version:1,type:"general.sessions.snapshot",
       sessions:[{id:"ses_test",title:"登录预备中的私有历史",updatedAt:1}]});
     expect(screen.queryByText("登录预备中的私有历史")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:"智能助手"}));
     await waitFor(() => expect(check().nonce).not.toBe(initial.nonce));
     expect(check().freshAuthorization).toBe(true);
+    const prepared = messages.mock.calls.filter(([data]) => data.type === "nexpoly:openscience:prepare-entry");
+    expect(prepared).toHaveLength(early ? 1 : 0);
+    if (early) expect(check()).toMatchObject({type: "nexpoly:openscience:commit-entry", nonce: prepared[0][0].nonce});
     expect(frame.hidden).toBe(true);
-    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce});
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:initial.nonce,phased_entry_check:early});
     expect(frame.hidden).toBe(true);
-    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce});
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce,valid_until_ms:Date.now()+15000,phased_entry_check:early});
     expect(screen.getByTitle(frame.title)).toBe(frame);
     expect(frame.hidden).toBe(false);
     const buttonEntry = check().nonce;
@@ -283,10 +287,11 @@ describe("智聚万物首页", () => {
     window.history.pushState({}, "", "/");
     fireEvent.popState(window);
     await waitFor(() => expect(check().nonce).not.toBe(buttonEntry));
+    expect(check().type).toBe("nexpoly:openscience:recheck");
     expect(frame.hidden).toBe(true);
     send({type:"nexpoly:openscience:verified",page_context:"page",nonce:buttonEntry});
     expect(frame.hidden).toBe(true);
-    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce});
+    send({type:"nexpoly:openscience:verified",page_context:"page",nonce:check().nonce,valid_until_ms:Date.now()+15000,phased_entry_check:early});
     expect(frame.hidden).toBe(false);
     expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/workspace-ticket"))).toHaveLength(1);
   });

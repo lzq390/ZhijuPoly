@@ -9,7 +9,7 @@ import time
 
 from openscience_resident_probe_channel import ProbeUnavailable, ResidentProbeChannel
 from openscience_per_user_dev import (
-    DEPLOY_ENV, MOUNT, NFS_BACKEND, READY, Problem, docker, locked_registry, log_diagnostic, pilot_module,
+    DEPLOY_ENV, DIRECT_BACKEND, MOUNT, NFS_BACKEND, READY, Problem, docker, locked_registry, log_diagnostic, pilot_module,
 )
 
 
@@ -98,7 +98,7 @@ def probe_metrics(raw, start, end, stages, counts, transport):
     return passed
 
 
-def live_probe(nfs, workspace, backend, stages, counts, channel):
+def live_probe(provider, workspace, backend, stages, counts, channel):
     if channel is not None:
         start = time.monotonic_ns()
         try:
@@ -122,8 +122,8 @@ def live_probe(nfs, workspace, backend, stages, counts, channel):
         finally:
             if stages is not None:
                 stages["probe_channel_attempt"] = round((time.monotonic_ns() - start) / 1e6, 1)
-    check = probe_source(nfs.CLIENT_CHECK)
-    args = nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT)
+    check = probe_source(provider.CLIENT_CHECK)
+    args = provider.client_args(workspace.nfs or workspace.direct, workspace.quota_binding, MOUNT)
     start = time.monotonic_ns()
     try:
         raw = docker("exec", backend["id"], "python3", "-ISB", "-c", check, *args, timeout=5)
@@ -144,7 +144,7 @@ def inputs(workspace):
     registry = workspace.registry.data
     return (workspace.deployment, workspace.row["id"], workspace.row["generation"], workspace.uid,
             registry["image"], registry["template_version"], workspace.row.get("authorization_digest"),
-            workspace.nfs, workspace.quota_binding, registry["native_claim"], registry["disk_watermark"],
+            workspace.nfs or workspace.direct, workspace.quota_binding, registry["native_claim"], registry["disk_watermark"],
             registry["host_media"][workspace.env + "/" + workspace.user])
 
 
@@ -172,8 +172,8 @@ class PreparedResidents:
     def register(self, owner, result, seconds, *, warm_sessions=False):
         self.require_owner(result["environment"], owner)
         if (not 1 <= seconds <= MAX_HOLD_SECONDS or result["user_id"] != owner or result["state"] != "running"
-                or result["storage_backend"] != NFS_BACKEND or not result["container_id"]):
-            raise Problem("Expected an admitted private NFS resident and a bounded preparation window")
+                or result["storage_backend"] not in (NFS_BACKEND, DIRECT_BACKEND) or not result["container_id"]):
+            raise Problem("Expected an admitted private quota resident and a bounded preparation window")
         with locked_registry(self.root, False, operation="ensure", workspace=(DEPLOY_ENV, owner)) as registry:
             workspace = registry.workspace(DEPLOY_ENV, owner)
             with workspace.owner_probe():
@@ -184,7 +184,9 @@ class PreparedResidents:
                 if (backend["id"] != result["container_id"] or backend["state"] != "running"
                         or fixture["state"] != "running" or result["generation"] != workspace.row["generation"]):
                     raise Problem("Prepared resident generation changed before registration")
-                if (not workspace.nfs or registry.capacity_station_slots() not in (10, 20)
+                expected_backend = NFS_BACKEND if workspace.nfs else DIRECT_BACKEND
+                if ((not workspace.nfs and not workspace.direct) or result["storage_backend"] != expected_backend
+                        or registry.capacity_station_slots() not in (10, 20)
                         or result["workspace"] != workspace.row["id"] or result["uid"] != workspace.row["uid"]
                         or result["volume"] != workspace.volume or quota["uid"] != workspace.row["uid"]
                         or quota["filesystem_uuid"] != workspace.quota_binding["filesystem_uuid"]
@@ -197,10 +199,10 @@ class PreparedResidents:
                     warm_ms = round((time.monotonic() - started) * 1000)
                 channel = None
                 if self.channels_enabled:
-                    nfs = pilot_module("quota_nfs")
-                    args = nfs.client_args(workspace.nfs, workspace.quota_binding, MOUNT)
+                    provider = pilot_module("quota_nfs" if workspace.nfs else "quota_direct")
+                    args = provider.client_args(workspace.nfs or workspace.direct, workspace.quota_binding, MOUNT)
                     try:
-                        channel = ResidentProbeChannel.open(backend["id"], args, probe_source(nfs.CLIENT_CHECK), seconds,
+                        channel = ResidentProbeChannel.open(backend["id"], args, probe_source(provider.CLIENT_CHECK), seconds,
                                                             workspace.control, int(workspace.uid))
                     except (OSError, ProbeUnavailable, subprocess.SubprocessError, Problem, ValueError):
                         log_diagnostic("Resident verifier unavailable; using one-shot checks")
@@ -274,12 +276,12 @@ class PreparedResidents:
                     workspace.verify_template_files()
                     workspace.verify_pair_layout(backend, fixture, inspected=inspected)
                     finished("pair")
-                    nfs = pilot_module("quota_nfs")
-                    nfs.inspect_volume(workspace.nfs, workspace.quota_binding, docker)
+                    provider = pilot_module("quota_nfs" if workspace.nfs else "quota_direct")
+                    provider.inspect_volume(workspace.nfs or workspace.direct, workspace.quota_binding, docker)
                     finished("volume")
                     # Verify the live mount and both authenticated backend endpoints in one
                     # exec under the owner's UID. A slow/unhealthy resident falls back.
-                    live_probe(nfs, workspace, backend, stages, counts, entry.channel)
+                    live_probe(provider, workspace, backend, stages, counts, entry.channel)
                     finished("live_probe")
                     if not pilot_module("candidate_water").readable_resident(registry):
                         return None
@@ -290,7 +292,8 @@ class PreparedResidents:
                 workspace.row["last_activity"] = time.time()
                 workspace.registry.save()
                 finished("touch")
-                return {**workspace.container_state(backend), "storage_backend": NFS_BACKEND, "prepared": True}
+                return {**workspace.container_state(backend),
+                        "storage_backend": NFS_BACKEND if workspace.nfs else DIRECT_BACKEND, "prepared": True}
         except Exception as error:
             log_diagnostic(f"Prepared workspace requires full verification: {type(error).__name__}")
             return None
