@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { link, readFile, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function waitForWave(prefix, stage, planned, prepared) {
+export async function waitForWave(prefix, stage, planned, prepared, timeoutMs = 300000) {
   if (!prefix) return;
   if (!["first", "return", "strict"].includes(stage))
     throw Error("Unexpected station wave stage");
@@ -20,7 +20,7 @@ export async function waitForWave(prefix, stage, planned, prepared) {
   } finally {
     await unlink(temporary);
   }
-  const deadline = ready + 300000;
+  const deadline = ready + timeoutMs;
   while (Date.now() < deadline) {
     let raw;
     try {
@@ -33,7 +33,8 @@ export async function waitForWave(prefix, stage, planned, prepared) {
     const { start_epoch_ms: start } = JSON.parse(raw);
     if (!Number.isSafeInteger(start) || start < ready || start > deadline)
       throw Error("Invalid station wave timestamp");
-    await sleep(Math.max(0, start - Date.now()));
+    let remaining;
+    while ((remaining = start - Date.now()) > 0) await sleep(remaining);
     return {
       ready_epoch_ms: ready,
       planned_epoch_ms: start,

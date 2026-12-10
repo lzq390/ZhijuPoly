@@ -64,7 +64,9 @@ class MixedRoundsTest(TestCase):
     def test_missing_browser_round_preserves_all_twenty_scheduled_accounts(self):
         with TemporaryDirectory() as folder:
             out = Path(folder)
-            records = {tag: {"ok": True, "interactive_ms": 100, "click_epoch_ms": 10000} for tag in TAGS}
+            records = {tag: {"ok": True, "interactive_ms": 100, "click_epoch_ms": 10000,
+                             "verification_request_start_ms": 15, "verified_session_list_ms": 85} for tag in TAGS}
+            del records["a"]["verification_request_start_ms"]
             (out / "r1-ordinary.json").write_text(
                 json.dumps(
                     {
@@ -76,6 +78,11 @@ class MixedRoundsTest(TestCase):
                 )
             )
             result = summarize(out)
+            first_round = result["first"]["rounds"][0]
+            self.assertEqual(first_round["click_to_latest_list_ms"]["p95_correct_all_ms"], 85)
+            self.assertEqual(first_round["latest_list_request_ms"]["p95_correct_all_ms"], 70)
+            self.assertEqual(first_round["latest_list_request_ms"]["successful"], 19)
+            self.assertIsNone(result["first"]["latest_list_request_ms"]["p95_correct_all_ms"])
             self.assertEqual(result["first"]["all"]["planned"], 60)
             self.assertEqual(result["first"]["all"]["successful"], 20)
             self.assertIsNone(result["first"]["all"]["p95_correct_all_ms"])

@@ -196,7 +196,11 @@ def attachment_matches(row, overlay):
     attached = mounts(row["container_id"])
     if row.get("environment") == "deploy-m6":
         volume = attached.get(MOUNT, {})
-        if volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
+        if "nfs_client_source" in row:
+            if (volume.get("Type"), volume.get("Source"), volume.get("Propagation"), volume.get("RW")) != (
+                    "bind", row["nfs_client_source"], "rprivate", True):
+                return False
+        elif volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
             return False
     sources = {dest: item["Source"] for dest, item in attached.items()}
     if overlay is None:
@@ -364,6 +368,10 @@ def deployment_workspaces(root, deployment, members, *, attest_storage):
                 backend = ws.resource("backend")
                 row = dict(environment=ws.env, user_id=ws.user, workspace=ws.row["id"], volume=ws.volume,
                            state=backend["state"] if backend else "recycled", container_id=backend["id"] if backend else None)
+            if ws.nfs.get("per_account"):
+                row["nfs_client_source"] = str(pilot_module("quota_nfs").namespace_mount(ws.nfs, ws.quota_binding)[0])
+                if not attest_storage and backend:
+                    ws.verify_live_quota_mount(backend)
             fixture = ws.resource("fixture")
             if row["container_id"]:
                 if row["state"] not in KNOWN_STATES:

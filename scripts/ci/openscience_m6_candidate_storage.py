@@ -54,6 +54,7 @@ def connect(vm, guest, packages):
 
 
 def unused_volumes(info, *, must_exist):
+    native.require_detached_clients(Path(info["ssh_config"]).parent, info)
     for row in info["workspaces"].values():
         labels = docker("volume", "ls", "-q", "--filter", "label=org.nexpoly.m5.filesystem-uuid=" + row["filesystem_uuid"])
         aliases = labels.splitlines()

@@ -503,6 +503,9 @@ class Registry:
         if not self.data or self.data.get("format") not in (1, 2, 3, 4, 5, 6):
             raise Problem("Initialize an M1 development registry first")
         owners = self.data.get("candidate_owners")
+        if "nfs_client_mode" in self.data and (
+                self.data["nfs_client_mode"] != "per-account" or len(owners or {}) != 21 or self.data["format"] != 5):
+            raise Problem("Invalid isolated NFS client configuration")
         if "candidate_owners" in self.data:
             validate_candidate_owners(owners)
             if self.data["format"] not in (4, 5, 6):
@@ -708,6 +711,33 @@ class Registry:
         return {"deployment": self.data["deployment"], "storage_backend": NFS_BACKEND if nfs else QUOTA_BACKEND, "volumes": observed,
                 "readiness_seconds": seconds, **({"native_claim": claim} if nfs else {})}
 
+    def configure_nfs_clients(self, mode):
+        self.check_format()
+        if mode not in {"shared", "per-account"} or self.data["format"] != 5 or len(self.data.get("candidate_owners", {})) != 21:
+            raise Problem("Separate NFS clients require the registered twenty-user candidate")
+        nfs = pilot_module("quota_nfs")
+        sessions = set()
+        for key in self.quota_keys():
+            workspace = self.workspace(*key.split("/", 1))
+            endpoint = self.data["nfs_endpoints"][key]
+            if (workspace.resource("backend") or workspace.resource("fixture")
+                    or docker("ps", "-aq", "--filter", "volume=" + endpoint["volume"])):
+                raise Problem("Quiesce all registered workspace containers before changing NFS clients")
+            if mode == "per-account":
+                source, _ = nfs.namespace_mount(endpoint, workspace.quota_binding)
+                session = json.loads(nfs.private_content(source.parent / "client.json"))["nfs_session_id"]
+                if session in sessions:
+                    raise Problem("Multiple registered workspaces share an NFS session")
+                sessions.add(session)
+        if nfs.namespace_consumers(self.data["nfs_endpoints"].values(), docker):
+            raise Problem("A workspace is still attached to a per-account NFS mount")
+        if mode == "per-account":
+            self.data["nfs_client_mode"] = mode
+        else:
+            self.data.pop("nfs_client_mode", None)
+        self.save()
+        return {"nfs_client_mode": mode, "registered": len(self.quota_keys())}
+
     def workspace(self, env, user, create=False):
         self.check_format()
         if "candidate_owners" in self.data:
@@ -841,6 +871,8 @@ class Workspace:
             self.volume = "ext4:" + b["filesystem_uuid"]
             if registry.data["format"] in (3, 4, 5):
                 self.nfs = registry.data["nfs_endpoints"][env + "/" + user]
+                if registry.data.get("nfs_client_mode") == "per-account":
+                    self.nfs = {**self.nfs, "per_account": True}
                 self.volume = self.nfs["volume"]
         self.backend, self.fixture = self.base + "-backend", self.base + "-fixture"
         self.uid = str(row["uid"])
@@ -938,6 +970,9 @@ class Workspace:
         return f"type=bind,src={path},dst={destination},readonly"
 
     def data_mount(self, destination):
+        if self.nfs and self.nfs.get("per_account"):
+            source, _ = pilot_module("quota_nfs").namespace_mount(self.nfs, self.quota_binding)
+            return f"type=bind,src={source},dst={destination},bind-propagation=rprivate"
         if self.quota_binding and not self.nfs:
             return f"type=bind,src={self.quota_binding['mount']}/workspace,dst={destination},bind-propagation=rprivate"
         return f"type=volume,src={self.volume},dst={destination},volume-nocopy"
@@ -1228,8 +1263,9 @@ class Workspace:
                 or not mounts[MOUNT]["RW"]):
             raise Problem("Workspace private mounts differ from the M1 template")
         data = mounts[MOUNT]
-        if self.quota_binding and not self.nfs:
-            source = Path(self.quota_binding["mount"]) / "workspace"
+        if self.quota_binding and (not self.nfs or self.nfs.get("per_account")):
+            source = (pilot_module("quota_nfs").namespace_mount(self.nfs, self.quota_binding)[0] if self.nfs
+                      else Path(self.quota_binding["mount"]) / "workspace")
             if (data.get("Type"), data.get("Source"), data.get("Propagation")) != ("bind", str(source), "rprivate"):
                 raise Problem("Backend data mount differs from the registered ext4 volume")
         elif data.get("Type") != "volume" or data.get("Name") != self.volume:
@@ -2087,6 +2123,8 @@ def execute(args):
         elif args.command == "register-quota-nfs":
             output = registry.register_quota_storage(json.loads(args.bindings.read_bytes()), args.readiness_seconds,
                                                     manifest=args.manifest, phase=args.phase)
+        elif args.command == "set-nfs-client-mode":
+            output = registry.configure_nfs_clients(args.mode)
         elif args.command == "set-disk-watermark":
             output = registry.configure_watermark(args.filesystem_uuid, args.low_mib, args.recover_mib, args.alert_socket)
         elif args.command == "disk-watermark":
@@ -2145,6 +2183,8 @@ def main():
     nfs.add_argument("--phase", required=True, choices=("src", "dst"))
     nfs.add_argument("--bindings", type=Path, required=True)
     nfs.add_argument("--readiness-seconds", type=int)
+    clients = commands.add_parser("set-nfs-client-mode", help="Select the NFS queue layout for a quiescent twenty-user candidate")
+    clients.add_argument("mode", choices=("shared", "per-account"))
     water = commands.add_parser("set-disk-watermark", help="Configure free-space monitoring for the registered ext4 storage")
     water.add_argument("--filesystem-uuid", required=True, help="Host backing filesystem UUID for deploy-m6, guest pool UUID for dev-m1")
     water.add_argument("--alert-socket", help="Unix HTTP receiver path on the deploy-m6 host or the dev-m1 storage guest")

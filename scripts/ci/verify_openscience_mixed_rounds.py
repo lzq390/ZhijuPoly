@@ -111,8 +111,12 @@ def phase_rows(path, phase):
     return report.get("rounds", {}).get(phase, {}).get("accounts", {})
 
 
-def metrics(samples):
-    correct = sorted(x["latency_ms"] for x in samples if x.get("ok"))
+def metrics(samples, latency_field="latency_ms"):
+    observed = (sample.get(latency_field) for sample in samples if sample.get("ok"))
+    correct = sorted(
+        latency for latency in observed if isinstance(latency, (int, float))
+        and math.isfinite(latency) and latency >= 0
+    )
     rank = math.ceil(len(samples) * 0.95)
     clicks = [x["click_epoch_ms"] for x in samples if isinstance(x.get("click_epoch_ms"), (int, float))]
     return {
@@ -322,6 +326,12 @@ def summarize(output):
                         click_after_visible_ms=r["click_after_visible_ms"],
                         followup_read_ms=r["followup_list_ms"],
                     )
+                elif good:
+                    confirmed = r.get("verified_session_list_ms")
+                    requested = r.get("verification_request_start_ms")
+                    sample["click_to_latest_list_ms"] = confirmed
+                    if isinstance(confirmed, (int, float)) and isinstance(requested, (int, float)):
+                        sample["latest_list_request_ms"] = confirmed - requested
                 samples.append(sample)
             all_samples.extend(samples)
             runs.append(
@@ -333,6 +343,11 @@ def summarize(output):
                 }
             )
         result[phase] = {"all": metrics(all_samples), "rounds": runs}
+        if phase != "strict":
+            for field in ("click_to_latest_list_ms", "latest_list_request_ms"):
+                result[phase][field] = metrics(all_samples, field)
+                for run in runs:
+                    run[field] = metrics(run["accounts"], field)
     return result
 
 

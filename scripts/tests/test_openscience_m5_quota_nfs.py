@@ -276,6 +276,65 @@ class QuotaNfsTest(unittest.TestCase):
             nfs.attest(self.ep, binding, self.inspector(self.volume()))
         guest.assert_not_called()
 
+    def test_per_account_mount_pins_host_and_container_to_the_same_quota_export(self):
+        binding = self.bindings[0]
+        ep = {**self.ep, "per_account": True}
+        mount = nfs.namespace_path(ep)
+        mount.mkdir(parents=True)
+        path = mount.parent / "client.json"
+        receipt = {"slot": "src-a", "superblock": "0:699", "filesystem_uuid": binding["filesystem_uuid"],
+                   "nfs_session_id": uuid4().hex}
+        path.write_text(json.dumps(receipt))
+        path.chmod(0o600)
+        opts = "rw,vers=4.1,hard,proto=tcp,port=38901,sec=sys,addr=127.0.0.1"
+        line = f"1 2 0:699 / {mount} rw - nfs4 :/m5-src-a/workspace {opts}"
+        with patch.object(Path, "read_text", return_value=line):
+            self.assertEqual(nfs.client_args(ep, binding, "/data")[-1], "0:699")
+        for bad in ("", line + "\n" + line, line.replace("0:699", "0:700"),
+                    line.replace(":/m5-src-a", ":/m5-src-b"), line.replace("port=38901", "port=38902")):
+            with self.subTest(bad=bad), patch.object(Path, "read_text", return_value=bad), self.assertRaises(ValueError):
+                nfs.client_args(ep, binding, "/data")
+        for mismatch in ({"nfs_session_id": ""}, {"filesystem_uuid": str(uuid4())}, {"slot": "src-b"}):
+            path.write_text(json.dumps({**receipt, **mismatch}))
+            with self.subTest(mismatch=mismatch), patch.object(Path, "read_text", return_value=line), self.assertRaises(ValueError):
+                nfs.client_args(ep, binding, "/data")
+        args = ["-c", "/data", "src-a", "38901", binding["workspace"], str(binding["uid"]), "0:700"]
+        with patch.object(sys, "argv", args), patch.object(Path, "read_text", return_value=line.replace(str(mount), "/data")), \
+                self.assertRaisesRegex(SystemExit, "superblock"):
+            exec(nfs.CLIENT_CHECK, {})
+
+    def test_live_resident_prevents_an_nfs_mode_switch(self):
+        registry = self.registry
+        registry.data.update(format=5, candidate_owners={k: {} for k in "abcdefghijklmnopqrstu"},
+                             nfs_endpoints={"deploy-m6/test": self.ep})
+        active = Mock()
+        active.resource.return_value = {"state": "running"}
+        with patch.object(registry, "check_format"), patch.object(registry, "quota_keys", return_value=["deploy-m6/test"]), \
+                patch.object(registry, "workspace", return_value=active), patch.object(registry, "save") as save:
+            with self.assertRaisesRegex(manager.Problem, "Quiesce"):
+                registry.configure_nfs_clients("per-account")
+            save.assert_not_called()
+            self.assertNotIn("nfs_client_mode", registry.data)
+
+    def test_per_account_mode_rejects_distinct_exports_with_the_same_nfs_session(self):
+        registry = self.registry
+        keys = ["deploy-m6/" + tag for tag in "abcdefghijklmnopqrstu"]
+        registry.data.update(format=5, candidate_owners={k: {} for k in keys},
+                             nfs_endpoints={k: {"volume": "volume-" + k[-1]} for k in keys})
+        workspace = Mock()
+        workspace.resource.return_value = None
+        mount = self.root / "workspace"
+        receipt = self.root / "client.json"
+        receipt.write_text(json.dumps({"nfs_session_id": uuid4().hex}))
+        receipt.chmod(0o600)
+        with patch.object(registry, "check_format"), patch.object(registry, "quota_keys", return_value=keys), \
+                patch.object(registry, "workspace", return_value=workspace), patch.object(manager, "docker", return_value=""), \
+                patch.object(nfs, "namespace_mount", return_value=(mount, "0:699")), patch.object(registry, "save") as save:
+            with self.assertRaisesRegex(manager.Problem, "share an NFS session"):
+                registry.configure_nfs_clients("per-account")
+            save.assert_not_called()
+            self.assertNotIn("nfs_client_mode", registry.data)
+
     def test_container_mount_rejects_wrong_export_protocol_and_nested_mount(self):
         line = "1 2 0:699 / /data ro - nfs4 :/m5-src-a/workspace rw,vers=4.1,hard,proto=tcp,port=38901,sec=sys,addr=127.0.0.1"
         args = ["-c", *nfs.client_args(self.ep, self.bindings[0], "/data")]

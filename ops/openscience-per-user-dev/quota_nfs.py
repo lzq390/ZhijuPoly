@@ -253,12 +253,14 @@ import os, stat, sys
 from pathlib import Path
 _mark = globals().get("_resident_phase", lambda name: None)
 _mark("mount")
-root, slot, port, workspace, wanted = sys.argv[1:]
+root, slot, port, workspace, wanted, *superblock = sys.argv[1:]
 records = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
 matches = [line for line in records if line[4] == root]
 if len(matches) != 1 or any(line[4].startswith(root + '/') for line in records):
     raise SystemExit('Expected one NFS workspace mount with no nested mounts')
 line = matches[0]
+if superblock and superblock != [line[2]]:
+    raise SystemExit('Unexpected NFS client superblock for this workspace')
 fstype, source, options = line[line.index('-') + 1:]
 required = {'vers=4.1', 'hard', 'proto=tcp', 'port=' + port, 'addr=127.0.0.1', 'sec=sys'}
 if fstype != 'nfs4' or source != ':/m5-' + slot + '/workspace' or not required <= set(options.split(',')):
@@ -277,8 +279,45 @@ with os.fdopen(fd, 'rb') as marker:
 """
 
 
+def namespace_path(endpoint):
+    if not re.fullmatch(r"src-[a-u]", endpoint["slot"]):
+        raise ValueError("Per-account clients require a registered source export")
+    return Path(endpoint["ssh_config"]).parent / "native" / "client-mounts" / endpoint["slot"] / "workspace"
+
+
+def namespace_consumers(endpoints, docker):
+    paths = {str(namespace_path(endpoint)) for endpoint in endpoints}
+    ids = docker("ps", "-aq").split()
+    if not ids:
+        return False
+    for line in docker("container", "inspect", "--format", "{{json .Mounts}}", *ids).splitlines():
+        if any(mount["Source"] in paths for mount in json.loads(line) or []):
+            return True
+    return False
+
+
+def namespace_mount(endpoint, binding):
+    path = namespace_path(endpoint)
+    receipt = json.loads(private_content(path.parent / "client.json"))
+    rows = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+    rows = [line for line in rows if line[4] == str(path)]
+    if len(rows) != 1:
+        raise ValueError("Per-account NFS workspace is not mounted")
+    row = rows[0]
+    fs, device, options = row[row.index("-") + 1:]
+    expected = {"vers=4.1", "hard", "proto=tcp", "sec=sys", "addr=127.0.0.1", f"port={endpoint['port']}"}
+    if (row[3] != "/" or "rw" not in row[5].split(",") or fs != "nfs4"
+            or device != f":/m5-{endpoint['slot']}/workspace" or not expected <= set(options.split(","))
+            or receipt.get("superblock") != row[2] or receipt.get("slot") != endpoint["slot"]
+            or receipt.get("filesystem_uuid") != binding["filesystem_uuid"]
+            or not re.fullmatch(r"[0-9a-f]{32}", receipt.get("nfs_session_id", ""))):
+        raise ValueError("Per-account NFS mount differs from the registered quota export or client")
+    return path, row[2]
+
+
 def client_args(endpoint, binding, mount):
-    return (mount, endpoint["slot"], str(endpoint["port"]), binding["workspace"], str(binding["uid"]))
+    args = (mount, endpoint["slot"], str(endpoint["port"]), binding["workspace"], str(binding["uid"]))
+    return (*args, namespace_mount(endpoint, binding)[1]) if endpoint.get("per_account") else args
 
 
 def guest_attestation(slot):

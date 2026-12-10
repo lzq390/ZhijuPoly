@@ -1,8 +1,6 @@
 """Stage the two parked dev-m1 quota images on one bounded, independently measured disk."""
 
 import argparse
-from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -13,7 +11,7 @@ import tempfile
 from uuid import UUID, uuid4
 
 import verify_openscience_m5_quota as offline
-from openscience_m5_native_storage import read as read_native
+from openscience_m5_native_storage import read as read_native, storage_lock
 from openscience_m5_storage_ssh import StorageGuest
 from openscience_per_user_dev import write_atomic
 
@@ -22,13 +20,6 @@ POOL_SERIAL = "m5-waterpool"
 DATA_DISKS = (*offline.DATA_DISKS, offline.BACKUP_DISK)
 OPS = offline.ROOT / "ops/openscience-per-user-dev"
 DEDICATED = {"kind": "dedicated"}
-
-
-@contextmanager
-def storage_lock(vm):
-    with (vm / "storage.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
 
 
 def pool_profile(layout):

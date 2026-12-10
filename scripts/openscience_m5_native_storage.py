@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import io
 import json
@@ -25,6 +27,20 @@ OPS = Path(__file__).resolve().parents[1] / "ops/openscience-per-user-dev"
 ALIAS = "m5-quota-guest"
 FMT = "nexpoly-m5-nfs-v1"
 GUEST = "/opt/nexpoly-m5-nfs"
+
+
+@contextmanager
+def storage_lock(vm):
+    with (vm / "storage.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def mounted_paths():
+    # mountinfo is local to this namespace. stat() of a disconnected hard mount can hang.
+    def unescape(value):
+        return value.replace(r"\040", " ").replace(r"\011", "\t").replace(r"\012", "\n").replace(r"\134", "\\")
+    return {Path(unescape(line.split()[4])) for line in Path("/proc/self/mountinfo").read_text().splitlines()}
 
 
 def private_dir(path):
@@ -217,11 +233,21 @@ def volumes(config):
             raise ValueError("Volume identity differs: " + name)
 
 
+def require_detached_clients(vm, config):
+    root = vm / "native" / "client-mounts"
+    if root.is_dir() and (
+        manager.docker("ps", "-aq", "--filter", "label=org.nexpoly.m6.nfs-client=" + config["run_id"])
+        or mounted_paths().intersection(root / slot / "workspace" for slot in config["workspaces"])
+    ):
+        raise ValueError("Stop the candidate's per-account NFS clients before storage maintenance")
+
+
 def refresh_exports(vm, config):
     expected = config["workspaces"]
     if set(expected) != set(expected_slots(vm)):
         raise ValueError("Expected the four retained workspace exports")
     manager.local_engine()
+    require_detached_clients(vm, config)
     rows = {}
     # Reserve the loopback port through the service restart so a concurrent
     # relay cannot admit a mount after the holder check.
@@ -375,6 +401,9 @@ def start(vm, data):
         return
     except (FileNotFoundError, ConnectionRefusedError):
         pass
+    # Existing per-account mounts bind the original Unix socket inode.
+    # Start a new relay only after these clients have been detached.
+    require_detached_clients(vm, data)
     with (vm / "native/relay.log").open("ab") as log:
         process = subprocess.Popen(
             [sys.executable, __file__, "--vm", str(vm), "relay"],
@@ -409,26 +438,32 @@ def main():
     os.umask(0o077)
     vm = private_dir(args.vm.resolve(strict=True))
     private_dir(vm / "native")
-    if args.action == "prepare":
-        prepare(vm, args.packages_dir)
-    config = read(vm)
-    if args.action in ("prepare", "start"):
-        start(vm, config)
-    elif args.action == "refresh-exports":
-        refresh_exports(vm, config)
-    elif args.action == "relay":
-        asyncio.run(relay(vm, config))
+    if args.action == "relay":
+        # The parent start holds the VM lock until this child acknowledges its control socket.
+        asyncio.run(relay(vm, read(vm)))
         return
-    elif args.action == "volumes":
-        volumes(config)
-    elif args.action == "stop":
-        manager.local_engine()
-        for row in config["workspaces"].values():
-            if manager.docker("ps", "-aq", "--filter", "volume=" + row["volume"]):
-                raise ValueError(
-                    "Recycle native workspace containers before stopping the relay"
-                )
-        control(config, "stop")
+    with storage_lock(vm):
+        if args.action == "prepare":
+            prepare(vm, args.packages_dir)
+        config = read(vm)
+        if args.action in ("prepare", "start"):
+            start(vm, config)
+        elif args.action == "refresh-exports":
+            refresh_exports(vm, config)
+        elif args.action == "volumes":
+            volumes(config)
+        elif args.action == "stop":
+            manager.local_engine()
+            require_detached_clients(vm, config)
+            for row in config["workspaces"].values():
+                if manager.docker("ps", "-aq", "--filter", "volume=" + row["volume"]):
+                    raise ValueError("Recycle native workspace containers before stopping the relay")
+            control(config, "stop")
+            deadline = time.monotonic() + 10
+            while (socket_dir(config) / "control").exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Native storage relay did not finish shutting down")
+                time.sleep(0.1)
     print(
         json.dumps(
             {

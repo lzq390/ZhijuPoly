@@ -105,3 +105,8 @@ export async function newChatComposer(page, frame, agent) {
   await editor.waitFor({ state: "visible", timeout: 20000 });
   return { id, editor };
 }
+
+// Standalone so Playwright can execute the same selector inside the workspace frame.
+export function firstVisibleFullReply({ids, normalized, samples = window.__npChatAction.bodies}) {
+  return samples.find(sample => ids.includes(sample.id) && sample.normalized === normalized);
+}
