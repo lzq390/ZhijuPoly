@@ -1802,6 +1802,32 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/v1/predict/queue/{request_id}",
+      "feature": "F04",
+      "resource": "owner-prediction-queue",
+      "permission": "member",
+      "frontend": "/homopolymer-property-prediction",
+      "cases": [
+        "F04",
+        "I01",
+        "I03"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/predict/queue/{request_id}",
+      "feature": "F04",
+      "resource": "owner-prediction-queue",
+      "permission": "member",
+      "frontend": "/homopolymer-property-prediction",
+      "cases": [
+        "F04",
+        "I01",
+        "I03"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/v1/query/smiles",
       "feature": "F02",

@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
+
 from app.auth.context import Identity, user_context
+from app.services import prediction_queue as rf
 
 
 @pytest.fixture(autouse=True)
@@ -93,3 +100,152 @@ def test_predict_supports_tensile_stress_strength_model() -> None:
 
     assert "Tensile stress strength at break" in result
     assert isinstance(result["Tensile stress strength at break"], float)
+
+
+def test_fifo_per_owner_cancel_and_overflow():
+    queue = rf.PredictionQueue(capacity=2, timeout=1, workers=1)
+    a, b, c = [queue.register(owner) for owner in "abc"]
+    assert queue.status("b", b.request_id) == {"state":"queued", "position":1}
+    for owner, code in (("b","user_capacity"), ("d","channel_capacity")):
+        with pytest.raises(HTTPException) as error:
+            queue.register(owner)
+        assert error.value.detail["code"] == code
+    assert queue.status("c", b.request_id) == {"state":"idle"}
+    assert not queue.cancel("c", b.request_id) and not queue.cancel("a", a.request_id)
+    assert queue.cancel("b", b.request_id)
+    with pytest.raises(HTTPException, match="prediction_cancelled"):
+        queue.wait(b)
+    d = queue.register("b")
+    queue.release(b)
+    queue.release(a)
+    assert queue.status("c", c.request_id)["state"] == "running"
+    assert queue.status("b", d.request_id)["position"] == 1
+    queue.release(c)
+    queue.wait(d)
+    queue.release(d)
+
+
+def test_timeout_disconnect_and_start_recheck(monkeypatch):
+    queue = rf.PredictionQueue(capacity=2, timeout=.03, workers=1)
+    active = queue.register("active")
+    waiting = queue.register("other")
+    with pytest.raises(HTTPException, match="prediction_queue_timeout"):
+        queue.wait(waiting)
+    waiting = queue.register("other")
+    class Disconnected:
+        async def is_disconnected(self):
+            return True
+    with pytest.raises(HTTPException, match="prediction_cancelled"):
+        asyncio.run(queue.wait_http(waiting, Disconnected()))
+    assert queue.status("other", waiting.request_id) == {"state":"idle"}
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    owner = str(uuid4())
+    called = Event()
+    entered = Event()
+    register = queue.register
+    def register_signal(*args, **kwargs):
+        ticket = register(*args, **kwargs)
+        entered.set()
+        return ticket
+    monkeypatch.setattr(queue, "register", register_signal)
+    monkeypatch.setattr("app.task_control.authorize_memory_start", lambda o: called.set() or False)
+    monkeypatch.setattr(predictor, "_predict_unbounded", lambda *args: pytest.fail("revoked membership ran"))
+    def execute():
+        with user_context(Identity(owner)):
+            predictor.predict("CCO", ["Glass transition temperature"])
+    queue.timeout = 2
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(execute)
+        assert entered.wait(1) and not called.is_set()
+        queue.release(active)
+        with pytest.raises(HTTPException) as failure:
+            future.result(timeout=2)
+        assert failure.value.status_code == 403 and called.is_set()
+    next_slot = queue.register(owner)
+    assert next_slot.state == "running"
+    queue.release(next_slot)
+
+
+def test_concurrent_cold_loads_share_one_model_instance(tmp_path, monkeypatch):
+    from threading import Barrier
+    from types import SimpleNamespace
+    path = tmp_path / predictor.PROPERTY_MODELS["Glass transition temperature"]
+    path.touch()
+    reached_path = Barrier(6)
+    loads = []
+    def path_for(_property, _directory):
+        reached_path.wait(timeout=2)
+        return path
+    def load(_path):
+        import time
+        loads.append(None)
+        time.sleep(.03)
+        return SimpleNamespace(predict=lambda _features: [1.0])
+    monkeypatch.setattr(predictor, "_get_model_path", path_for)
+    monkeypatch.setattr(predictor.joblib, "load", load)
+    with ThreadPoolExecutor(6) as pool:
+        models = list(pool.map(lambda _: predictor.load_model("Glass transition temperature"), range(6)))
+    assert len(loads) == 1 and all(model is models[0] for model in models)
+
+
+def test_numeric_processes_preserve_usage_order_and_isolate_requests(monkeypatch):
+    from contextlib import contextmanager
+    from multiprocessing import current_process
+    from os import getpid
+
+    from app.auth.context import current_identity
+    from app.services import prediction_workers
+
+    pool = prediction_workers.NumericWorkers(2, predictor._get_model_dir(None))
+    original_call = pool.call
+    steps = []
+
+    @contextmanager
+    def observed_span(module):
+        assert module == "predict"
+        steps.append("durable start")
+        class ChildSpan:
+            def set_metrics(self, metrics):
+                assert set(metrics) == {"execution_ms"} and metrics["execution_ms"] >= 0
+                steps.append("measured numeric time")
+        yield ChildSpan()
+        steps.append("terminal")
+
+    def observed_call(fn, *args):
+        assert current_process().name == "MainProcess"
+        steps.append(fn.__name__)
+        return original_call(fn, *args)
+
+    properties = ["Glass transition temperature", "O2 Permeability Barrer"]
+    cases = [("CCO", "11111111-1111-1111-1111-111111111111"),
+             ("CCN", "22222222-2222-2222-2222-222222222222")]
+    expected = [predictor._predict_unbounded(smiles, properties) for smiles, _ in cases]
+    try:
+        assert original_call(getpid) != getpid()
+        assert original_call(current_identity, False) is None
+        monkeypatch.setattr(prediction_workers, "workers", pool)
+        monkeypatch.setattr(pool, "call", observed_call)
+        monkeypatch.setattr(predictor, "usage_span", observed_span)
+        for (smiles, owner), reference in zip(cases, expected):
+            steps.clear()
+            with user_context(Identity(owner)):
+                assert predictor._predict_unbounded(smiles, properties) == pytest.approx(reference, rel=1e-12)
+            assert steps == ["smiles_to_features", "durable start", "_predict_property", "measured numeric time", "terminal",
+                             "durable start", "_predict_property", "measured numeric time", "terminal"]
+        assert original_call(current_identity, False) is None
+    finally:
+        pool.stop()
+
+
+def test_numeric_process_failure_fails_current_call_and_recovers_next_request():
+    from concurrent.futures.process import BrokenProcessPool
+    from os import _exit, getpid
+    from app.services.prediction_workers import NumericWorkers
+
+    pool = NumericWorkers(1, predictor._get_model_dir(None))
+    try:
+        with pytest.raises(BrokenProcessPool):
+            pool.call(_exit, 95)
+        assert pool.call(getpid) != getpid()
+    finally:
+        pool.stop()

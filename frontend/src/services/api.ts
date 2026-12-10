@@ -123,10 +123,10 @@ async function errorMessageFromResponse(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`;
 }
 
-async function postJSON<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+async function postJSON<T>(path: string, body: unknown, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
   const response = await privateFetch(`${API_BASE_URL}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...extraHeaders },
     body: JSON.stringify(body),
     signal
   });
@@ -181,8 +181,18 @@ export function lookupSmilesInDatabase(
   return postJSON("/database-browser/smiles-lookup", payload, signal);
 }
 
-export function predictSmiles(payload: PredictRequest, signal?: AbortSignal): Promise<PredictResponse> {
-  return postJSON("/predict", payload, signal);
+export function predictSmiles(payload: PredictRequest, signal?: AbortSignal, requestId?: string): Promise<PredictResponse> {
+  return postJSON("/predict", payload, signal, requestId ? { "X-Prediction-Request-Id": requestId } : undefined);
+}
+
+export type PredictionQueueStatus = {state:"disabled" | "idle" | "running"} | {state:"queued"; position:number};
+
+export function predictionQueueStatus(requestId: string, signal: AbortSignal): Promise<PredictionQueueStatus> {
+  return getJSON(`/predict/queue/${encodeURIComponent(requestId)}`, {cache:"no-store", signal});
+}
+
+export function cancelQueuedPrediction(requestId: string, signal: AbortSignal): Promise<{state:"cancelled"}> {
+  return getJSON(`/predict/queue/${encodeURIComponent(requestId)}`, {method:"DELETE", signal});
 }
 
 export function fetchMdDemoDefaults(signal?: AbortSignal): Promise<MdDemoDefaultsResponse> {

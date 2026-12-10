@@ -83,6 +83,7 @@ from app.routers.monomer_retrosynthesis import router as monomer_retrosynthesis_
 from app.routers.structure_library import router as structure_library_router
 from app.routers.online_knowledge import router as online_knowledge_router
 from app.routers.predict import router as predict_router
+from app.services import prediction_workers
 from app.routers.polytao import router as polytao_router
 from app.routers.query import router as query_router
 from app.routers.reverse_design import router as reverse_design_router
@@ -190,6 +191,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     api_app.state.settings,
                     residency_lease,
                 )
+            if api_app.state.settings.model_enabled:
+                await run_in_threadpool(prediction_workers.start, api_app.state.settings.model_dir_path)
             if required_startup:
                 with service_context(api_app.state.auth.settings):
                     api_app.state.gpu_runtime_registry.preload_enabled()
@@ -254,6 +257,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # exit.  Stop heartbeats but let the broker reclaim only after
                 # the exact owner PID is gone.
                 await run_in_threadpool(residency_lease.abandon)
+            await run_in_threadpool(prediction_workers.stop)
             await run_in_threadpool(close_runtime_pools)
 
     app = FastAPI(title="PolyProp API", version="0.1.0", lifespan=lifespan)

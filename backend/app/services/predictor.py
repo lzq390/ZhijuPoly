@@ -4,6 +4,11 @@ from app.usage_context import usage_span
 
 import warnings
 from pathlib import Path
+from threading import Lock
+from time import monotonic_ns
+
+from app.services import prediction_queue as rf
+from app.services import prediction_workers
 
 import joblib
 import numpy as np
@@ -70,6 +75,8 @@ DESCRIPTOR_COUNT = len(DESCRIPTOR_FUNCS)
 FEATURE_CLIP_ABS = 1e6
 
 _model_cache: dict[str, object] = {}
+_model_load_locks = {name: Lock() for name in PROPERTY_MODELS}
+_fallback_load_lock = Lock()
 
 
 def _get_model_dir(model_dir: Path | None = None) -> Path:
@@ -107,25 +114,33 @@ def load_model(property_name: str, model_dir: Path | None = None):
     if cache_key in _model_cache:
         return _model_cache[cache_key]
 
-    if not model_path.exists():
-        raise ModelArtifactError(f"model file not found for '{property_name}': {model_path}")
+    with _model_load_locks.get(property_name, _fallback_load_lock):
+        if cache_key in _model_cache:
+            return _model_cache[cache_key]
+        if not model_path.exists():
+            raise ModelArtifactError(f"model file not found for '{property_name}': {model_path}")
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", InconsistentVersionWarning)
-        model = joblib.load(model_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", InconsistentVersionWarning)
+            model = joblib.load(model_path)
 
-    expected_features = getattr(model, "n_features_in_", None)
-    if expected_features is not None and int(expected_features) != DESCRIPTOR_COUNT:
-        raise ModelArtifactError(
-            "model feature size mismatch for "
-            f"'{property_name}': expected {DESCRIPTOR_COUNT}, got {expected_features}"
-        )
+        expected_features = getattr(model, "n_features_in_", None)
+        if expected_features is not None and int(expected_features) != DESCRIPTOR_COUNT:
+            raise ModelArtifactError(
+                "model feature size mismatch for "
+                f"'{property_name}': expected {DESCRIPTOR_COUNT}, got {expected_features}"
+            )
 
-    if not hasattr(model, "predict"):
-        raise ModelArtifactError(f"model artifact does not expose predict(): {model_path}")
+        if not hasattr(model, "predict"):
+            raise ModelArtifactError(f"model artifact does not expose predict(): {model_path}")
 
-    _model_cache[cache_key] = model
-    return model
+        if rf.prediction_queue is not None:
+            from sklearn.ensemble import RandomForestRegressor
+            # The shipped forests use n_jobs=-1. Bound parallelism across requests on shared portal CPUs.
+            if isinstance(model, RandomForestRegressor):
+                model.n_jobs = 1
+        _model_cache[cache_key] = model
+        return model
 
 
 def smiles_to_features(smiles: str) -> np.ndarray:
@@ -147,11 +162,22 @@ def smiles_to_features(smiles: str) -> np.ndarray:
     return _normalize_feature_vector(descriptor_values)
 
 
+def _predict_property(property_name: str, features: np.ndarray, model_dir: Path) -> tuple[float, int]:
+    model = load_model(property_name, model_dir)
+    started = monotonic_ns()
+    value = float(model.predict(features)[0])
+    return value, (monotonic_ns() - started) // 1_000_000
+
+
 def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None) -> dict[str, float]:
     if not properties:
         raise UnsupportedPredictionPropertyError("at least one property must be requested")
 
-    features = smiles_to_features(smiles)
+    directory = _get_model_dir(model_dir)
+    pool = prediction_workers.workers
+    if pool is not None and pool.model_dir != directory:
+        pool = None
+    features = pool.call(smiles_to_features, smiles) if pool is not None else smiles_to_features(smiles)
     available_properties = set(get_available_properties(model_dir))
     predictions: dict[str, float] = {}
     for property_name in properties:
@@ -159,15 +185,22 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
             raise UnsupportedPredictionPropertyError(
                 f"unsupported prediction property: {property_name}"
             )
-        model = load_model(property_name, model_dir)
-        with usage_span("predict"):
-            value = model.predict(features)[0]
-        predictions[property_name] = float(value)
+        if pool is None:
+            model = load_model(property_name, model_dir)
+            with usage_span("predict"):
+                predictions[property_name] = float(model.predict(features)[0])
+        else:
+            # Commit this property's admission before its actual numerical call; finish in the same owner context.
+            with usage_span("predict") as span:
+                value, elapsed_ms = pool.call(_predict_property, property_name, features, directory)
+                span.set_metrics({"execution_ms": elapsed_ms})
+                predictions[property_name] = value
 
     return predictions
 
 
-def predict(smiles: str, properties: list[str], model_dir: Path | None = None) -> dict[str, float]:
+def predict(smiles: str, properties: list[str], model_dir: Path | None = None, *,
+            slot: rf.Ticket | None = None) -> dict[str, float]:
     from app.task_control import admission, authorize_memory_start
     from app.auth.context import current_owner_id
     from fastapi import HTTPException
@@ -175,7 +208,17 @@ def predict(smiles: str, properties: list[str], model_dir: Path | None = None) -
     if len(smiles) > PrivateQuotaSettings.from_environment().prediction_smiles_characters:
         raise InvalidSmilesError("SMILES exceeds the prediction input limit")
     properties = list(dict.fromkeys(properties))
-    with admission("cpu"):
-        if not authorize_memory_start(current_owner_id()):
-            raise HTTPException(403, "Account disabled before execution")
-        return _predict_unbounded(smiles, properties, model_dir)
+    owner = current_owner_id()
+    queue = rf.prediction_queue
+    # HTTP has already waited asynchronously. Synchronous skill/query callers use the same FIFO.
+    local_slot = queue.register(owner) if queue is not None and slot is None else None
+    try:
+        if local_slot is not None:
+            queue.wait(local_slot)
+        with admission("cpu"):
+            if not authorize_memory_start(owner):
+                raise HTTPException(403, "Account disabled before execution")
+            return _predict_unbounded(smiles, properties, model_dir)
+    finally:
+        if local_slot is not None:
+            queue.release(local_slot)

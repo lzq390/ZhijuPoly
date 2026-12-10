@@ -270,3 +270,61 @@ def test_existing_guest_free_member_access_is_not_upgraded_by_counts(setup,monke
     if tier in {"guest","free"}:
         assert not capabilities(False)["prediction.use"]
         assert capabilities(False)["examples.view"]
+
+
+@pytest.mark.parametrize("action, status", [("cancel",409), ("logout",401), ("timeout",429)])
+def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action, status):
+    import time
+    from threading import Thread
+    from uuid import uuid4
+    from app.routers import predict
+    from app.services import prediction_queue as rf
+    from test_entitlement_http import OTHER
+
+    app, repo = setup
+    calls = mount_predict(app, monkeypatch)
+    original_login = str(uuid4())
+    still_logged_in = True
+    app.state.auth = SimpleNamespace(resolve=lambda _: {
+        "session_id":original_login, "user_id":OWNER, "must_change_password":False
+    } if still_logged_in else None)
+    @app.middleware("http")
+    async def test_context(request, call_next):
+        request.state.auth_token = "local-test"
+        return await call_next(request)
+    queue = rf.PredictionQueue(2, .5 if action == "timeout" else 5, workers=1)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(predict, "authorize_memory_start", lambda owner: True)
+    busy = queue.register("already-running")
+    request_id = uuid4()
+    url = f"/api/v1/predict/queue/{request_id}"
+    result = []
+    with TestClient(app) as client:
+        def submit():
+            with user_context(Identity(OWNER, original_login)):
+                result.append(client.post("/api/v1/predict", json={"smiles":"CC","properties":["Tg"]},
+                    headers={**KEY, "X-Prediction-Request-Id":str(request_id)}))
+        worker = Thread(target=submit)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 3
+            with user_context(Identity(OWNER, original_login)):
+                while client.get(url).json().get("state") != "queued":
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+            assert not repo.ops and not calls
+            with user_context(Identity(OTHER)):
+                assert client.get(url).json()["state"] == "idle"
+                assert client.delete(url).status_code == 409
+            if action == "cancel":
+                with user_context(Identity(OWNER, original_login)):
+                    assert client.delete(url).status_code == 200
+            elif action == "logout":
+                still_logged_in = False
+                queue.release(busy)
+            worker.join(4)
+            assert not worker.is_alive() and result[0].status_code == status
+            assert not calls and not repo.ops
+        finally:
+            queue.release(busy)
+            worker.join(5)

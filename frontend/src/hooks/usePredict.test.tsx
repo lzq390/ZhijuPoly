@@ -6,11 +6,11 @@ import type { PredictRequest, PredictResponse } from "../types";
 import { usePredict } from "./usePredict";
 
 const mocks = vi.hoisted(() => ({
-  predictSmiles: vi.fn()
+  predictSmiles: vi.fn(), predictionQueueStatus: vi.fn(), cancelQueuedPrediction: vi.fn()
 }));
 
 vi.mock("../services/api", () => ({
-  predictSmiles: mocks.predictSmiles
+  ...mocks
 }));
 
 const request: PredictRequest = {
@@ -71,6 +71,25 @@ describe("usePredict", () => {
     });
     expect(result.current.data).toEqual(secondData);
     expect(result.current.isLoading).toBe(false);
+  });
+
+  it("shows only the current prediction queue and explicitly cancels the waiting request", async () => {
+    const pending = deferred<PredictResponse>();
+    mocks.predictSmiles.mockReturnValue(pending.promise);
+    mocks.predictionQueueStatus.mockResolvedValue({state:"queued", position:4});
+    mocks.cancelQueuedPrediction.mockResolvedValue({state:"cancelled"});
+    const {result} = renderHook(() => usePredict());
+    let submitted!: Promise<unknown>;
+    act(() => { submitted = result.current.submit(request).catch(() => undefined); });
+    await waitFor(() => expect(result.current.position).toBe(4));
+    const [,signal,id] = mocks.predictSmiles.mock.calls[0];
+    expect(mocks.predictionQueueStatus).toHaveBeenCalledWith(id, signal);
+    await act(async () => { await result.current.cancelWaiting(); });
+    expect(mocks.cancelQueuedPrediction).toHaveBeenCalledExactlyOnceWith(id, signal);
+    expect(signal.aborted).toBe(false);
+    await act(async () => { pending.reject(new Error("已取消排队中的性质预测。")); await submitted; });
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.cancelled).toBe(true);
   });
 
   it("卸载时取消当前请求", async () => {

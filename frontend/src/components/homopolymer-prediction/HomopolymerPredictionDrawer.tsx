@@ -20,6 +20,10 @@ type HomopolymerPredictionDrawerProps = {
   hasAttempt: boolean;
   width: number;
   loading: boolean;
+  position?: number | null;
+  cancelled?: boolean;
+  cancelError?: string | null;
+  onCancelWaiting?: () => void;
   error: string | null;
   data: PredictResponse | null;
   snapshot: HomopolymerPredictionSnapshot | null;
@@ -39,6 +43,10 @@ export function HomopolymerPredictionDrawer({
   hasAttempt,
   width,
   loading,
+  position,
+  cancelled,
+  cancelError,
+  onCancelWaiting,
   error,
   data,
   snapshot,
@@ -52,8 +60,8 @@ export function HomopolymerPredictionDrawer({
     ? snapshot.properties.filter((property) => formatValue(data.predictions[property]) !== null).length
     : 0;
   const status = loading
-    ? "预测运行中"
-    : error
+    ? position ? "预测排队中" : "预测运行中"
+    : cancelled ? "已取消排队" : error
       ? "预测失败"
       : data && snapshot
         ? `${returnedCount} / ${snapshot.properties.length} 项已返回`
@@ -79,9 +87,17 @@ export function HomopolymerPredictionDrawer({
       {loading ? (
         <div className="np-sw-result-state">
           <span><LoaderCircle className="np-sw-spin" /></span>
-          <strong>正在计算所选性质</strong>
-          <p>模型正在生成当前结构的性质预测，请稍候。</p>
+          {position ? <>
+            <strong role="status">性质预测排队中，第 {position} 位</strong>
+            <button type="button" className="np-sw-secondary-button" onClick={onCancelWaiting}>取消排队</button>
+            {cancelError && <p role="alert">{cancelError}</p>}
+          </> : <>
+            <strong>正在计算所选性质</strong>
+            <p>模型正在生成当前结构的性质预测，请稍候。</p>
+          </>}
         </div>
+      ) : cancelled ? (
+        <div className="np-sw-result-state" role="status"><strong>已取消排队中的性质预测</strong></div>
       ) : error ? (
         <div className="np-sw-result-state is-danger">
           <span><TriangleAlert /></span>

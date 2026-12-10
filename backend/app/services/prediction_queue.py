@@ -1,0 +1,127 @@
+"""Bounded FIFO for synchronous RF predictions on the single-process scientific API."""
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from concurrent.futures import Future, TimeoutError
+from dataclasses import dataclass, field
+from os import getenv
+from threading import Lock
+from time import monotonic
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException, Request
+
+
+@dataclass(eq=False)
+class Ticket:
+    owner: str
+    request_id: UUID
+    submitted: float = field(default_factory=monotonic)
+    started: float | None = None
+    state: str = "queued"
+    notification: Future = field(default_factory=Future)
+
+
+class PredictionQueue:
+    def __init__(self, capacity: int, timeout: float, workers: int = 2):
+        self.capacity = capacity
+        self.timeout = timeout
+        self.workers = workers
+        self._pending: deque[Ticket] = deque()
+        self._owners: dict[str, Ticket] = {}
+        self._running = 0
+        self._lock = Lock()
+
+    def register(self, owner: str, request_id: UUID | None = None) -> Ticket:
+        with self._lock:
+            if owner in self._owners:
+                raise HTTPException(429, {"code":"user_capacity", "message":"本账号已有等待或运行中的性质预测。"})
+            if self._running >= self.workers and len(self._pending) >= self.capacity:
+                raise HTTPException(429, {"code":"channel_capacity", "message":"性质预测队列已满，请稍后重试。"})
+            ticket = Ticket(owner, request_id or uuid4())
+            self._owners[owner] = ticket
+            self._pending.append(ticket)
+            self._dispatch_locked()
+            return ticket
+
+    def _dispatch_locked(self) -> None:
+        while self._pending and self._running < self.workers:
+            ticket = self._pending.popleft()
+            now = monotonic()
+            if now - ticket.submitted >= self.timeout:
+                ticket.state = "timed_out"
+                del self._owners[ticket.owner]
+            else:
+                self._running += 1
+                ticket.state = "running"
+                ticket.started = now
+            ticket.notification.set_result(None)
+
+    def status(self, owner: str, request_id: UUID) -> dict:
+        with self._lock:
+            ticket = self._owners.get(owner)
+            if ticket is None or ticket.request_id != request_id:
+                return {"state":"idle"}
+            return {"state":ticket.state, "position":self._pending.index(ticket) + 1 if ticket.state == "queued" else 0}
+
+    def cancel(self, owner: str, request_id: UUID, state: str = "cancelled") -> bool:
+        with self._lock:
+            ticket = self._owners.get(owner)
+            if ticket is None or ticket.request_id != request_id or ticket.state != "queued":
+                return False
+            self._pending.remove(ticket)
+            del self._owners[owner]
+            ticket.state = state
+            ticket.notification.set_result(None)
+            return True
+
+    def _check_start(self, ticket: Ticket) -> None:
+        if not ticket.notification.done():
+            self.cancel(ticket.owner, ticket.request_id, "timed_out")
+        if ticket.state == "timed_out":
+            raise HTTPException(429, {"code":"prediction_queue_timeout", "message":"性质预测排队超时，请重试。"})
+        if ticket.state == "cancelled":
+            raise HTTPException(409, {"code":"prediction_cancelled", "message":"已取消排队中的性质预测。"})
+
+    def wait(self, ticket: Ticket) -> None:
+        try:
+            ticket.notification.result(timeout=max(0, self.timeout - (monotonic() - ticket.submitted)))
+        except TimeoutError:
+            pass
+        self._check_start(ticket)
+
+    async def wait_http(self, ticket: Ticket, request: Request) -> None:
+        # Wait on the HTTP event loop, leaving the ordinary API thread pool free for portal reads.
+        notification = asyncio.wrap_future(ticket.notification)
+        while not ticket.notification.done():
+            remaining = self.timeout - (monotonic() - ticket.submitted)
+            if remaining <= 0:
+                break
+            if await request.is_disconnected():
+                self.cancel(ticket.owner, ticket.request_id)
+                break
+            await asyncio.wait([notification], timeout=min(0.25, remaining))
+        self._check_start(ticket)
+
+    def release(self, ticket: Ticket) -> None:
+        with self._lock:
+            if self._owners.get(ticket.owner) is not ticket:
+                return
+            if ticket.state == "queued":
+                self._pending.remove(ticket)
+            else:
+                self._running -= 1
+            del self._owners[ticket.owner]
+            self._dispatch_locked()
+
+
+def configured_queue() -> PredictionQueue | None:
+    capacity = int(getenv("RF_PREDICTION_QUEUE_CAPACITY", "0"))
+    timeout = float(getenv("RF_PREDICTION_QUEUE_TIMEOUT_SECONDS", "30"))
+    if not 0 <= capacity <= 64 or not 0 < timeout <= 300:
+        raise ValueError("Invalid RF prediction queue capacity or timeout")
+    return PredictionQueue(capacity, timeout) if capacity else None
+
+
+prediction_queue = configured_queue()

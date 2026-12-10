@@ -123,6 +123,8 @@ class PredictResponse(BaseModel):
 
     predictions: dict[str, float]
     query_time_ms: float = Field(ge=0.0)
+    queue_wait_ms: float | None = Field(default=None, ge=0.0)
+    execution_ms: float | None = Field(default=None, ge=0.0)
 
 
 class Structure2DRequest(BaseModel):

@@ -5,6 +5,7 @@ here, and quota state never changes the native execution/resource guards.
 """
 from __future__ import annotations
 from functools import wraps, partial
+from contextlib import AsyncExitStack
 from io import BytesIO
 import hashlib
 import inspect
@@ -150,7 +151,7 @@ async def _call(repository, name, **values):
     return await run_in_threadpool(partial(getattr(repository, name), **values))
 
 
-def entitled_sync(module):
+def entitled_sync(module, *, prepare=None):
     """Wrap a typed FastAPI endpoint, inside validation and existing authentication."""
     def decorate(function):
         hints = get_type_hints(function)
@@ -163,11 +164,15 @@ def entitled_sync(module):
             return await run_in_threadpool(function, *args, **kwargs)
         @wraps(function)
         async def wrapped(*args, **kwargs):
-            if not core.enabled():
+            enabled = core.enabled()
+            if not enabled and prepare is None:
                 return await invoke(*args, **kwargs)
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             arguments = bound.arguments
+            if not enabled:
+                async with prepare(arguments["request"], arguments):
+                    return await invoke(*args, **kwargs)
             if module == "query" and arguments["request_body"].match_mode != "property":
                 return await invoke(*args, **kwargs)
             request = arguments.get("request")
@@ -178,6 +183,7 @@ def entitled_sync(module):
             if repository is None:
                 raise HTTPException(503, detail={"code": "usage_entitlements_unavailable"})
             key = request_idempotency_key(request)
+            preparation = AsyncExitStack()
             operation = None
             execution_started = False
             body = {}
@@ -196,6 +202,9 @@ def entitled_sync(module):
                 except ValueError as exc:
                     raise HTTPException(422, detail={"code": "usage_specification_exceeded",
                                                     "message": "Task exceeds its permitted specification."}) from exc
+                # Queued local work owns no quota or executor while it waits. A replay above never queues.
+                if prepare is not None:
+                    await preparation.enter_async_context(prepare(request, arguments))
                 reserved = await _call(repository, "reserve", owner_user_id=owner, module=module,
                     idempotency_key=key, request_fingerprint=fingerprint,
                     policy_version=policy["version"], spec=spec)
@@ -220,6 +229,7 @@ def entitled_sync(module):
                 execution_started = True
                 try:
                     result = await invoke(*args, **kwargs)
+                    await preparation.aclose()
                 except HTTPException as exc:
                     if module == "online_knowledge" and exc.status_code >= 500:
                         with anyio.CancelScope(shield=True):
@@ -308,6 +318,7 @@ def entitled_sync(module):
                             pass  # Last durable state keeps the reservation held.
                 raise
             finally:
+                await preparation.aclose()
                 upload = arguments.get("image")
                 if upload is not None:
                     await upload.close()
