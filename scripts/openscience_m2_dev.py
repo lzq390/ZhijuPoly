@@ -525,7 +525,10 @@ def run_stack(args, stack):
         write_atomic(identifier, uuid4().hex.encode(), 0o600)
     deploy = UUID(identifier.read_text()).hex
     # Refuse port collisions before starting dependencies or claiming workspace lifecycles.
-    for port in (parent_url.port, agent_url.port, authority_port, frontend_port):
+    ports = [parent_url.port, agent_url.port, authority_port]
+    if platform is None:
+        ports.append(frontend_port)
+    for port in ports:
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", port))
