@@ -214,6 +214,7 @@ def create_app():
 
         def infer():
             started = time.monotonic()
+            ended_with_eos = None
             try:
                 with torch.inference_mode():
                     cached = public_prefix.for_request(ids) if public_prefix else {}
@@ -248,9 +249,9 @@ def create_app():
             finally:
                 if queued:
                     logging.getLogger("uvicorn.error").info(
-                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d",
+                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d eos=%s",
                         hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], stopped.is_set(),
-                        (time.monotonic() - started) * 1000,
+                        (time.monotonic() - started) * 1000, ended_with_eos,
                     )
                 slots.release()
                 emit(None)

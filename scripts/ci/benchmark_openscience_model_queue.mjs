@@ -329,19 +329,29 @@ async function history(a) {
         const started = users[0]?.info.time?.created,
           finished = last?.info.time?.completed;
         const turn = users[0]?.info.id;
-        const rendered = turn
-          ? document.querySelector(
-              '[data-message-id="' + CSS.escape(turn) + '"] [data-slot="session-turn-markdown"]',
-            )
-          : null;
-        const renderedMatches = Boolean(
-          rendered?.getClientRects().length && rendered.innerText.trim() === body.trim(),
+        // Native builds may place the group on the initiating user or its assistant message.
+        const candidates = [turn, last?.info.id]
+          .filter(Boolean)
+          .flatMap((id) => [
+            ...document.querySelectorAll(
+              '[data-message-id="' + CSS.escape(id) + '"] [data-slot="session-turn-markdown"]',
+            ),
+          ])
+          .filter((node) => node.getClientRects().length);
+        const text = body.trim();
+        const renderedMatches = Boolean(text && candidates.some((node) => node.innerText.trim() === text));
+        const matches = [...(window.__npLocalModelObservation?.turns.values() ?? [])].filter(
+          (item) => item.text === text,
         );
-        const observed = window.__npLocalModelObservation?.turns.get(turn);
-        const finalVisible =
-          renderedMatches && observed?.text === body.trim() ? observed.last_text_epoch_ms : null;
+        const finalVisible = renderedMatches && matches.length === 1 ? matches[0].last_text_epoch_ms : null;
         return {
           rendered_matches: renderedMatches,
+          rendered_whitespace_matches: Boolean(
+            text &&
+            candidates.some(
+              (node) => node.innerText.trim().replace(/\s+/g, " ") === text.replace(/\s+/g, " "),
+            ),
+          ),
           final_visible_epoch_ms: finalVisible,
           complete_visible_epoch_ms: finished && finalVisible ? Math.max(finished, finalVisible) : null,
           first_visible_epoch: window.__npLocalModelObservation?.first ?? null,
@@ -522,16 +532,24 @@ try {
       actors.map(async (a) => [
         a.tag,
         await a.f
-          .evaluate(() => {
+          .evaluate(async () => {
             const seen = window.__npLocalModelObservation;
             return {
               first_visible_epoch_ms: seen?.first ?? null,
               readable_visible_epoch_ms: seen?.readable ?? null,
               renders: seen
-                ? [...seen.turns.values()].map((v) => ({
-                    last_text_epoch_ms: v.last_text_epoch_ms,
-                    characters: v.text.length,
-                  }))
+                ? await Promise.all(
+                    [...seen.turns.values()].map(async (v) => ({
+                      last_text_epoch_ms: v.last_text_epoch_ms,
+                      characters: v.text.length,
+                      text_sha256: Array.from(
+                        new Uint8Array(
+                          await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v.text)),
+                        ),
+                        (n) => n.toString(16).padStart(2, "0"),
+                      ).join(""),
+                    })),
+                  )
                 : [],
             };
           })
