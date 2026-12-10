@@ -129,3 +129,60 @@ if test -S "$sock"; then rm "$sock"; fi
 ```
 
 重新开站继续使用 `--resume`。同一归档和工作区的磁盘身份及 inode 均受核验。
+
+## 本机完整平台部署
+
+完整站使用上文同一套二十一户登记、卷、授权数据库和 TLS 证书。门户监听 `https://app.capacity20-m6.test:19260`，隔离工作区监听 `https://agent.capacity20-m6.test:19261`，两个名称均指向本机 `127.0.0.1`。浏览器入口和接口测试都应使用这两个证书名称。
+
+启动参数 `--platform-dir /data/lzq/nexpoly-m6-twenty-local-20261209/platform` 将生产构建的 NexPoly SPA、完整业务 API 和逐次复核权益的原生工作区放到同一门户。该目录归站点操作员所有，模式为 `0700`。持久路径的约定如下。
+
+| 相对路径 | 用途 |
+| --- | --- |
+| `www/index.html` 和 `www/assets/` | 同一隔离提交的门户生产构建和 Ketcher 静态资源 |
+| `pg/.s.PGSQL.5432` | 本站 PostgreSQL Unix socket，完整 API 只读挂载目录到 `/m2pg` |
+| `ipc/server.sock` | 完整业务 API 的受限 Unix socket，由完整 API 创建 |
+
+Nginx 将 `/api/v1/auth/` 和 `POST /api/v1/openscience/workspace-ticket` 转到本站授权服务。其余 `/api/` 和 `/health` 转到完整 API。`/internal` 和 `/internal/` 在门户返回 404。两个服务使用相同数据库与登录 cookie。普通业务的权限检查继续由各模块执行。工作区票据和路由仍沿用逐次权益复核。
+
+重建门户时使用整份隔离分支源码和锁文件安装的 Node 依赖（构建还读入仓库顶层 `polymer_md/` 和 `backend/tests/fixtures/`）。在该源码的 `frontend/` 中运行以下命令。将输出 `dist/` 作为完整的一次发布保存为 `www/`。在新目录构建可避免静态文件写入中断正在运行的站点。
+
+```bash
+VITE_OPENSCIENCE_PER_USER=true VITE_OPENSCIENCE_REUSE_FRAME=true \
+VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL=true VITE_OPENSCIENCE_WAIT_AT_LOGIN=true OPENSCIENCE_M6_LOCAL_FONTS=1 \
+VITE_OPENSCIENCE_ROUTER_URL=https://agent.capacity20-m6.test:19261/ \
+VITE_API_BASE_URL=/api/v1 VITE_SERVER_MONITORING_ENABLED=false \
+npm run build -- --mode m2
+```
+
+开启 `VITE_OPENSCIENCE_WAIT_AT_LOGIN` 后，新登录且有助手权益的会员会看到“正在准备智能助手”。工作区在自己已获授权的页面内核对编辑器和会话列表后，带当前页面与本次随机挑战值通知门户；门户才显示已登录账号。打开和返回工作区仍会重新复核授权。用户可选择先使用其他模块，准备失败时可在助手页重试。普通会员的登录边界验收使用真实点击与键盘输入。以下命令以二十个独立浏览器上下文同步提交登录，每户一看到自己的账号便点击助手：
+
+```bash
+node scripts/ci/verify_openscience_login_completion.mjs --state "$station/site" --users 20 \
+  --output "$out/login-boundary-20.json"
+```
+
+本机完整站使用 `--m3-adapters --m4`、已钉扎的网关镜像和已校验的 Qwen2.5-7B 本地权重。Qwen worker 无外部网络和 GPU 设备，限额为 4 CPU、22 GiB；其模型生成耗时与页面首次可交互耗时分别计量。另有独立的 PolyTAO 和逆合成适配器。既有 A/B 和旧二十户验收记录使用的 DeepSeek 模型路径见上文的原验收命令。
+
+本机已将以下用户级服务装在 `~/.config/systemd/user/` 中，登录用户启用 linger。持久门户单元属于 `default.target`，依赖原配额 VM/存储中继和水位接收器。部署当天的门户与接收器由同名的活动临时单元接管，持久单元供下一次启动使用。活动记录位于 `$station/current-live/`。
+
+```bash
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user status nexpoly-capacity20-site-dec09.service nexpoly-capacity20-oncall-dec09.service
+station="$HOME/.local/state/nexpoly-m6-twenty-local-20261209"
+curl --fail --silent --show-error --noproxy '*' --cacert "$station/site/tls.crt" \
+  --resolve app.capacity20-m6.test:19260:127.0.0.1 https://app.capacity20-m6.test:19260/health
+```
+
+门户重启后，`nexpoly-capacity20-storage-dec09.service` 的辅助脚本使用原 SSH 配置核验已有 VM，必要时从原介质恢复。门户的启动后检查会重新采样三十二 GiB 阻写、三十六 GiB 恢复阈值。本站配置 `TimeoutStopSec=15min` 给 20 个驻留工作区逐个保存并回收实例。应用重启后先核对业务 API、门户和工作区主管的状态，再确认 20 户预热完成。
+
+科研数据、业务 API 及计算服务使用数据盘上的站点配置。使用已有持久卷恢复时，先启动上述隔离站，再在以下目录依次恢复已发布的科研表和配套服务。本机操作手册 `platform-operations.md` 记录了镜像、资产版本、独立挂载和每个服务的健康检查。
+
+```bash
+cd /data/lzq/nexpoly-m6-twenty-local-20261209/platform
+python3 station_platform.py restore
+python3 enable_pmd.py
+bash start_analysis.sh
+python3 enable_literature.py
+python3 station_platform.py start
+```

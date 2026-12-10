@@ -154,6 +154,7 @@ function IdentityWorkspace({
   localOnly,
   prepareAtLogin
 }: AgentWorkspaceHomePageProps & { localOnly: boolean; prepareAtLogin: boolean }) {
+  const auth = useAuth();
   const [draft, setDraft] = useState("");
   const [opened, setOpened] = useState(false);
   // A retained document must also reconfirm on browser Back or a direct module
@@ -184,7 +185,8 @@ function IdentityWorkspace({
         key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
         url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined}
         homeRequest={reusable ? (prepareAtLogin ? entry.serial : reloadKey) : undefined} iframeRef={iframeRef}
-        onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable} /> : workspaceUrl ? <iframe
+        onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable}
+        onLoginPreparation={auth?.finishWorkspaceLogin} /> : workspaceUrl ? <iframe
         key={reloadKey}
         ref={iframeRef}
         onLoad={onLoad}

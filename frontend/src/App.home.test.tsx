@@ -179,7 +179,10 @@ describe("智聚万物首页", () => {
 
   it.each(["commit", "redirect", "switchAccount"])("十户签票与离场动画重叠，提交前的处理为 %s", async action => {
     const {fetch, submitted, switchAccount} = renderPrivateResearchTools("true", true);
-    const assistant = await screen.findByRole("button", {name:"智能助手"});
+    // The asynchronous session check mounts App under StrictMode. Let its
+    // initial effect cleanup and replay finish before starting a real exit.
+    await act(async () => {});
+    const assistant = screen.getByRole("button", {name:"智能助手"});
     const content = document.querySelector<HTMLElement>('[data-module-content="researchTools"]')!;
     const animation = {cancel: vi.fn(), onfinish: null as (() => void) | null};
     content.animate = vi.fn(() => animation as unknown as Animation);

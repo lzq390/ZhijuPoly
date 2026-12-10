@@ -12,11 +12,13 @@ type Props = {
   onLoad?: () => void;
   onVerified?: () => void;
   onUnavailable?: () => void;
+  onLoginPreparation?: (ready: boolean) => void;
 };
 
 export const privateWorkspaceEnabled = () => import.meta.env.VITE_OPENSCIENCE_PER_USER === "true";
 export const reusePrivateWorkspace = () => privateWorkspaceEnabled() && import.meta.env.VITE_OPENSCIENCE_REUSE_FRAME === "true";
 export const preloadWorkspaceAtLogin = () => reusePrivateWorkspace() && import.meta.env.VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL === "true";
+export const waitForWorkspaceAtLogin = () => preloadWorkspaceAtLogin() && import.meta.env.VITE_OPENSCIENCE_WAIT_AT_LOGIN === "true";
 
 function browserGroup(signal: AbortSignal) {
   return withAuthMutationLock(async () => {
@@ -54,7 +56,7 @@ export function prepareWorkspaceTicket() {
 
 export type PreparedWorkspaceTicket = ReturnType<typeof prepareWorkspaceTicket>;
 
-export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onLoad, onVerified, onUnavailable }: Props) {
+export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onLoad, onVerified, onUnavailable, onLoginPreparation }: Props) {
   const reusable = homeRequest !== undefined;
   const frame = useRef<HTMLIFrameElement | null>(null);
   const [name] = useState(() => "nexpoly-agent-" + randomId());
@@ -69,6 +71,8 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
   unavailable.current = onUnavailable;
   const verified = useRef(onVerified);
   verified.current = onVerified;
+  const loginPreparation = useRef(onLoginPreparation);
+  loginPreparation.current = onLoginPreparation;
   const verifyLoadedFrame = useRef<() => void>(() => {});
   useEffect(() => {
     let controller = new AbortController();
@@ -77,6 +81,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
     let context = "";
     let released = false;
     let visibilityNonce = "";
+    let preparationNonce = "";
     let checkingRequest = currentHomeRequest.current;
     let lastHomeRequest = checkingRequest;
     let active = true;
@@ -89,6 +94,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       setError(message);
       setCleanupUrl("");
       unavailable.current?.();
+      loginPreparation.current?.(false);
     };
     const timedOut = () => fail("工作区启动超时，请重试。");
     let timeout = window.setTimeout(timedOut, 60_000);
@@ -96,8 +102,18 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
       if (!active || !frame.current || event.origin !== origin || event.source !== frame.current.contentWindow) return;
       const data = event.data;
       if (!data || typeof data !== "object") return;
+      if (context && data.page_context === context && preparationNonce && data.nonce === preparationNonce &&
+          (data.type === "nexpoly:openscience:login-prepared" || data.type === "nexpoly:openscience:login-unavailable")) {
+        preparationNonce = "";
+        if (!document.hidden) loginPreparation.current?.(data.type === "nexpoly:openscience:login-prepared");
+        return;
+      }
       if (context && data.type === "nexpoly:openscience:verified" && data.page_context === context &&
           visibilityNonce && data.nonce === visibilityNonce && checkingRequest === currentHomeRequest.current && !document.hidden) {
+        if (!cleanupOnly && loginPreparation.current && !preparationNonce) {
+          preparationNonce = visibilityNonce;
+          frame.current.contentWindow?.postMessage({type:"nexpoly:openscience:prepare-login",page_context:context,nonce:preparationNonce},origin);
+        }
         visibilityNonce = "";
         clearTimeout(timeout);
         if (!cleanupOnly) {
@@ -119,6 +135,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
         target.searchParams.set("np_page", context);
         setCleanupUrl(target.href);
         unavailable.current?.();
+        loginPreparation.current?.(false);
         return;
       }
       if (data.type === "nexpoly:openscience:error") {
@@ -139,6 +156,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
     }
     const conceal = () => {
       visibilityNonce = "";
+      preparationNonce = "";
       if (reusable) setConfirmedRequest(null);
       unavailable.current?.();
     };
@@ -153,6 +171,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, onL
     const pageHide = (event: PageTransitionEvent) => { conceal(); if (!event.persisted) release(); };
     const verify = () => {
       if (!active || !context || document.hidden) return;
+      preparationNonce = "";
       visibilityNonce = randomId();
       checkingRequest = currentHomeRequest.current;
       if (!cleanupOnly && checkingRequest !== lastHomeRequest) {

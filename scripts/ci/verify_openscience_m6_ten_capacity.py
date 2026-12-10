@@ -144,13 +144,20 @@ def isolated(state, active=10):
     stack = read(state / "running.json")
     reg = read(Path(stack["registry"]) / "registry.json")
     source = read(SOURCE / "ws/registry.json")
-    live = read(SOURCE / "site/running.json")
+    # A stopped source retains its deployment identity. Its process liveness
+    # must not be required to inspect or close this independently enrolled site.
+    source_deployment = (SOURCE / "site/deployment").read_text().strip()
+    try:
+        source_live = read(SOURCE / "site/running.json")
+    except FileNotFoundError:
+        source_live = None
     require(stack.get(profile_key) is True and all(not stack.get(key) for key in
             {"capacity_five", "capacity_ten", "capacity_twenty"} - {profile_key})
             and stack["state_dir"] == str(state) and (state / "deployment").read_text().strip() == stack["deployment"]
             and stack["environment"] == "deploy-m6" and stack["parent"] == profile["parent"]
-            and stack["agent"] == profile["agent"] and stack["deployment"] != live["deployment"]
-            and stack["pg"] != live["pg"] and reg["deployment"] != source["deployment"],
+            and stack["agent"] == profile["agent"] and re.fullmatch("[a-f0-9]{32}", source_deployment)
+            and (source_live is None or (source_live["deployment"] == source_deployment and stack["pg"] != source_live["pg"]))
+            and stack["deployment"] != source_deployment and reg["deployment"] != source["deployment"],
             "Expected a separate capacity site, database and registry")
     require(reg["max_active"] == active and reg["format"] == 5 and reg["capacity"] == limits(source, active)
             and (active != 20 or reg.get("memory_profile") == "interactive")
@@ -167,53 +174,69 @@ def isolated(state, active=10):
     return stack, reg
 
 
-@contextmanager
-def browser_gate(stack, reg, active=10):
+def capacity_admission(stack, reg, active, enabled=None, *, require_change=False):
+    """Read or change this station's admission while holding its deployment lock."""
     profile_name(active)
-    # A locked, exact roster on the attested capacity site database is the only row eligible for this drill.
-    # Opening from false and returning to false also prevents two operators sharing an open trial.
     pg = pg_target(stack)
     roster = {m["user_id"]: m["workspace_user_id"] for m in stack["members"]}
     expected = {v["user_id"]: v["user_id"] for v in reg["candidate_owners"].values()}
     require(len(stack["members"]) == active + 1 and roster == expected, "Candidate bindings differ from its registry")
-    enabled, = query(pg, "SELECT to_json(enabled) FROM openscience_m2.environments WHERE environment='deploy-m6';",
-                     {}, "nexpoly_deploy_m6")
-    require(enabled is False, "The capacity round can open only a previously closed gate")
+    if enabled is None:
+        row, = query(pg, """
+SELECT jsonb_build_object('changed', false, 'enabled', e.enabled,
+    'roster_matches', (SELECT jsonb_object_agg(user_id::text, workspace_user_id) = :'spec'::jsonb
+                       FROM openscience_m2.workspace_bindings WHERE environment=e.environment AND enabled))
+FROM openscience_m2.environments e WHERE environment='deploy-m6';
+""", roster, "nexpoly_deploy_m6")
+        require(type(row["enabled"]) is bool and row["roster_matches"] is True,
+                "Missing station policy or mismatched enrolled roster")
+        return row
     sql = """
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='12s';
-SELECT 1 FROM openscience_m2.environments WHERE environment='deploy-m6' FOR UPDATE;
-SELECT 1 FROM openscience_m2.workspace_bindings WHERE environment='deploy-m6' ORDER BY user_id FOR SHARE;
-WITH changed AS (
-    UPDATE openscience_m2.environments SET enabled=:'next'::boolean
-    WHERE environment='deploy-m6' AND enabled <> :'next'::boolean
-      AND (NOT :'next'::boolean OR
-        (SELECT jsonb_object_agg(user_id::text, workspace_user_id) FROM openscience_m2.workspace_bindings
-         WHERE environment='deploy-m6' AND enabled)=:'roster'::jsonb)
-    RETURNING enabled)
-SELECT jsonb_build_object('changed',count(*),'enabled',bool_or(enabled)) FROM changed;
+LOCK TABLE openscience_m2.environments IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE openscience_m2.workspace_bindings IN SHARE MODE;
+WITH roster AS (
+    SELECT jsonb_object_agg(user_id::text, workspace_user_id) = :'roster'::jsonb AS matches
+    FROM openscience_m2.workspace_bindings WHERE environment='deploy-m6' AND enabled
+), changed AS (
+    UPDATE openscience_m2.environments SET enabled=NULLIF(:'next','')::boolean
+    WHERE environment='deploy-m6' AND enabled <> NULLIF(:'next','')::boolean
+      AND (NULLIF(:'next','')::boolean IS FALSE OR (SELECT matches FROM roster))
+    RETURNING enabled
+)
+SELECT jsonb_build_object('changed', EXISTS(SELECT 1 FROM changed),
+    'enabled', COALESCE((SELECT enabled FROM changed),
+                        (SELECT enabled FROM openscience_m2.environments WHERE environment='deploy-m6')),
+    'roster_matches', (SELECT matches FROM roster));
 COMMIT;
 """
-    def switch(enabled):
-        command = ('export PGHOST=/m2pg PGUSER=m2_admin PGPASSWORD="$(cat /admin-pw)"; '
-                   'exec psql -XqAt -v ON_ERROR_STOP=1 -d nexpoly_deploy_m6 -v "next=$1" -v "roster=$2"')
-        proc = subprocess.run(["docker", "exec", "-i", pg, "sh", "-ec", command, "capacity-gate",
-                               "true" if enabled else "false", json.dumps(roster)],
-                              input=sql, capture_output=True, text=True, check=True, timeout=30)
-        row = json.loads(proc.stdout.splitlines()[-1])
-        if enabled:
-            require(row == {"changed": 1, "enabled": True}, "The trial roster or gate changed before admission")
-        else:
-            require(row in ({"changed": 1, "enabled": False}, {"changed": 0, "enabled": None}),
-                    "Cannot confirm closure of the capacity gate")
+    command = ('export PGHOST=/m2pg PGUSER=m2_admin PGPASSWORD="$(cat /admin-pw)"; '
+               'exec psql -XqAt -v ON_ERROR_STOP=1 -d nexpoly_deploy_m6 -v "next=$1" -v "roster=$2"')
+    requested = str(enabled).lower()
+    result = subprocess.run(["docker", "exec", "-i", pg, "sh", "-ec", command, "capacity-gate", requested,
+                             json.dumps(roster)], input=sql, capture_output=True, text=True, check=True, timeout=30)
+    row = json.loads(result.stdout.splitlines()[-1])
+    require(type(row["enabled"]) is bool, "Missing station admission policy")
+    if enabled is not False:
+        require(row["roster_matches"] is True, "The enrolled roster differs from the attested station")
+    if enabled is not None:
+        require(row["enabled"] is enabled and (row["changed"] or not require_change), "Admission did not change as requested")
+    return row
 
-    # The caller holds the local round lock. Close even if the commit succeeded but its reply was lost.
+
+@contextmanager
+def browser_gate(stack, reg, active=10):
+    pg = pg_target(stack)
+    enabled, = query(pg, "SELECT to_json(enabled) FROM openscience_m2.environments WHERE environment='deploy-m6';",
+                     {}, "nexpoly_deploy_m6")
+    require(enabled is False, "The capacity round requires a closed gate")
     try:
-        switch(True)
+        capacity_admission(stack, reg, active, True, require_change=True)
         yield
     finally:
-        switch(False)
+        capacity_admission(stack, reg, active, False)
 
 
 def cold(args):

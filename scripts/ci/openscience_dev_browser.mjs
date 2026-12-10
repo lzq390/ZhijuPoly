@@ -67,9 +67,10 @@ export async function developmentBrowser(state, stack, additional = [], {loopbac
     const profile = browserProfile(site.stack);
     assert.ok(profile && site.stack.parent === profile.parent && site.stack.agent === profile.agent);
     origins.push(profile.parent, profile.agent);
-    const cert = new X509Certificate(await readFile(resolve(site.state, "tls.crt")));
+    const file = site.stack.platform_server_tls ? "portal-chain.pem" : "tls.crt";
+    const cert = new X509Certificate(await readFile(resolve(site.state, file)));
     for (const origin of [profile.parent, profile.agent]) assert.ok(cert.checkHost(new URL(origin).hostname));
-    pins.push(createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64"));
+    pins.push(createHash("sha256").update(cert.publicKey.export({type:"spki",format:"der"})).digest("base64"));
   }
   assert.equal(new Set(origins).size, origins.length);
   assert.equal(new Set(pins).size, pins.length);
@@ -126,7 +127,13 @@ function siteControls(state, stack) {
       p.waitForResponse((r) => r.url() === parent + "/api/v1/auth/login" && r.status() === 200),
       form.getByRole("button", { name: "登录", exact: true }).click(),
     ]);
-    await sidebar.getByRole("button", { name: "账号菜单：" + user, exact: true }).waitFor();
+    const account = sidebar.getByRole("button", { name: "账号菜单：" + user, exact: true });
+    if (stack.platform_dir && stack.capacity_twenty && index === members.length - 1) {
+      const unavailable = p.getByText("智能助手暂时未就绪", {exact:true});
+      await Promise.race([account.waitFor(), unavailable.waitFor()]);
+      if (await unavailable.isVisible()) await p.getByRole("button", {name:"先使用其他功能"}).click();
+    }
+    await account.waitFor();
     authorizedContexts.push(p);
     return p.evaluate(async () => {
       const { session_id, user } = await (await fetch("/api/v1/auth/session")).json();

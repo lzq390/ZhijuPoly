@@ -6,6 +6,7 @@ interface ImportMetaEnv {
   readonly VITE_AGENT_WORKSPACE_URL?: string;
   readonly VITE_OPENSCIENCE_PER_USER?: string;
   readonly VITE_OPENSCIENCE_REUSE_FRAME?: string;
+  readonly VITE_OPENSCIENCE_WAIT_AT_LOGIN?: string;
   readonly VITE_OPENSCIENCE_ROUTER_URL?: string;
   readonly VITE_SUBSCRIPTION_ENABLED?: string;
   readonly VITE_REGISTRATION_ENABLED?: string;

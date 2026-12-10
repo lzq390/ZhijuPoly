@@ -10,6 +10,40 @@ const origin = "https://agent.example.test";
 const ticket = () => Response.json({ ticket: "ticket", handoff_id: "current", exchange_url: origin + "/_nexpoly/auth/exchange" });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); issue.mockReset(); localStorage.clear(); });
 
+it("releases login preparation only for the verified frame, page and current challenge", async () => {
+  issue.mockResolvedValue(ticket());
+  const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+  const prepared = vi.fn();
+  render(<PrivateAgentFrame url={origin} homeRequest={0} onLoginPreparation={prepared} />);
+  const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+  const tell = (data: object, from = origin, source = frame.contentWindow) =>
+    fireEvent(window, new MessageEvent("message", {origin:from, source, data}));
+  await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+  tell({type:"nexpoly:openscience:ready", handoff_id:"current", page_context:"page"});
+  const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+  fireEvent.load(frame);
+  const challenge = post.mock.calls.at(-1)![0];
+  tell({type:"nexpoly:openscience:verified",page_context:"page",nonce:challenge.nonce});
+  expect(post.mock.calls.at(-1)![0].type).toBe("nexpoly:openscience:prepare-login");
+  expect(prepared).not.toHaveBeenCalled();
+  const ready = {type:"nexpoly:openscience:login-prepared",page_context:"page",nonce:challenge.nonce};
+  tell({...ready,nonce:"different"});
+  tell({...ready,page_context:"different"});
+  tell(ready,"https://other.test");
+  tell(ready,origin,window);
+  // A new load requires its own successful recheck and preparation.
+  fireEvent.load(frame);
+  const latest = post.mock.calls.at(-1)![0];
+  expect(latest.type).toBe("nexpoly:openscience:recheck");
+  tell(ready);
+  tell({type:"nexpoly:openscience:verified",page_context:"page",nonce:latest.nonce});
+  tell(ready);
+  expect(prepared).not.toHaveBeenCalled();
+  tell({...ready,nonce:latest.nonce});
+  tell({...ready,nonce:latest.nonce});
+  expect(prepared).toHaveBeenCalledExactlyOnceWith(true);
+});
+
 it("navigates only after the expected window, source and handoff agree, and clears a revoked frame", async () => {
   issue.mockResolvedValue(ticket());
   const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {

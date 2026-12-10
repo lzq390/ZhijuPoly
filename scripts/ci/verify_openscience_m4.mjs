@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { checkColourAnswer, plainReply } from "./openscience_plain_answer.mjs";
@@ -61,6 +62,9 @@ async function client(tag) {
   const identity = await login(page, name, tag);
   assert.equal(identity.user_id, member.user_id);
   profiles.push({ page, name });
+  if (stack.capacity_twenty) {
+    await page.locator(".np-sidebar-desktop").getByRole("button", { name: "智能助手", exact: true }).click();
+  }
   const frame = await workbench(page);
   const marker = "lab" + randomUUID().replaceAll("-", "");
   const content = ["Private notebook.", "Experiment " + common + ".", "Specimen " + marker + ".", ""].join(
@@ -449,14 +453,19 @@ async function infer(user) {
   };
 }
 async function usage(user, other) {
-  const result = await request(user, "/openscience-api/m4/model/usage");
-  assert.equal(result.status, 200);
-  const { records } = result.value;
-  assert.ok(records.every((row) => row.owner_id === user.user_id));
-  assert.ok(!records.some((row) => row.workspace_session === other.conversation));
-  const own = records.filter(
-    (row) => row.workspace_session === user.conversation && row.turn_id === user.turn,
-  );
+  let own;
+  const deadline = Date.now() + 285000;
+  // The UI can show the final answer while the model is still generating its session title.
+  do {
+    const result = await request(user, "/openscience-api/m4/model/usage");
+    assert.equal(result.status, 200);
+    const { records } = result.value;
+    assert.ok(records.every((row) => row.owner_id === user.user_id));
+    assert.ok(!records.some((row) => row.workspace_session === other.conversation));
+    own = records.filter(row => row.workspace_session === user.conversation && row.turn_id === user.turn);
+    if (!own.some(row => row.state === "reserved")) break;
+    await sleep(1000);
+  } while (Date.now() < deadline);
   const workspace = bindings[user.workspaceUser].workspace_id;
   const credential = await readFile(resolve(stack.registry, workspace, "secret/token"));
   const generationFingerprint = digest(digest(credential));

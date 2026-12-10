@@ -56,6 +56,19 @@ def file(path, content, mode=0o600):
     path.chmod(mode)
 
 
+def install_login_preparation(web):
+    # This release loads the theme script synchronously before the workspace bundle.
+    # Extend only the complete station's private UI copy and keep the pinned upstream bytes.
+    theme = web / "openscience-theme-preload.js"
+    marker = b"\n// NexPoly isolated login preparation\n"
+    original = theme.read_bytes().split(marker, 1)[0]
+    if hashlib.sha256(original).hexdigest() != "72fdb9ad513c9411991c08261cb2b461d8b76f045946f83f335ab7610194582c":
+        raise ValueError("Unrecognized OpenScience UI release for login preparation")
+    script = original + marker + (OPS / "login-ready.js").read_bytes()
+    if theme.read_bytes() != script:
+        write_atomic(theme, script, 0o644)
+
+
 def secret(path, *, pg=False):
     if not path.exists():
         file(path, secrets.token_urlsafe(40) + "\n", 0o444 if pg else 0o600)
@@ -367,12 +380,55 @@ def deployment_workspaces(root, deployment, members, *, attest_storage):
         return rows
 
 
+def platform_server_tls(state, hosts):
+    """Issue a server leaf so desktop browsers can trust the local station CA."""
+    ca, ca_key = state / "tls.crt", state / "tls.key"
+    chain, key = state / "portal-chain.pem", state / "portal-server.key"
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if chain.exists() and key.exists():
+        valid_chain = all(subprocess.run(args, **quiet).returncode == 0 for args in [
+            ["openssl", "x509", "-in", chain, "-noout", "-checkend", "86400"],
+            *(["openssl", "verify", "-CAfile", ca, "-verify_hostname", host, "-purpose", "sslserver", chain] for host in hosts),
+        ])
+        if valid_chain:
+            public = subprocess.run(["openssl", "pkey", "-in", key, "-pubout"], capture_output=True)
+            expected = subprocess.check_output(["openssl", "x509", "-in", chain, "-noout", "-pubkey"])
+            if public.returncode == 0 and public.stdout == expected:
+                return chain, key
+    with tempfile.TemporaryDirectory(dir=state) as temporary:
+        work = Path(temporary)
+        leaf = work / "leaf.pem"
+        (work / "extensions").write_text("basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+            "subjectAltName=" + ",".join("DNS:" + host for host in hosts) + "\n")
+        subprocess.run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + hosts[0],
+                        "-keyout", work / "key", "-out", work / "request"], check=True, **quiet)
+        subprocess.run(["openssl", "x509", "-req", "-in", work / "request", "-CA", ca, "-CAkey", ca_key,
+                        "-set_serial", str(secrets.randbits(127) + 1), "-days", "29", "-sha256",
+                        "-extfile", work / "extensions", "-out", leaf], check=True, **quiet)
+        for host in hosts:
+            subprocess.run(["openssl", "verify", "-CAfile", ca, "-purpose", "sslserver", "-verify_hostname", host, leaf],
+                           check=True, **quiet)
+        write_atomic(key, (work / "key").read_bytes(), 0o600)
+        write_atomic(chain, leaf.read_bytes() + ca.read_bytes(), 0o600)
+    return chain, key
+
+
 def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
     capacity_ten = getattr(args, "capacity_ten", False)
     capacity_twenty = getattr(args, "capacity_twenty", False)
     prepared_station = capacity_ten or capacity_twenty
+    platform = getattr(args, "platform_dir", None)
+    if platform is not None:
+        if (not capacity_twenty or not platform.is_absolute() or platform.resolve(strict=True) != platform
+                or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(platform))
+                or len(os.fsencode(platform / "ipc/server.sock")) >= 108
+                or platform.stat().st_uid != os.getuid() or platform.stat().st_mode & 0o077):
+            raise ValueError("The complete platform requires an owner-private twenty-workspace platform directory")
+        if not (platform / "www/index.html").is_file():
+            raise ValueError("Build the isolated NexPoly frontend in the platform directory before launch")
     profile = candidate_profile(environment, capacity_five, capacity_ten, capacity_twenty)
     capacity_flag = None
     if capacity_five:
@@ -476,8 +532,12 @@ def run_stack(args, stack):
     transport = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="np-m2-", dir="/tmp" if prepared_station else None)))
     logs = state / "logs"
     logs.mkdir(exist_ok=True)
-    pg_socket, api_socket = transport / "pg", transport / "auth"
-    pg_socket.mkdir(mode=0o700)
+    pg_socket = (platform or transport) / "pg"
+    api_socket = transport / "auth"
+    # The full API retains this bind mount across native supervisor restarts.
+    pg_socket.mkdir(mode=0o700, exist_ok=bool(platform))
+    if pg_socket.is_symlink() or pg_socket.stat().st_uid != os.getuid():
+        raise ValueError("Expected a local PostgreSQL socket directory owned by the site operator")
     pg_socket.chmod(0o1777)
     api_socket.mkdir(mode=0o700)
     web, cred = state / "ui", state / "credentials"
@@ -517,6 +577,8 @@ def run_stack(args, stack):
             check=True,
             stderr=subprocess.DEVNULL,
         )
+    if platform:
+        cert, key = platform_server_tls(state, (parent_url.hostname, agent_url.hostname))
     if not web.exists():
         copy = transport / "ui"
         copy.mkdir()
@@ -529,6 +591,8 @@ def run_stack(args, stack):
             (state / "ui.partial").rename(web)
         finally:
             run("docker", "rm", cid)
+    if platform:
+        install_login_preparation(web)
     pg_volume = "nexpoly-m2-auth-" + deploy
     label = "org.nexpoly.m2.deployment"
     if not resume_authority:
@@ -550,9 +614,10 @@ def run_stack(args, stack):
         "--label",
         label + "=" + deploy,
         "--memory",
-        "2g" if capacity_twenty else "512m",
+        "6g" if platform else "2g" if capacity_twenty else "512m",
+        *(["--memory-swap", "6g"] if platform else []),
         "--cpus",
-        "8" if capacity_twenty else "1",
+        "24" if platform else "8" if capacity_twenty else "1",
         *mount(pg_socket, "/m2pg", True),
         *mount(cred / "admin", "/admin-pw"),
         *mount(hba, "/m2_hba.conf"),
@@ -1054,47 +1119,61 @@ def run_stack(args, stack):
     config_file = transport / "router.json"
     file(config_file, json.dumps(config))
     launch(stack, logs, "router", [node, str(OPS / "m2-router.mjs"), "--config", str(config_file)])
-    frontend = ROOT / "frontend"
-    launch(
-        stack,
-        logs,
-        "frontend",
-        [
-            node,
-            str(frontend / "node_modules/vite/bin/vite.js"),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(frontend_port),
-            "--strictPort",
-            "--mode",
-            "m2",
-        ],
-        cwd=frontend,
-        env={
-            **os.environ,
-            "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
-            "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
-            "VITE_OPENSCIENCE_PER_USER": "true",
-            "VITE_OPENSCIENCE_REUSE_FRAME": "true" if prepared_station else "false",
-            **({"VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL": "true"} if capacity_twenty else {}),
-            "VITE_SERVER_MONITORING_ENABLED": "false",
-            "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
-            "DEV_PROXY_TARGET": authority_url,
-            "VITE_API_BASE_URL": "/api/v1",
-        },
-    )
+    if not platform:
+        frontend = ROOT / "frontend"
+        launch(
+            stack,
+            logs,
+            "frontend",
+            [
+                node,
+                str(frontend / "node_modules/vite/bin/vite.js"),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(frontend_port),
+                "--strictPort",
+                "--mode",
+                "m2",
+            ],
+            cwd=frontend,
+            env={
+                **os.environ,
+                "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
+                "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
+                "VITE_OPENSCIENCE_PER_USER": "true",
+                "VITE_OPENSCIENCE_REUSE_FRAME": "true" if prepared_station else "false",
+                **({"VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL": "true"} if capacity_twenty else {}),
+                "VITE_SERVER_MONITORING_ENABLED": "false",
+                "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
+                "DEV_PROXY_TARGET": authority_url,
+                "VITE_API_BASE_URL": "/api/v1",
+            },
+        )
     conf = transport / "nginx.conf"
     policy = (f"style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
               f"frame-src 'self' {agent}; form-action 'self' {agent}")
     candidate_headers = f'add_header Content-Security-Policy "{policy}" always;' if args.candidate_browser else ""
+    upstreams = ""
+    portal_locations = (
+        f"location /api/ {{ proxy_pass http://unix:{api_socket}/auth.sock:; proxy_set_header Host $http_host; }}\n"
+        f"location / {{ proxy_pass http://127.0.0.1:{frontend_port}; proxy_set_header Host 127.0.0.1; }}"
+    )
+    if platform:
+        upstreams = (f"upstream workspace_authority {{ server unix:{api_socket}/auth.sock; }}\n"
+                     f"upstream platform_api {{ server unix:{platform}/ipc/server.sock; }}\n"
+                     "include /etc/nginx/mime.types; types { application/javascript mjs; }")
+        portal_locations = f'root "{platform}/www"; include "{OPS}/platform-parent.nginx.inc";'
+    worker_limits = "worker_rlimit_nofile 4096;" if platform else ""
     file(
         conf,
         f"""daemon off;
 pid {transport}/nginx.pid;
 error_log {logs}/nginx-error.log warn;
-events {{ worker_connections 256; }}
+{worker_limits}
+events {{ worker_connections {2048 if platform else 256}; }}
 http {{
+  {upstreams}
   access_log off;
   client_body_temp_path {transport}/body;
   proxy_temp_path {transport}/proxy;
@@ -1111,9 +1190,8 @@ http {{
     ssl_certificate {cert};
     ssl_certificate_key {key};
     {candidate_headers}
-    location /api/ {{ proxy_pass http://unix:{api_socket}/auth.sock:; proxy_set_header Host $http_host; }}
+    {portal_locations}
     location /internal/ {{ return 404; }}
-    location / {{ proxy_pass http://127.0.0.1:{frontend_port}; proxy_set_header Host 127.0.0.1; }}
   }}
 }}
 """,
@@ -1124,9 +1202,10 @@ http {{
         lambda: loopback_http.open(authority_url + "/api/v1/auth/session", timeout=2).status == 200,
         "login API via Unix socket",
     )
-    wait(
-        lambda: loopback_http.open(f"http://127.0.0.1:{frontend_port}", timeout=2).status == 200, "NexPoly frontend"
-    )
+    if not platform:
+        wait(
+            lambda: loopback_http.open(f"http://127.0.0.1:{frontend_port}", timeout=2).status == 200, "NexPoly frontend"
+        )
 
     def listening():
         with socket.create_connection(("127.0.0.1", agent_url.port), timeout=1):
@@ -1149,6 +1228,9 @@ http {{
         ready["members"] = members
     if capacity_flag:
         ready[capacity_flag] = True
+    if platform:
+        ready["platform_dir"] = str(platform)
+        ready["platform_server_tls"] = True
     if authority:
         ready["api_engine"] = "recovery-authority-vm"
     if args.m5_quota_files:
@@ -1226,6 +1308,7 @@ def main():
     parser.add_argument("--environment", choices=PROFILES, help="Use the named candidate and its local-only browser profile")
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--registry", type=Path)
+    parser.add_argument("--platform-dir", type=Path, help="Twenty-workspace platform directory with www/ and ipc/server.sock")
     parser.add_argument("--candidate-members", type=Path, help="Trusted account enrollment file for deploy-m6")
     capacity = parser.add_mutually_exclusive_group()
     capacity.add_argument("--capacity-five", action="store_true",

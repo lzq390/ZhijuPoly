@@ -95,6 +95,23 @@ class TenPreflightTest(TestCase):
         with self.assertRaises(ValueError):
             ten.prepare("nexpoly-m6-deploy-01")
 
+    def test_admission_status_only_reads_the_attested_roster(self):
+        members = [{"user_id": r, "workspace_user_id": r} for r in ten.ROLES]
+        reg = {"candidate_owners": {r: {"user_id": r} for r in ten.ROLES}}
+        row = {"changed": False, "enabled": True, "roster_matches": True}
+        with (patch.object(ten, "pg_target", return_value="dedicated"),
+              patch.object(ten, "query", return_value=[row]) as select,
+              patch.object(ten.subprocess, "run") as mutate):
+            self.assertEqual(ten.capacity_admission({"members": members}, reg, 10), row)
+            pg, sql, roster, db = select.call_args.args
+            self.assertEqual((pg, db), ("dedicated", "nexpoly_deploy_m6"))
+            self.assertEqual(roster, {r: r for r in ten.ROLES})
+            self.assertNotRegex(sql.upper(), "FOR UPDATE|UPDATE |LOCK TABLE|FOR SHARE")
+            mutate.assert_not_called()
+            row["roster_matches"] = False
+            with self.assertRaisesRegex(ValueError, "roster"):
+                ten.capacity_admission({"members": members}, reg, 10)
+
     def test_gate_closes_after_lost_open_receipt_and_preserves_an_existing_open_gate(self):
         members = [{"user_id": role, "workspace_user_id": role} for role in ten.ROLES]
         stack = {"members": members}

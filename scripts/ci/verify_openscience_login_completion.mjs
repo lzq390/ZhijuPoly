@@ -1,0 +1,129 @@
+// Click as soon as the ordinary login releases the portal. Never await hidden iframe readiness before clicking.
+import assert from "node:assert/strict";
+import {open, readFile} from "node:fs/promises";
+import {resolve} from "node:path";
+import {parseArgs} from "node:util";
+import {developmentBrowser, enrolledMembers} from "./openscience_dev_browser.mjs";
+import {synchronizeLogins} from "./openscience_login_preload_trial.mjs";
+
+const {values} = parseArgs({options:{state:{type:"string"}, users:{type:"string"}, output:{type:"string"}, role:{type:"string"}}});
+const state = resolve(values.state), count = Number(values.users);
+const stack = JSON.parse(await readFile(resolve(state,"running.json")));
+assert.ok(stack.capacity_twenty && [1,20].includes(count));
+const roles="abcdefghijklmnopqrst";
+const first = values.role ? roles.indexOf(values.role) : 0;
+assert.ok(first >= 0 && (!values.role || (count === 1 && values.role.length === 1)));
+const members = enrolledMembers(stack).slice(first,first+count);
+const suite = await developmentBrowser(state,stack,[],{nativeCache:true});
+const output = await open(resolve(values.output),"wx",0o600);
+const report = {start:new Date().toISOString(), planned:count, accounts:[]};
+const barrier = synchronizeLogins(count,120000);
+const editor = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
+const frame = 'iframe[title="智聚万物智能体工作台"]';
+
+async function visit(member,index) {
+  const tag=roles[first+index], result={tag,ok:false};
+  const context=await suite.device();
+  const p=await context.newPage();
+  const responses={};
+  p.on("response", res => {
+    const url = new URL(res.url());
+    if (url.origin===stack.parent && ["/api/v1/auth/login","/api/v1/openscience/workspace-ticket"].includes(url.pathname) ||
+        url.origin===stack.agent && ["/_nexpoly/auth/exchange","/_nexpoly/status","/openscience-api/session"].includes(url.pathname)) {
+      const key=url.pathname+" "+res.status();
+      responses[key]=(responses[key]??0)+1;
+    }
+  });
+  try {
+    p.setDefaultTimeout(90000);
+    await p.addInitScript(({app,agent,frame,marker})=>{
+      if (location.origin === agent && self !== top) {
+        document.addEventListener("input", e => {
+          if (e.isTrusted && e.target.isContentEditable && e.target.innerText.trim() === marker)
+            window.loginProbeInputTime = performance.timeOrigin + e.timeStamp;
+        },true);
+        return;
+      }
+      if (location.origin!==app || self!==top) return;
+      const t=window.loginCompletionProbe={};
+      const now=()=>performance.timeOrigin+performance.now();
+      document.addEventListener("visibilitychange",()=>{t.visibilityChanges=(t.visibilityChanges??0)+1;});
+      document.addEventListener("submit",e=>{if(e.isTrusted&&e.target.querySelector('input[type=password]'))t.submit=now();},true);
+      window.addEventListener("message",e=>{
+        if (e.origin!==agent || e.source!==document.querySelector(frame)?.contentWindow) return;
+        if(e.data?.type==="nexpoly:openscience:ready") t.exchanged??=now();
+        if(e.data?.type==="nexpoly:openscience:login-prepared") t.prepared??=now();
+        if(e.data?.type==="nexpoly:openscience:login-unavailable" || e.data?.type==="nexpoly:openscience:error" ||
+            e.data?.type==="nexpoly:openscience:expired") t.workspaceFailure=e.data.type;
+        if(e.data?.type==="nexpoly:openscience:verified") t.verified??=now();
+        if(e.data?.type==="general.sessions.snapshot") t.history??=now();
+      });
+      new MutationObserver(()=>{
+        const account=document.querySelector('.np-sidebar-desktop [aria-label^="账号菜单："]');
+        if (account?.getClientRects().length && !account.closest('[hidden],[inert],[aria-hidden=true]')) t.released??=now();
+        if(document.querySelector('[role=dialog] [data-workspace-login-status]')) t.preparing??=now();
+      }).observe(document,{subtree:true,childList:true,attributes:true});
+      document.addEventListener("click",e=>{
+        if(e.isTrusted && e.target.closest('button')?.textContent.trim()==="智能助手") t.click=performance.timeOrigin+e.timeStamp;
+      },true);
+    },{app:stack.parent,agent:stack.agent,frame,marker:"login-probe-"+tag});
+    await p.goto(stack.parent+"/research-tools",{waitUntil:"domcontentloaded"});
+    const sidebar=p.locator(".np-sidebar-desktop");
+    await sidebar.getByRole("button",{name:"游客账号菜单",exact:true}).click();
+    await p.getByRole("menuitem",{name:"登录",exact:true}).click();
+    const form=p.getByRole("dialog",{name:"登录工作空间"});
+    await form.getByLabel("用户名",{exact:true}).fill(member.username);
+    await form.getByLabel("密码",{exact:true}).fill((await readFile(resolve(state,"credentials",tag),"utf8")).trim());
+    await barrier();
+    await form.getByRole("button",{name:"登录",exact:true}).click();
+    await sidebar.getByRole("button",{name:"账号菜单："+member.username,exact:true}).waitFor();
+    await sidebar.getByRole("button",{name:"智能助手",exact:true}).click();
+    const f=p.frameLocator(frame);
+    const marker="login-probe-"+tag;
+    const box=f.locator(editor);
+    await box.click();
+    await p.keyboard.insertText(marker);
+    assert.equal(await box.innerText(),marker);
+    await box.fill("");
+    const timing=await box.evaluate(async(el)=>{
+      const listStarted=performance.timeOrigin+performance.now();
+      const response=await fetch("/openscience-api/session?directory="+encodeURIComponent("/openscience/files/general"),{cache:"no-store"});
+      if(!response.ok || !Array.isArray(await response.json()) || !el.isContentEditable)throw Error("Current workspace is not interactive");
+      return {input:window.loginProbeInputTime,listStarted,complete:performance.timeOrigin+performance.now()};
+    });
+    const t=await p.evaluate(()=>window.loginCompletionProbe);
+    assert.ok(t.click && t.released && t.submit && timing.input>=t.click && timing.input<=timing.listStarted);
+    Object.assign(result,{submit_to_visible_ms:Math.round(t.released-t.submit),
+      click_after_visible_ms:Math.round(t.click-t.released), click_to_input_ms:Math.round(timing.input-t.click),
+      input_to_followup_read_ms:Math.round(timing.listStarted-timing.input),
+      followup_list_ms:Math.round(timing.complete-timing.listStarted),click_to_interactive_ms:Math.round(timing.complete-t.click),
+      prepared_before_visible:!!t.prepared&&t.prepared<=t.released,
+      verified_before_visible:!!t.verified&&t.verified<=t.released,
+      history_before_visible:!!t.history&&t.history<=t.released,preparation_dialog:!!t.preparing});
+    assert.ok(result.preparation_dialog && result.verified_before_visible && result.prepared_before_visible,
+      "The portal released login before the workspace completed its authenticated preparation");
+    result.ok=true;
+  } catch(e) {
+    result.error=String(e.message).split("\n")[0].slice(0,160).replace(/https?:\/\/\S+/g,"[url]");
+    result.responses=responses;
+    result.portal=await p.evaluate(()=>{
+      const t=window.loginCompletionProbe??{};
+      return {received:Object.keys(t),visibility:document.visibilityState,visibilityChanges:t.visibilityChanges??0,
+        failure:t.workspaceFailure??null,preparation:document.querySelector("[data-workspace-login-status]")?.textContent??null,
+        dialog:document.querySelector("[role=dialog]")?.getAttribute("aria-label")??null};
+    }).catch(()=>null);
+    const workspace=p.frames().find(f=>f.url().startsWith(stack.agent+"/"));
+    result.workspace=workspace ? await workspace.evaluate(selector=>{
+      const input=document.querySelector(selector);
+      return {visibility:document.visibilityState,authorizedDocument:!!history.state?.npPage,
+        documentVisible:document.documentElement.style.visibility!=="hidden",
+        releaseMounted:!!document.querySelector('script[src*="index-production"]'),
+        editor:!!input,editable:!!input?.isContentEditable,disabled:input?.getAttribute("aria-disabled")==="true"};
+    },editor).catch(()=>null) : null;
+  }
+  finally {await context.close();}
+  return result;
+}
+try { report.accounts=await Promise.all(members.map(visit)); }
+finally {await suite.browser.close(); report.end=new Date().toISOString(); await output.writeFile(JSON.stringify(report,null,2)+"\n"); await output.close();}
+if(report.accounts.some(r=>!r.ok))process.exitCode=1;

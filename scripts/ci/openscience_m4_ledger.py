@@ -165,12 +165,16 @@ def reconcile(spec, pg, after, owners=OWNERS, database="nexpoly_m2_dev", model_i
             "Model visibility or settlement count mismatch",
         )
         for row in model_rows:
+            require(row["estimated_tokens"] is None and row["reason"] is None and
+                    row["reserved_tokens"] >= row["input_tokens"] + row["output_tokens"],
+                    "Ordinary chat has an invalid reservation or estimated settlement")
             require(
-                row
+                {k: v for k, v in row.items() if k not in {"estimated_tokens", "reason", "reserved_tokens"}}
                 == {
                     **visible[row["request_id"]],
                     "owner_id": uid,
                     "login_id": user["login_id"],
+                    "workspace_user_id": uid if database == "nexpoly_deploy_m6" else "test-user-" + tag,
                     "workspace_session": user["workspace_session"],
                     "turn_id": user["turn_id"],
                     "model": user["model"],
@@ -211,7 +215,8 @@ def main():
         digest = hashlib.sha256(json.dumps(stack["members"], sort_keys=True).encode()).hexdigest()
         require(pinned["environment"] == "deploy-m6" and digest == pinned["members_sha256"], "Candidate enrollment changed")
         database = "nexpoly_deploy_m6"
-        owners = {tag: member["user_id"] for tag, member in zip("ab", stack["members"], strict=True)}
+        # The browser exercise uses the first two enrolled users on every capacity profile.
+        owners = {tag: member["user_id"] for tag, member in zip("ab", stack["members"][:2], strict=True)}
     counts = snapshot(pg, database)
     result = (
         reconcile(spec, pg, counts, owners, database, stack.get("model_id", "qwen2.5-7b"))

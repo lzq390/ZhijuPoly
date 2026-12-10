@@ -1,7 +1,7 @@
-"""Run a disposable shared-mode OpenScience twin alongside the ten-user test site.
+"""Run a disposable shared-mode OpenScience twin alongside the ten- or twenty-user test site.
 
 Chromium maps both test hostnames to 127.0.0.2 for this arm. Authentication goes
-to the ten-user site's own API. OpenScience uses only the two supplied local
+to the enrolled site's own API. OpenScience uses only the two supplied local
 release images, a private container network and an empty temporary data root.
 """
 
@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = json.loads((ROOT / "backend/app/auth/openscience_candidates.json").read_text())["deploy-m6"]["capacity_ten"]
+PROFILES = json.loads((ROOT / "backend/app/auth/openscience_candidates.json").read_text())["deploy-m6"]
 SHARED_IP = "127.0.0.2"
 
 
@@ -87,8 +87,10 @@ try {
 def serve(args):
     state = args.state.resolve(strict=True)
     live = json.loads((state / "running.json").read_text())
-    if not live.get("capacity_ten") or any(live[k] != PROFILE[k] for k in ("parent", "agent")):
-        raise ValueError("Expected the isolated ten-user station")
+    flags = [flag for flag in ("capacity_ten", "capacity_twenty") if live.get(flag)]
+    if len(flags) != 1 or any(live[k] != PROFILES[flags[0]][k] for k in ("parent", "agent")):
+        raise ValueError("Expected an isolated ten- or twenty-user station")
+    profile = PROFILES[flags[0]]
     parent, agent = map(urlsplit, (live["parent"], live["agent"]))
     for endpoint in (parent, agent):
         with socket.socket() as s:
@@ -140,25 +142,40 @@ def serve(args):
         env = dict(os.environ, OPENSCIENCE_M6_LOCAL_FONTS="1", OPENSCIENCE_M2_VITE_CACHE=str(work / "vite"),
                    VITE_OPENSCIENCE_PER_USER="false", VITE_AGENT_WORKSPACE_URL=live["agent"] + "/",
                    VITE_API_BASE_URL="/api/v1", VITE_SERVER_MONITORING_ENABLED="false",
-                   DEV_PROXY_TARGET=f"http://127.0.0.1:{PROFILE['authority_port']}")
-        vite = process(stack, args.output, "shared-portal", ["node", str(frontend / "node_modules/vite/bin/vite.js"),
-                       "--host", SHARED_IP, "--port", str(vite_port), "--strictPort", "--mode", "m2"], cwd=frontend, env=env)
+                   DEV_PROXY_TARGET=f"http://127.0.0.1:{profile['authority_port']}")
+        vite = None
+        if args.portal_dir:
+            dist = args.portal_dir.resolve(strict=True)
+            if not (dist / "index.html").is_file() or any(c in str(dist) for c in '\n"$;'):
+                raise ValueError("Expected a compiled shared-mode portal directory")
+            frontend_route = f'root "{dist}"; location / {{ try_files $uri $uri/ /index.html; }}'
+        else:
+            vite = process(stack, args.output, "shared-portal", ["node", str(frontend / "node_modules/vite/bin/vite.js"),
+                           "--host", SHARED_IP, "--port", str(vite_port), "--strictPort", "--mode", "m2"], cwd=frontend, env=env)
+            frontend_route = f"location / {{ proxy_pass http://{SHARED_IP}:{vite_port}; proxy_set_header Host 127.0.0.1; }}"
+        general_api = (f"http://unix:{Path(live['platform_dir']) / 'ipc/server.sock'}:"
+                       if args.portal_dir and live.get("platform_dir") else f"http://127.0.0.1:{profile['authority_port']}")
         trusted = '["http://114.214.255.154:9000","http://114.214.255.154:9001"].includes(trustedParent)'
         localized = json.dumps([live["parent"]]) + ".includes(trustedParent)"
-        headers = f'ssl_certificate "{state}/tls.crt"; ssl_certificate_key "{state}/tls.key";'
+        cert, key = (("portal-chain.pem", "portal-server.key") if live.get("platform_server_tls")
+                     else ("tls.crt", "tls.key"))
+        headers = f'ssl_certificate "{state}/{cert}"; ssl_certificate_key "{state}/{key}";'
         config = work / "nginx.conf"
         config.write_text(f"""daemon off;
 pid "{work}/nginx.pid"; error_log stderr warn;
 events {{ worker_connections 1024; }}
 http {{
+    include /etc/nginx/mime.types; types {{ application/javascript mjs; }}
+    gzip on; gzip_types application/javascript application/json text/css;
     access_log off;
     client_body_temp_path "{work}/body"; proxy_temp_path "{work}/proxy";
     fastcgi_temp_path "{work}/fastcgi"; uwsgi_temp_path "{work}/uwsgi"; scgi_temp_path "{work}/scgi";
     server {{
         listen {SHARED_IP}:{parent.port} ssl; {headers}
-        location /api/ {{ proxy_pass http://127.0.0.1:{PROFILE['authority_port']}; proxy_set_header Host $http_host; }}
+        location ^~ /api/v1/auth/ {{ proxy_pass http://127.0.0.1:{profile['authority_port']}; proxy_set_header Host $http_host; }}
+        location /api/ {{ proxy_pass {general_api}; proxy_set_header Host $http_host; }}
         location /internal/ {{ return 404; }}
-        location / {{ proxy_pass http://{SHARED_IP}:{vite_port}; proxy_set_header Host 127.0.0.1; }}
+        {frontend_route}
     }}
     server {{
         listen {SHARED_IP}:{agent.port} ssl; {headers}
@@ -172,7 +189,7 @@ http {{
 }}""")
         proxy = process(stack, args.output, "shared-proxy", ["nginx", "-p", str(work), "-c", str(config)])
         wait_for_shared_site(state, args.output)
-        if proxy.poll() is not None or vite.poll() is not None:
+        if proxy.poll() is not None or (vite and vite.poll() is not None):
             raise RuntimeError("Comparison portal or TLS proxy exited during startup")
         # Publish the ready marker atomically: the caller can use it immediately.
         ready = args.output / "images.json"
@@ -184,7 +201,7 @@ http {{
                 proxy.wait(timeout=2)
                 raise RuntimeError("Comparison TLS proxy exited")
             except subprocess.TimeoutExpired:
-                if vite.poll() is not None:
+                if vite and vite.poll() is not None:
                     raise RuntimeError("Comparison portal exited")
 
 
@@ -192,6 +209,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--portal-dir", type=Path, help="Compiled shared-mode portal for a matched production-build comparison")
     parser.add_argument("--ui-image", required=True)
     parser.add_argument("--backend-image", required=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

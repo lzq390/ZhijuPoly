@@ -37,6 +37,37 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
+it.each([true,false])("keeps a new isolated login private through workspace preparation (ready=%s)", async ready => {
+  for (const key of ["VITE_OPENSCIENCE_PER_USER","VITE_OPENSCIENCE_REUSE_FRAME","VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL","VITE_OPENSCIENCE_WAIT_AT_LOGIN"])
+    vi.stubEnv(key,"true");
+  const member = {...account("member"), capabilities:{"openscience.use":true}};
+  vi.stubGlobal("fetch",vi.fn().mockImplementation((url: string) =>
+    Promise.resolve(response(url.endsWith("/login") ? member : GUEST_SESSION))));
+  let finish: ((ready: boolean) => void) | undefined;
+  function Member() {
+    finish = useAuth()?.finishWorkspaceLogin;
+    return <PrivateTree />;
+  }
+  render(<AuthProvider><Member /></AuthProvider>);
+  await screen.findByRole("button",{name:"游客账号菜单"});
+  openGuestLogin();
+  fireEvent.change(screen.getByLabelText("用户名"),{target:{value:"member"}});
+  fireEvent.change(screen.getByLabelText("密码"),{target:{value:"private-password"}});
+  fireEvent.click(screen.getByRole("button",{name:"登录"}));
+  await screen.findByText("正在准备智能助手");
+  fireEvent.keyDown(document, {key:"Escape"});
+  fireEvent.click(screen.getByRole("dialog").parentElement!);
+  expect(screen.queryByRole("button",{name:"账号菜单：member"})).toBeNull();
+  act(() => finish!(ready));
+  if (!ready) {
+    await screen.findByText("智能助手暂时未就绪");
+    expect(screen.queryByRole("button",{name:"账号菜单：member"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"先使用其他功能"}));
+  }
+  await screen.findByRole("button",{name:"账号菜单：member"});
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it.each(["guest", "free", "member"] as const)("opens help without a login or subscription requirement for %s", async kind => {
   vi.stubEnv("VITE_REGISTRATION_ENABLED", "false");
   vi.stubEnv("VITE_SUBSCRIPTION_ENABLED", "false");
