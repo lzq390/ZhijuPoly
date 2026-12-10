@@ -161,7 +161,11 @@ node scripts/ci/verify_openscience_login_completion.mjs --state "$station/site" 
   --output "$out/login-boundary-20.json"
 ```
 
-本机完整站使用 `--m3-adapters --m4`、已钉扎的网关镜像和已校验的 Qwen2.5-7B 本地权重。Qwen worker 无外部网络和 GPU 设备，限额为 4 CPU、22 GiB；其模型生成耗时与页面首次可交互耗时分别计量。另有独立的 PolyTAO 和逆合成适配器。既有 A/B 和旧二十户验收记录使用的 DeepSeek 模型路径见上文的原验收命令。
+本机完整站使用 `--m3-adapters --m4`、已钉扎的网关镜像和已校验的 Qwen2.5-7B 本地权重。12 月 9 日的对照配置给本地模型 4 CPU 和 22 GiB。模型没有外部网络和 GPU 设备。另有独立的 PolyTAO 和逆合成适配器。既有 A/B 和旧二十户验收记录使用的 DeepSeek 模型路径见上文的原验收命令。
+
+12 月 10 日的队列配置在同一 NUMA 节点选择 16 个不同物理核，把 CPU 编号以逗号分隔传给主管的 `--m4-local-cpus` 或 `OPENSCIENCE_M4_LOCAL_CPUS`。本站完整业务 API 和批处理使用 48–63 及其 SMT 兄弟 112–127，选择模型核时要避开这两组。主管将最终 CPU 编号、节点、并发推理数和账号容量写入 `site/running.json` 的 `local_model_queue`。每次模型出队仍核对账号授权、工作区代际和请求有效期。本站另设 `OPENSCIENCE_M4_PUBLIC_PREFIX=1`（也可传 `--m4-public-prefix`），在 worker 启动时计算公开研究模板前缀。单独开启队列时默认沿用原一次性计算。模型按每户实际完整输入和输出计量。
+
+完整业务 API 的 RF 队列运行在一个 ASGI 进程内。在本站 `station_platform.py` 生成的 API 环境中设置 `RF_PREDICTION_QUEUE_CAPACITY=18`、`RF_PREDICTION_QUEUE_TIMEOUT_SECONDS=30` 和 `RF_PREDICTION_NUMERIC_PROCESSES=2`。两个常驻数值进程分别预装发布权重，各使用一个数值线程。原 ASGI 进程负责按户队列、授权和逐项计量。两个执行位配十八个等候位，每户最多有一个待执行或执行中的请求。多个 ASGI 进程会分别创建队列，改变全站总容量。重启恢复后可从门户查看本户的等待位置、取消仍在排队的请求，并通过原预测请求取得计算结果。
 
 本机已将以下用户级服务装在 `~/.config/systemd/user/` 中，登录用户启用 linger。持久门户单元属于 `default.target`，依赖原配额 VM/存储中继和水位接收器。部署当天的门户与接收器由同名的活动临时单元接管，持久单元供下一次启动使用。活动记录位于 `$station/current-live/`。
 
