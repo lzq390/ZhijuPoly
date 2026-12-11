@@ -56,3 +56,37 @@ test("only visible answer text in the selected native conversation starts the cl
     await browser.close();
   }
 });
+
+test("a collapsed turn records its first visible partial separately from the final Markdown", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route("http://fixture.test/chat/live", route => route.fulfill({
+      contentType: "text/html", body: '<main data-message-id="u"></main>',
+    }));
+    await page.goto("http://fixture.test/chat/live");
+    await page.evaluate(observeModelAnswer, "live");
+    await page.evaluate(() => {
+      window.__npLocalModelObservation.armed = true;
+      const node = document.createElement("div");
+      node.dataset.slot = "session-turn-streaming-answer";
+      node.textContent = "Snow";
+      document.querySelector("main").append(node);
+    });
+    const partial = await page.evaluate(() => window.__npLocalModelObservation.turns.get("u"));
+    assert.equal(partial.liveFirst, partial.first);
+    assert.equal(partial.liveFirstText, "Snow");
+    assert.equal(partial.text, "");
+    await page.evaluate(() => {
+      const node = document.querySelector("main > div");
+      node.dataset.slot = "session-turn-markdown";
+      node.textContent = "Snow is white.";
+    });
+    const final = await page.evaluate(() => window.__npLocalModelObservation.turns.get("u"));
+    assert.equal(final.text, "Snow is white.");
+    assert.equal(final.liveFirst, partial.liveFirst);
+    assert.ok(final.last_text_epoch_ms >= partial.liveFirst);
+  } finally {
+    await browser.close();
+  }
+});

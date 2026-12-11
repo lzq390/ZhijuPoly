@@ -123,3 +123,64 @@ class InstructWorkerTest(unittest.TestCase):
             self.tokenizer.apply_chat_template.assert_not_called()
             self.tokenizer.encode.assert_called_with("plain", add_special_tokens=False, return_tensors="pt")
             self.assertEqual(client.post("/tokenize", json={"prompt": "plain", "max_output": 129}).status_code, 422)
+
+
+@unittest.skipUnless(torch is not None, "Needs the offline model worker image")
+class IndependentBatchRowsTest(unittest.TestCase):
+    def test_unequal_private_suffixes_stop_and_account_independently(self):
+        from app.auth.openscience_m4_batch import generate_batch
+        from threading import Event
+
+        rows = []
+        for ids, cap in [([1, 2, 3], 5), ([1, 2, 7, 8], 2), ([1, 2, 5, 6, 9], 5)]:
+            stream = SimpleNamespace(ids=[])
+            stream.append = stream.ids.extend
+            rows.append(SimpleNamespace(ids=torch.tensor([ids]), prefix_length=2, cap=cap, eos=(99,),
+                                        stream=stream, prefill=Mock(), stopped=Event(), finish=Mock()))
+        cache = Mock()
+        prefix = Mock()
+        prefix.for_request.return_value = {"past_key_values": cache}
+
+        def generate(ids, *, attention_mask, stopping_criteria, streamer, **kwargs):
+            self.assertEqual(ids.tolist(), [[1, 2, 0, 0, 3], [1, 2, 0, 7, 8], [1, 2, 5, 6, 9]])
+            self.assertEqual(attention_mask.tolist(), [[1, 1, 0, 0, 1], [1, 1, 0, 1, 1], [1, 1, 1, 1, 1]])
+            streamer.put(ids)
+            rows[2].stopped.set()
+            streamer.put(torch.tensor([99, 12, 33]))
+            self.assertEqual(stopping_criteria(ids, None).tolist(), [True, False, True])
+            streamer.put(torch.tensor([0, 13, 0]))
+            self.assertTrue(stopping_criteria(ids, None).all())
+
+        model = Mock()
+        model.generate.side_effect = generate
+        generate_batch(model, prefix, "cpu", 0, rows)
+        cache.batch_repeat_interleave.assert_called_once_with(3)
+        self.assertEqual([r.stream.ids for r in rows], [[99], [12, 13], [33]])
+        for row, expected in zip(rows, [(1, True), (2, False), (1, False)], strict=True):
+            self.assertEqual(row.finish.call_count, 1)
+            self.assertEqual(row.finish.call_args.args[1:], expected)
+
+
+class BatchAdmissionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_and_disconnected_waiters_never_reach_the_model(self):
+        import asyncio
+        from threading import Event
+        from app.auth.openscience_m4_batch import GenerationRow, MicrobatchScheduler
+
+        grouped = Mock()
+        scheduler = MicrobatchScheduler(3, grouped)
+        loop = asyncio.get_running_loop()
+        rows = []
+        for expires in (time.time_ns() // 1_000_000 - 1, 2**52, 2**52):
+            rows.append(GenerationRow(SimpleNamespace(shape=(1, 5)), 0, True, 8, (2,), Event(),
+                                      expires, None, Mock(), Mock(), Mock(), Mock(), loop.create_future()))
+        rows[1].stopped.set()
+        for row in rows:
+            scheduler.submit(row)
+        await scheduler.task
+        self.assertEqual([r.admitted.result() for r in rows], [False, False, True])
+        for row in rows[:2]:
+            row.release.assert_called_once_with()
+            row.single.assert_not_called()
+        rows[2].single.assert_called_once_with()
+        grouped.assert_not_called()

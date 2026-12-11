@@ -75,3 +75,23 @@ test("cancelled or expired waiting turns release their owner slot without runnin
   done();
   (await fresh)();
 });
+
+test("two outstanding titles leave room for one foreground without increasing same-owner streams", async () => {
+  const queue = localModelQueue(3, 2);
+  const title = await enter(queue, "A", "title1", {background: true});
+  const second = enter(queue, "A", "title2", {background: true});
+  const foreground = enter(queue, "A", "question1");
+  for (const background of [false, true])
+    assert.throws(() => enter(queue, "A", "more", {background}), error =>
+      error.message === "model_owner_queue_full" && error.owner_jobs === 3);
+  const neighbor = await enter(queue, "B", "first");
+  let started = false;
+  foreground.then(() => { started = true; });
+  await Promise.resolve();
+  assert.equal(started, false);
+  title();
+  const done = await foreground;
+  done();
+  (await second)();
+  neighbor();
+});

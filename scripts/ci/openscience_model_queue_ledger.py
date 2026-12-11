@@ -63,7 +63,8 @@ def main():
                 if prefill and prefill[1] in requests:
                     key, input_tokens, prefix = prefill.groups()
                     require(key not in prefills, "Duplicate worker prefill")
-                    prefills[key] = (int(input_tokens), int(prefix), epoch_ms)
+                    batch = re.search(r"\bbatch=([0-9a-f]{12,16}) size=([123])\b", line)
+                    prefills[key] = (int(input_tokens), int(prefix), epoch_ms, batch)
                 if finish and finish[1] in requests:
                     key, cancelled, elapsed = finish.groups()
                     require(key not in finishes, "Duplicate worker finish")
@@ -86,9 +87,15 @@ def main():
                                        "protocol","created_at","settled_at")}
             item["request_fingerprint"] = key
             if key in waits:
-                item.update(queue_wait_ms=waits[key]["wait_ms"], background=waits[key]["background"])
+                dispatch = waits[key]
+                item.update(queue_wait_ms=dispatch["wait_ms"], background=dispatch["background"])
+                if "queue_only_ms" in dispatch:
+                    item.update(router_queue_only_ms=dispatch["queue_only_ms"], router_recheck_ms=dispatch["recheck_ms"],
+                                router_dispatch_epoch_ms=dispatch["at_ms"])
             if key in prefills:
-                total, reused, start_ms = prefills[key]
+                total, reused, start_ms, batch = prefills[key]
+                if batch:
+                    item.update(physical_batch=batch[1], physical_batch_size=int(batch[2]))
                 require(total == row["reserved_input"], "Worker prefill input and reserved prompt disagree")
                 item.update(public_prefix_tokens=reused, physical_prefill_epoch_ms=start_ms)
             if key in finishes:

@@ -17,6 +17,17 @@ export function mayAbortSyntheticTurn(verdict, post, workspace, now, deadline) {
   );
 }
 
+// A sibling on a multi-row device may already be decoding at cancellation.
+export function cancellationTimingVerified(slots, releaseMs, nextStartMs) {
+  return Number.isFinite(releaseMs) && releaseMs >= 0 && Number.isFinite(nextStartMs) &&
+    (slots > 1 || nextStartMs >= 0);
+}
+
+export function modelWaveAcceptance(planned, deliveryVerified, streaming) {
+  return {passed: deliveryVerified && (!streaming || streaming.all_observed),
+    required_owners: planned, delivery_verified: deliveryVerified, streaming_verified: streaming?.all_observed ?? null};
+}
+
 // This capacity fixture asks a public, plain-language colour question. Preserve
 // its factual check separately from evidence that a native stop ended a clean reply.
 export function plainAnswerFormat(text) {
@@ -30,12 +41,13 @@ export function plainAnswerFormat(text) {
 // Serialized by Playwright into the user's selected, newly created conversation.
 export function observeModelAnswer(session) {
   const final = '[data-slot="session-turn-markdown"]';
+  const live = '[data-slot="session-turn-streaming-answer"]';
   const panel = '[data-slot="session-turn-collapsible-content-inner"]';
   const toggle = '[data-slot="session-turn-collapsible-trigger-content"]';
   const stepText = panel + ' [data-component="text-part"] > [data-slot="text-part-body"] > [data-component="markdown"]';
   const exclude = '.sr-only,[hidden],[data-component="reasoning-part"],[data-component="user-message"],[data-component^="tool-"]';
   const presentation = {pre_final_toggle_collapsed: false, pre_final_toggle_expanded: false,
-    pre_final_step_panel_mounted: false, visible_step_text: false, visible_final_text: false};
+    pre_final_step_panel_mounted: false, visible_step_text: false, visible_final_text: false, visible_streaming_text: false};
   const seen = window.__npLocalModelObservation = {armed: false, first: null, readable: null, turns: new Map(), presentation};
   const inspect = () => {
     if (!seen.armed || document.visibilityState !== "visible" || location.pathname !== "/chat/" + session) return;
@@ -46,7 +58,7 @@ export function observeModelAnswer(session) {
       if (button.getAttribute("aria-expanded") === "true") presentation.pre_final_toggle_expanded = true;
       if (group.querySelector(panel)) presentation.pre_final_step_panel_mounted = true;
     }
-    for (const element of document.querySelectorAll(final + "," + stepText)) {
+    for (const element of document.querySelectorAll([final, live, stepText].join(","))) {
       const id = element.closest("[data-message-id]")?.getAttribute("data-message-id");
       if (!id || element.closest(exclude) || !element.checkVisibility({visibilityProperty: true, opacityProperty: true})) continue;
       const rect = element.getBoundingClientRect();
@@ -66,6 +78,12 @@ export function observeModelAnswer(session) {
         if (turn.text !== text) {
           turn.text = text;
           turn.last_text_epoch_ms = time;
+        }
+      } else if (element.matches(live)) {
+        presentation.visible_streaming_text = true;
+        if (turn.liveFirst == null) {
+          turn.liveFirst = time;
+          turn.liveFirstText = text;
         }
       } else {
         presentation.visible_step_text = true;

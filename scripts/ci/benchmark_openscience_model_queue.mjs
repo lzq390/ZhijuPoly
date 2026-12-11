@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer } from "./openscience_model_queue_status.mjs";
+import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer, modelWaveAcceptance, cancellationTimingVerified } from "./openscience_model_queue_status.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -71,7 +71,8 @@ function worker(exactId) {
   if (gpuTrial) {
     const queue = stack.local_model_queue;
     assert.equal(queue.device, "cuda:0");
-    assert.equal(queue.streams, 1);
+    assert.ok([1, 2, 3].includes(queue.streams));
+    if (queue.stream_answers) assert.ok(o.Config.Env.includes("M4_LOCAL_BATCH_SIZE=" + queue.streams));
     assert.match(queue.gpu_uuid, /^GPU-[0-9a-f-]{36}$/i);
     assert.equal(devices.length, 1);
     assert.deepEqual(devices[0].DeviceIDs, [queue.gpu_uuid]);
@@ -361,6 +362,9 @@ async function history(a) {
           ),
           final_visible_epoch_ms: finalVisible,
           complete_visible_epoch_ms: finished && finalVisible ? Math.max(finished, finalVisible) : null,
+          visible_partial_before_final: Boolean(matches.length === 1 && matches[0].liveFirst < finalVisible &&
+            matches[0].liveFirstText && text.startsWith(matches[0].liveFirstText) && matches[0].liveFirstText.length < text.length),
+          live_first_epoch_ms: matches.length === 1 ? matches[0].liveFirst ?? null : null,
           first_visible_epoch: first.length ? Math.min(...first) : null,
           readable_visible_epoch: readable.length ? Math.min(...readable) : null,
           history_http: 200,
@@ -554,6 +558,8 @@ try {
                 ? await Promise.all(
                     [...seen.turns.values()].filter(v => v.text).map(async (v) => ({
                       first_final_md_epoch_ms: v.summaryFirst,
+                      first_live_epoch_ms: v.liveFirst ?? null,
+                      first_live_length: v.liveFirstText?.length ?? null,
                       first_step_md_epoch_ms: v.stepFirst ?? null,
                       last_text_epoch_ms: v.last_text_epoch_ms,
                       characters: v.text.length,
@@ -643,12 +649,17 @@ try {
   capture.summary.delivery = delivery;
   capture.summary.complete_visible_p95_ms = delivery.verified_stop_visible_ms.p95_ms;
   capture.summary.first_visible_p95_ms = delivery.first_visible_ms.p95_ms;
+  if (stack.local_model_queue?.stream_answers) {
+    const partials = verdicts.filter(r => r.visible_partial_before_final);
+    capture.summary.streaming = {planned: ownerCount, visible_partial_before_final: partials.length,
+      all_observed: partials.length === ownerCount};
+  }
   capture.summary.seen_rendered_answer = delivery.correct_stop_visible_ms.observed;
   capture.summary.all_verified =
     delivery.verified_stop_confirmed_ms.observed === ownerCount && delivery.first_visible_ms.observed === ownerCount &&
     delivery.foreground_queue_wait_ms.observed === ownerCount && delivery.foreground_worker_ms.observed === ownerCount &&
     capture.ledger.session_tool_calls === 0;
-  capture.acceptance = { passed: capture.summary.all_verified, required_owners: ownerCount };
+  capture.acceptance = modelWaveAcceptance(ownerCount, capture.summary.all_verified, capture.summary.streaming);
   if (values["cancel-check"]) {
     const tag = capture.cancel.tag;
     const stopped = capture.ledger.per_owner[tag]?.rows.find(
@@ -672,12 +683,9 @@ try {
       capture.cancel.abort_http === 200 &&
       stopped?.worker_cancelled &&
       target?.error_category === "aborted" &&
-      Number.isFinite(capture.cancel.physical_release_after_abort_ms) &&
-      capture.cancel.physical_release_after_abort_ms >= 0 &&
-      Number.isFinite(capture.cancel.next_physical_start_after_release_ms) &&
-      capture.cancel.next_physical_start_after_release_ms >= 0 &&
-      neighbor?.valid_answer &&
-      neighbor?.complete_visible_ms != null &&
+      cancellationTimingVerified(stack.local_model_queue?.streams ?? 1, capture.cancel.physical_release_after_abort_ms,
+        capture.cancel.next_physical_start_after_release_ms) &&
+      delivery.accounts.find(row => row.tag === neighbor?.tag)?.verified_stop_confirmed_ms != null &&
       !capture.ledger.states.reserved;
     capture.acceptance = { passed: Boolean(passed), check: "cancel_one_executing_and_complete_next" };
   }

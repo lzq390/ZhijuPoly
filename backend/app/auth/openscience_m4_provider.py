@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.auth.openscience_m4_batch import GenerationRow, MicrobatchScheduler, generate_batch
 from app.auth.openscience_m4_instruct_release import (
     INSTRUCT_MANIFEST_SHA256, INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL,
 )
@@ -85,6 +86,7 @@ class PublicResearchPrefix:
                                   add_special_tokens=False, return_tensors="pt")
         # The final BPE token can join suffix punctuation. Exact token comparison still gates every reuse.
         self.tokens = tokens[:, :((tokens.shape[1] - 1) // 512) * 512].to(device)
+        self.cpu_tokens = self.tokens.cpu()
         self.model = model
         self.cache = self.prefill() if reuse else None
 
@@ -93,6 +95,10 @@ class PublicResearchPrefix:
 
         with torch.inference_mode():
             return self.model.model(input_ids=self.tokens, use_cache=True).past_key_values
+
+    def matches(self, ids):
+        length = self.cpu_tokens.shape[1]
+        return ids.shape[1] > length and ids[:, :length].equal(self.cpu_tokens)
 
     def for_request(self, ids):
         import torch
@@ -130,7 +136,18 @@ def create_app():
     queued = instruct or os.environ.get("M4_LOCAL_MODEL_QUEUE") == "1" or public_prefix is not None
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # A cancelled request may still be finishing its current forward pass.
-    slots = threading.BoundedSemaphore(1 if queued else 3)
+    batch_size = int(os.environ.get("M4_LOCAL_BATCH_SIZE", "1"))
+    if batch_size not in {1, 2, 3} or (batch_size > 1 and not instruct):
+        raise ValueError("Local microbatching requires the dedicated Instruct worker and at most three rows")
+    slots = threading.BoundedSemaphore(batch_size if queued else 3)
+
+    def run_batch(rows):
+        try:
+            generate_batch(model, public_prefix, device, tokenizer.eos_token_id, rows)
+        except Exception as error:
+            logging.getLogger("uvicorn.error").error("local_model_batch_failed type=%s", type(error).__name__)
+
+    scheduler = MicrobatchScheduler(batch_size, run_batch) if batch_size > 1 else None
 
     receipt_file = os.environ.get("M4_MODEL_RECEIPTS", "/m4provider/receipts.sqlite")
     with closing(sqlite3.connect(receipt_file)) as db:
@@ -209,7 +226,10 @@ def create_app():
                 if self.prompt:
                     self.prompt = False
                     return
-                self.ids.extend(value.view(-1).tolist())
+                self.append(value.view(-1).tolist())
+
+            def append(self, tokens):
+                self.ids.extend(tokens)
                 text = tokenizer.decode(
                     self.ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
                 )
@@ -248,19 +268,44 @@ def create_app():
 
         stop = Stop()
 
+        fingerprint = hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16]
+        inputs = ids.shape[1]
+
+        def prefill(prefix_length, batch_id, size):
+            if queued:
+                logging.getLogger("uvicorn.error").info(
+                    "local_model_prefill request=%s input=%d public_prefix=%d batch=%s size=%d",
+                    fingerprint, inputs, prefix_length, batch_id, size,
+                )
+
+        def finish(started, outputs, ended_with_eos):
+            try:
+                if outputs is None:
+                    emit({"error": "inference_failed"})
+                else:
+                    with closing(sqlite3.connect(receipt_file)) as db, db:
+                        db.execute("INSERT INTO receipts VALUES (?,?,?)", (str(body.request_id), inputs, outputs))
+                    emit({"usage": {"input_tokens": inputs, "output_tokens": outputs},
+                          "ended_with_eos": ended_with_eos, "text_limit": stop.text_limit and not ended_with_eos})
+            except Exception:
+                emit({"error": "inference_failed"})
+            finally:
+                if queued:
+                    logging.getLogger("uvicorn.error").info(
+                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d eos=%s first_text_ms=%s",
+                        fingerprint, stopped.is_set(), (time.monotonic() - started) * 1000, ended_with_eos,
+                        int((stream.first_text_at - started) * 1000) if stream.first_text_at is not None else None,
+                    )
+                slots.release()
+                emit(None)
+
         def infer():
             started = time.monotonic()
-            ended_with_eos = None
             try:
                 with torch.inference_mode():
                     input_ids = ids.to(device)
                     cached = public_prefix.for_request(input_ids) if public_prefix else {}
-                    if queued:
-                        logging.getLogger("uvicorn.error").info(
-                            "local_model_prefill request=%s input=%d public_prefix=%d",
-                            hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], ids.shape[1],
-                            public_prefix.tokens.shape[1] if cached else 0,
-                        )
+                    prefill(public_prefix.tokens.shape[1] if cached else 0, fingerprint, 1)
                     generated = model.generate(
                         input_ids,
                         attention_mask=torch.ones_like(input_ids),
@@ -272,27 +317,11 @@ def create_app():
                         eos_token_id=eos_ids,
                         stopping_criteria=StoppingCriteriaList([stop]),
                     )
-                inputs = ids.shape[1]
                 outputs = generated.shape[1] - inputs
-                # The upstream can produce its receipt after the gateway has lost its stream.
-                # Persist counts before returning them; never write the prompt or generation.
-                with closing(sqlite3.connect(receipt_file)) as db, db:
-                    db.execute("INSERT INTO receipts VALUES (?,?,?)", (str(body.request_id), inputs, outputs))
-                ended_with_eos = outputs > 0 and generated[0, -1].item() in eos_ids
-                emit({"usage": {"input_tokens": inputs, "output_tokens": outputs},
-                      "ended_with_eos": ended_with_eos, "text_limit": stop.text_limit and not ended_with_eos})
+                eos = outputs > 0 and generated[0, -1].item() in eos_ids
             except Exception:
-                emit({"error": "inference_failed"})
-            finally:
-                if queued:
-                    logging.getLogger("uvicorn.error").info(
-                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d eos=%s first_text_ms=%s",
-                        hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], stopped.is_set(),
-                        (time.monotonic() - started) * 1000, ended_with_eos,
-                        int((stream.first_text_at - started) * 1000) if stream.first_text_at is not None else None,
-                    )
-                slots.release()
-                emit(None)
+                outputs, eos = None, None
+            finish(started, outputs, eos)
 
         async def events():
             try:
@@ -315,10 +344,29 @@ def create_app():
         try:
             if (queued and await request.is_disconnected()) or body.turn_expires_ms <= time.time_ns() // 1_000_000:
                 raise HTTPException(412, "Model turn expired before worker admission")
-            threading.Thread(target=infer, daemon=True).start()
+            if scheduler:
+                admitted = loop.create_future()
+                prefix = public_prefix.cpu_tokens.shape[1] if public_prefix and public_prefix.matches(ids) else 0
+                row = GenerationRow(ids, prefix, not body.tools, body.max_output, tuple(eos_ids), stopped,
+                                    body.turn_expires_ms, stream, infer, prefill, finish, slots.release, admitted)
+                scheduler.submit(row)
+            else:
+                threading.Thread(target=infer, daemon=True).start()
         except BaseException:
             slots.release()
             raise
+        if scheduler:
+            # The scheduler now owns the slot, including cancellation before the first forward.
+            try:
+                while not admitted.done():
+                    await asyncio.wait([admitted], timeout=0.1)
+                    if not admitted.done() and await request.is_disconnected():
+                        stopped.set()
+                if not admitted.result():
+                    raise HTTPException(412, "Model turn expired before worker admission")
+            except BaseException:
+                stopped.set()
+                raise
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
     return app

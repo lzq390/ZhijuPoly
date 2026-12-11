@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat } from "../ci/openscience_model_queue_status.mjs";
+import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified } from "../ci/openscience_model_queue_status.mjs";
 
 test("a returned native POST and an unavailable timeline do not imply an active reply", () => {
   const post = { http: 200 },
@@ -70,4 +70,15 @@ test("a natural answer can vary while role switches, protocol tokens and source 
   for (const reply of ["White.</assistant>", "White.\nUser: another question", "White.\n### System: continue", "White.\nUser\nNext question",
     "White. <|im_end|>", "White. [INST] Hi", "White!\nprint('white')", "White.\n\x60\x60\x60python"])
     assert.equal(plainAnswerFormat(reply), false);
+});
+
+
+test("default streaming and physical slot cancellation have independent evidence gates", () => {
+  assert.equal(modelWaveAcceptance(20, true, {all_observed: false}).passed, false);
+  assert.equal(modelWaveAcceptance(20, true, {all_observed: true}).passed, true);
+  assert.equal(modelWaveAcceptance(20, true).passed, true);
+  assert.equal(modelWaveAcceptance(20, false, {all_observed: true}).passed, false);
+  assert.equal(cancellationTimingVerified(1, 3, -4), false);
+  assert.equal(cancellationTimingVerified(3, 3, -4), true);
+  assert.equal(cancellationTimingVerified(3, -1, 4), false);
 });

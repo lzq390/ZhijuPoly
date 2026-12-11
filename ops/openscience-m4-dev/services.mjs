@@ -17,7 +17,7 @@ const deny = (status, msg) => Object.assign(Error(msg), { status });
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 export async function services(config, validate) {
-  const queue = config.local_queue_owners ? localModelQueue(config.local_queue_owners) : null;
+  const queue = config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
   const secrets = {};
   for (const audience of ["knowledge", "model"]) {
     secrets[audience] = (await readFile(config[audience + "_key_file"], "utf8")).trim();
@@ -62,14 +62,25 @@ export async function services(config, validate) {
       if (queue && modelHeaders) {
         const arriving = performance.now();
         const id = modelHeaders["x-m4-request"];
-        release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+        const trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+        try {
+          release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+        } catch (error) {
+          if (error.status === 429)
+            console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
+              reason:error.message, owner_jobs:error.owner_jobs}));
+          throw error;
+        }
+        const granted = performance.now();
         await validate(page);
         if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
           throw deny(401, "workspace_generation_changed");
         controller.signal.throwIfAborted();
         if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
-        console.info(JSON.stringify({event:"local_model_dispatch",request:digest(id).slice(0,16),
-          background,wait_ms:Math.round(performance.now()-arriving)}));
+        const dispatched = performance.now();
+        console.info(JSON.stringify({event:"local_model_dispatch", ...trace, at_ms:Date.now(),
+          wait_ms:Math.round(dispatched-arriving), queue_only_ms:Math.round(granted-arriving),
+          recheck_ms:Math.round(dispatched-granted)}));
       }
       const source = await request(
         service,

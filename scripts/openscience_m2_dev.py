@@ -501,6 +501,9 @@ def run_stack(args, stack):
     gpu = getattr(args, "m4_local_instruct_gpu", None)
     device_args = instruct_gpu_options(gpu, placement, args.m4_weights) if gpu else ["-e", "CUDA_VISIBLE_DEVICES="]
     cache_public = getattr(args, "m4_public_prefix", False)
+    batch_size = getattr(args, "m4_local_batch_size", 1)
+    if batch_size not in (1, 2, 3) or (batch_size > 1 and not gpu):
+        raise ValueError("Local microbatching requires the dedicated Instruct GPU")
     if cache_public and not placement:
         raise ValueError("The public prefix requires the dedicated local model queue")
     profile = candidate_profile(environment, capacity_five, capacity_ten, capacity_twenty)
@@ -942,6 +945,9 @@ def run_stack(args, stack):
         threads = placement["threads"] if placement else 4
         if placement:
             m4_config["local_queue_owners"] = len(members) - 1
+            if gpu:
+                m4_config.update(local_batch_size=batch_size, stream_answers=True)
+                worker_args += ["-e", f"M4_LOCAL_BATCH_SIZE={batch_size}"]
             if cache_public:
                 worker_args += mount(overlay / "code/public-research.txt", "/m4-public-research.txt")
                 worker_args += ["-e", "M4_PUBLIC_RESEARCH_PREFIX=1"]
@@ -1366,7 +1372,7 @@ http {{
             ready["local_model_queue"] = {**placement, "owners": len(members) - 1, "streams": 1,
                                           "public_prefix": cache_public}
             if gpu:
-                ready["local_model_queue"].update(device="cuda:0", gpu_uuid=gpu)
+                ready["local_model_queue"].update(device="cuda:0", gpu_uuid=gpu, streams=batch_size, stream_answers=True)
         if remote:
             route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
             ready["model_route_sha256"] = hashlib.sha256(
@@ -1465,6 +1471,8 @@ def main():
                         help="Dedicated NUMA-local physical CPU IDs for the twenty-member offline model queue")
     parser.add_argument("--m4-local-instruct-gpu", default=os.environ.get("OPENSCIENCE_M4_LOCAL_INSTRUCT_GPU"),
                         help="Opt in to the pinned Qwen2.5-7B-Instruct release on one NVIDIA GPU UUID, with the local queue")
+    parser.add_argument("--m4-local-batch-size", type=int, choices=(1, 2, 3), default=1,
+                        help="Maximum independent rows per physical Instruct GPU generation")
     parser.add_argument("--m4-public-prefix", action="store_true", default=os.environ.get("OPENSCIENCE_M4_PUBLIC_PREFIX") == "1",
                         help="Opt in to the immutable public Qwen research prefix after local quality validation")
     parser.add_argument("--m4-deepseek-config", type=Path,
