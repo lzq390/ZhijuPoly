@@ -127,14 +127,15 @@ def reviewed_image(image):
 
 
 def model_settings(fixture=None, model_id="qwen2.5-7b", queued_model=False):
-    model_name = {"qwen2.5-7b": "Qwen2.5-7B", "deepseek-v4-flash-agent": "DeepSeek V4 Flash"}[model_id]
+    model_name, output = {"qwen2.5-7b": ("Qwen2.5-7B", 128), "qwen2.5-7b-instruct": ("Qwen2.5-7B-Instruct", 256),
+                          "deepseek-v4-flash-agent": ("DeepSeek V4 Flash", 1024)}[model_id]
     protocols = {"m4local": "@ai-sdk/openai-compatible", "m4local-responses": "@ai-sdk/openai"}
     providers = {
         name: {
             "npm": sdk,
             "name": model_name + " · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
             "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 900000 if queued_model else 300000},
-            "models": {model_id: {"name": model_name, "limit": {"context": 16384, "output": 128 if model_id == "qwen2.5-7b" else 1024}}},
+            "models": {model_id: {"name": model_name, "limit": {"context": 16384, "output": output}}},
         } for name, sdk in protocols.items()
     }
     if fixture is not None:

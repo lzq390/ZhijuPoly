@@ -201,14 +201,53 @@ def model_windows(data, history=None):
         for row in ledger["rows"]:
             start = row.get("physical_prefill_epoch_ms")
             end = row.get("physical_finish_epoch_ms")
-            if isinstance(start, int) and isinstance(end, int) and start <= end:
-                physical.append((tag, start, end, row.get("background") is True))
+            if isinstance(start, int) and isinstance(end, int) and start <= end and type(row.get("background")) is bool:
+                physical.append((tag, start, end, row["background"]))
     return native, http, physical, kinds
 
 
-def reconcile_workload(output, model_report, history_path=None):
-    data = read(model_report)
-    model, http, physical, kinds = model_windows(data, read(history_path) if history_path else None)
+def reconcile_workload(output, model_report, history_path=None, phase_models=None):
+    files = {"r1-first": model_report}
+    if phase_models is not None:
+        for i in range(1, 4):
+            for phase in PHASES:
+                name = f"r{i}-{phase}"
+                if name not in files:
+                    files[name] = phase_models / name / "model-20-final.json"
+    model, http, physical, confirmed = [], [], [], []
+    kinds, runs, fingerprints = {}, set(), set()
+    worker_pin = None
+    for name, path in files.items():
+        data = read(path)
+        recovered = read(history_path) if history_path and name == "r1-first" else None
+        native, requests, work, sources = model_windows(data, recovered)
+        if phase_models is not None:
+            run = data.get("run")
+            if (not run or run in runs or data.get("status") != "measured" or not data.get("ended")
+                    or data.get("planned") != len(TAGS) or len(data["accounts"]) != len(TAGS)):
+                raise ValueError(f"Missing, incomplete or duplicated model wave for {name}")
+            runs.add(run)
+            worker = data.get("worker_before", {})
+            pin = (worker.get("container"), worker.get("model"), worker.get("model_manifest_sha256"))
+            after = data.get("worker_after", {})
+            if (not all(pin) or pin != (after.get("container"), after.get("model"), after.get("model_manifest_sha256"))
+                    or (worker_pin is not None and pin != worker_pin)):
+                raise ValueError(f"Model waves must use the same measured worker and weight manifest: {name}")
+            worker_pin = pin
+            for ledger in data["ledger"]["per_owner"].values():
+                for row in ledger["rows"]:
+                    key = row["request_fingerprint"]
+                    if key in fingerprints:
+                        raise ValueError("The same physical request appears in multiple model records")
+                    fingerprints.add(key)
+        persisted = {r["tag"] for r in [*data["accounts"], *(recovered or {}).get("accounts", [])]
+                     if isinstance(r.get("terminal_epoch_ms"), (int, float))}
+        model.extend(native)
+        confirmed.extend((tag, s, e) for tag, s, e in native if tag in persisted)
+        http.extend(requests)
+        physical.extend((tag, s, e, bg, name) for tag, s, e, bg in work)
+        for kind, count in sources.items():
+            kinds[kind] = kinds.get(kind, 0) + count
     snapshots = output / "workspace-cgroup.ndjson"
     supplemental = output / "after-warm/workspace-cgroup.ndjson"
     if supplemental.is_file():
@@ -221,8 +260,9 @@ def reconcile_workload(output, model_report, history_path=None):
         "definition": "Intervals include their start and exclude their end. Native turn starts at actual POST and ends at persisted terminal if observed. A completed HTTP exchange supplies only an upper bound when the terminal is missing. A timeout while reading history supplies no extension. Model POST and physical worker intervals are separately reported. RF covers the actual HTTP exchange. Container counters include other work in that container.",
         "model_end_sources": kinds,
         "model_http_intervals": len(http),
-        "physical_foreground_intervals": sum(not background for *_, background in physical),
-        "physical_background_intervals": sum(background for *_, background in physical),
+        "model_wave_count": len(files),
+        "physical_foreground_intervals": sum(not bg for _, _, _, bg, _ in physical),
+        "physical_background_intervals": sum(bg for _, _, _, bg, _ in physical),
         "phases": [],
     }
     for i in range(1, 4):
@@ -234,6 +274,11 @@ def reconcile_workload(output, model_report, history_path=None):
                 if isinstance(x.get("sent_epoch_ms"), int) and isinstance(x.get("completed_epoch_ms"), int)
             ]
             raw = phase_rows(output / f"r{i}-{'strict' if phase == 'strict' else 'ordinary'}.json", phase)
+            if phase_models is not None:
+                rf_owners = {tag for tag, _, _ in requests}
+                if (len(rf_owners) != len(requests) or not rf_owners <= set(TAGS)
+                        or any(end < start for _, start, end in requests)):
+                    raise ValueError(f"Invalid or duplicated RF interval for r{i}-{phase}")
             points = []
             for tag in TAGS:
                 click = raw.get(tag, {}).get("click_epoch_ms")
@@ -249,11 +294,12 @@ def reconcile_workload(output, model_report, history_path=None):
                     "own_model": tag in pending,
                     "own_rf": tag in predicting,
                 }
-                point["model_post_in_flight"] = sum(s <= click < e for _, s, e in http)
-                point["model_worker_foreground"] = sum(
-                    s <= click < e and not bg for _, s, e, bg in physical
-                )
-                point["model_worker_background"] = sum(s <= click < e and bg for _, s, e, bg in physical)
+                live_foreground = [(t, wave) for t, s, e, bg, wave in physical if not bg and s <= click < e]
+                point["model_worker_foreground"] = len({t for t, _ in live_foreground})
+                point["model_worker_foreground_waves"] = sorted({wave for _, wave in live_foreground})
+                point["model_worker_background"] = len({t for t, s, e, bg, _ in physical if bg and s <= click < e})
+                point["model_post_in_flight"] = len({t for t, s, e in http if s <= click < e})
+                point["model_pending_with_observed_terminal"] = len({t for t, s, e in confirmed if s <= click < e})
                 latency = raw[tag].get("click_to_interactive_ms" if phase == "strict" else "interactive_ms")
                 if isinstance(latency, (int, float)):
                     start, end = bisect_right(times, click) - 1, bisect_left(times, click + latency)
@@ -274,6 +320,7 @@ def reconcile_workload(output, model_report, history_path=None):
                     "round": i,
                     "phase": phase,
                     "planned_clicks": 20,
+                    "browser_owner_records": len(raw),
                     "observed_clicks": len(points),
                     "model_interval_count": len(model),
                     "rf_interval_count": len(requests),
@@ -285,6 +332,11 @@ def reconcile_workload(output, model_report, history_path=None):
                     "during_physical_foreground_and_rf": sum(
                         x["model_worker_foreground"] > 0 and x["rf_in_flight"] > 0 for x in points
                     ),
+                    "during_physical_foreground_and_own_rf": sum(x["model_worker_foreground"] > 0 and x["own_rf"] for x in points),
+                    "during_confirmed_native_and_rf": sum(x["model_pending_with_observed_terminal"] > 0 and x["rf_in_flight"] > 0 for x in points),
+                    "during_confirmed_native_and_rf_without_foreground": sum(
+                        x["model_pending_with_observed_terminal"] > 0 and x["rf_in_flight"] > 0 and not x["model_worker_foreground"] for x in points
+                    ),
                     "during_physical_background": sum(x["model_worker_background"] > 0 for x in points),
                     "during_all20_both": sum(
                         x["model_pending"] == 20 and x["rf_in_flight"] == 20 for x in points
@@ -293,7 +345,7 @@ def reconcile_workload(output, model_report, history_path=None):
                     "points": points,
                 }
             )
-    write(output / "workload-overlap.json", report)
+    write(output / ("workload-overlap-phases.json" if phase_models is not None else "workload-overlap.json"), report)
 
 
 def summarize(output):
@@ -439,10 +491,14 @@ def main():
         type=Path,
         help="Recovered persisted terminal records from the exact original model run",
     )
+    p.add_argument("--phase-models", type=Path, help="With --reconcile-model for r1-first, also load the other eight "
+                   "rN-{first,return,strict}/model-20-final.json files here. Write workload-overlap-phases.json.")
     args = p.parse_args()
     os.umask(0o077)
     if args.reconcile_model:
-        reconcile_workload(args.output.resolve(strict=True), args.reconcile_model, args.model_history)
+        reconcile_workload(args.output.resolve(strict=True), args.reconcile_model, args.model_history, args.phase_models)
+        if args.phase_models is not None:
+            return 0
         summary_path = args.output / "mixed-summary.json"
         saved = read(summary_path)
         saved["metrics"] = summarize(args.output)
@@ -450,6 +506,8 @@ def main():
                              entry_timing=saved.get("entry_timing", False)))
         write(summary_path, saved)
         return 0
+    if args.phase_models is not None:
+        p.error("--phase-models requires --reconcile-model")
     if args.station is None:
         p.error("--station is required to run a test")
     if args.business_cap_seconds < 60:

@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { modelVerdict, mayAbortSyntheticTurn } from "./openscience_model_queue_status.mjs";
+import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer } from "./openscience_model_queue_status.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -47,7 +47,8 @@ assert.ok(
     stack.platform_dir &&
     active.length === ownerCount,
 );
-assert.equal(stack.model_id, "qwen2.5-7b");
+const gpuTrial = stack.model_id === "qwen2.5-7b-instruct";
+assert.ok(gpuTrial || stack.model_id === "qwen2.5-7b");
 assert.match(stack.model_manifest_sha256, /^[0-9a-f]{64}$/);
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" });
 function worker(exactId) {
@@ -64,7 +65,31 @@ function worker(exactId) {
     cfg = o.HostConfig;
   assert.equal(o.Image, stack.model_image);
   assert.equal(cfg.NetworkMode, "none");
-  assert.ok(o.Config.Env.includes("CUDA_VISIBLE_DEVICES=") && o.Config.Env.includes("HF_HUB_OFFLINE=1"));
+  assert.ok(o.Config.Env.includes("HF_HUB_OFFLINE=1"));
+  const devices = cfg.DeviceRequests ?? [];
+  let physicalGpu = null;
+  if (gpuTrial) {
+    const queue = stack.local_model_queue;
+    assert.equal(queue.device, "cuda:0");
+    assert.equal(queue.streams, 1);
+    assert.match(queue.gpu_uuid, /^GPU-[0-9a-f-]{36}$/i);
+    assert.equal(devices.length, 1);
+    assert.deepEqual(devices[0].DeviceIDs, [queue.gpu_uuid]);
+    assert.ok(devices[0].Capabilities.some(cap => cap.includes("gpu")));
+    const gpuInfo = execFileSync("nvidia-smi", ["--id=" + queue.gpu_uuid, "--query-gpu=index,name,uuid",
+      "--format=csv,noheader,nounits"], {encoding: "utf8", timeout: 8000}).trim().split(/,\s*/);
+    assert.equal(gpuInfo.length, 3);
+    assert.match(gpuInfo[0], /^\d+$/);
+    assert.equal(gpuInfo[2], queue.gpu_uuid);
+    physicalGpu = {host_index: Number(gpuInfo[0]), name: gpuInfo[1], uuid_sha256: digest(gpuInfo[2])};
+    for (const pin of ["CUDA_VISIBLE_DEVICES=0", "NVIDIA_VISIBLE_DEVICES=" + queue.gpu_uuid,
+      "NVIDIA_DRIVER_CAPABILITIES=compute,utility", "M4_LOCAL_MODEL=" + stack.model_id, "M4_LOCAL_MODEL_QUEUE=1"]) {
+      assert.ok(o.Config.Env.includes(pin), "Inconsistent single-GPU model environment");
+    }
+  } else {
+    assert.deepEqual(devices, []);
+    assert.ok(o.Config.Env.includes("CUDA_VISIBLE_DEVICES="));
+  }
   assert.ok(o.Config.Cmd.includes("app.auth.openscience_m4_provider:create_app"));
   assert.equal(o.Mounts.find((m) => m.Destination === "/model").RW, false);
   let resources = null;
@@ -95,7 +120,10 @@ function worker(exactId) {
     memory_limit: cfg.Memory,
     model: stack.model_id,
     weights_readonly: true,
-    gpu_hidden: true,
+    gpu_hidden: !gpuTrial,
+    device: gpuTrial ? "cuda:0" : "cpu",
+    physical_gpu: physicalGpu,
+    model_manifest_sha256: stack.model_manifest_sha256,
     hf_offline: true,
     oom_killed: o.State.OOMKilled,
     running: o.State.Running,
@@ -182,29 +210,7 @@ async function prepare(member, i) {
       .getByRole("button", { name: "Local model capacity " + run + " " + tag, exact: true })
       .click({ timeout: 25000 });
     await f.waitForFunction((s) => location.pathname === "/chat/" + s, session, { timeout: 20000 });
-    await f.evaluate(() => {
-      const seen = { armed: false, first: null, readable: null, turns: new Map() };
-      window.__npLocalModelObservation = seen;
-      const target = '[data-slot="session-turn-markdown"]';
-      const inspect = () => {
-        if (!seen.armed) return;
-        for (const element of document.querySelectorAll(target)) {
-          const text = element.textContent?.trim();
-          if (!text || !element.getClientRects().length) continue;
-          const time = Date.now();
-          seen.first ??= time;
-          if (/\bwhite\b/i.test(text)) seen.readable ??= time;
-          const turn = element.closest("[data-message-id]")?.getAttribute("data-message-id");
-          const visible = element.innerText.trim();
-          if (turn && visible && seen.turns.get(turn)?.text !== visible) {
-            seen.turns.set(turn, { text: visible, last_text_epoch_ms: time });
-          }
-        }
-      };
-      const observer = new MutationObserver(inspect);
-      observer.observe(document, { subtree: true, childList: true, characterData: true });
-      inspect();
-    });
+    await f.evaluate(observeModelAnswer, session);
     const secret = await readFile(
       resolve(stack.registry, bindings[member.user_id].workspace_id, "secret/token"),
     );
@@ -330,21 +336,22 @@ async function history(a) {
           finished = last?.info.time?.completed;
         const turn = users[0]?.info.id;
         // Native builds may place the group on the initiating user or its assistant message.
-        const candidates = [turn, last?.info.id]
-          .filter(Boolean)
-          .flatMap((id) => [
+        const ids = [turn, last?.info.id].filter(Boolean);
+        const candidates = ids.flatMap((id) => [
             ...document.querySelectorAll(
               '[data-message-id="' + CSS.escape(id) + '"] [data-slot="session-turn-markdown"]',
             ),
           ])
-          .filter((node) => node.getClientRects().length);
+          .filter((node) => node.getClientRects().length && node.checkVisibility({visibilityProperty:true, opacityProperty:true}));
         const text = body.trim();
         const renderedMatches = Boolean(text && candidates.some((node) => node.innerText.trim() === text));
-        const matches = [...(window.__npLocalModelObservation?.turns.values() ?? [])].filter(
-          (item) => item.text === text,
-        );
+        const ownTurns = ids.map(id => window.__npLocalModelObservation?.turns.get(id)).filter(Boolean);
+        const matches = ownTurns.filter(item => item.text === text);
         const finalVisible = renderedMatches && matches.length === 1 ? matches[0].last_text_epoch_ms : null;
+        const first = ownTurns.map(item => item.first).filter(Number.isFinite);
+        const readable = ownTurns.map(item => item.readable).filter(Number.isFinite);
         return {
+          measured_text: text,
           rendered_matches: renderedMatches,
           rendered_whitespace_matches: Boolean(
             text &&
@@ -354,8 +361,8 @@ async function history(a) {
           ),
           final_visible_epoch_ms: finalVisible,
           complete_visible_epoch_ms: finished && finalVisible ? Math.max(finished, finalVisible) : null,
-          first_visible_epoch: window.__npLocalModelObservation?.first ?? null,
-          readable_visible_epoch: window.__npLocalModelObservation?.readable ?? null,
+          first_visible_epoch: first.length ? Math.min(...first) : null,
+          readable_visible_epoch: readable.length ? Math.min(...readable) : null,
           history_http: 200,
           user_messages: users.length,
           assistant_messages: assistants.length,
@@ -375,6 +382,11 @@ async function history(a) {
       },
       { path: route(a), question, model: stack.model_id },
     )
+    .then(({measured_text, ...evidence}) => typeof measured_text === "string"
+      ? {...evidence, plain_answer_format: plainAnswerFormat(measured_text),
+        native_answer_sha256: digest(measured_text),
+        whitespace_normalized_answer_sha256: digest(measured_text.replace(/\s+/g, " "))}
+      : evidence)
     .catch((e) => ({
       history_http: null,
       history_timeout: /timed out|TimeoutError/i.test(String(e.message)),
@@ -537,9 +549,12 @@ try {
             return {
               first_visible_epoch_ms: seen?.first ?? null,
               readable_visible_epoch_ms: seen?.readable ?? null,
+              presentation: seen?.presentation ?? null,
               renders: seen
                 ? await Promise.all(
-                    [...seen.turns.values()].map(async (v) => ({
+                    [...seen.turns.values()].filter(v => v.text).map(async (v) => ({
+                      first_final_md_epoch_ms: v.summaryFirst,
+                      first_step_md_epoch_ms: v.stepFirst ?? null,
                       last_text_epoch_ms: v.last_text_epoch_ms,
                       characters: v.text.length,
                       text_sha256: Array.from(
@@ -624,33 +639,15 @@ try {
       max_ms: Math.max(...part.map((r) => r.ms)),
     };
   }
-  capture.summary.complete_visible_p95_ms = pct(
-    verdicts.map((v) => v.complete_visible_ms).filter(Number.isFinite),
-    0.95,
-  );
-  capture.summary.first_visible_p95_ms = pct(
-    verdicts.map((v) => v.first_visible_ms).filter(Number.isFinite),
-    0.95,
-  );
-  capture.summary.seen_rendered_answer = verdicts.filter(
-    (v) => v.valid_answer && v.complete_visible_ms !== null,
-  ).length;
+  const delivery = modelDeliveryMetrics(actors.map(a => a.tag), verdicts, capture.ledger);
+  capture.summary.delivery = delivery;
+  capture.summary.complete_visible_p95_ms = delivery.verified_stop_visible_ms.p95_ms;
+  capture.summary.first_visible_p95_ms = delivery.first_visible_ms.p95_ms;
+  capture.summary.seen_rendered_answer = delivery.correct_stop_visible_ms.observed;
   capture.summary.all_verified =
-    verdicts.length === ownerCount &&
-    verdicts.every(
-      (r) => r.valid_answer && r.user_messages === 1 && r.complete_visible_ms !== null && r.rendered_matches,
-    ) &&
-    capture.ledger.session_tool_calls === 0 &&
-    actors.every((a) => {
-      const owner = capture.ledger.per_owner[a.tag];
-      return (
-        owner.actual_local_receipts > 0 &&
-        owner.rows.every((r) => r.state === "actual") &&
-        owner.rows.some(
-          (r) => r.background === false && r.input_tokens === r.reserved_input && r.output_tokens > 0,
-        )
-      );
-    });
+    delivery.verified_stop_confirmed_ms.observed === ownerCount && delivery.first_visible_ms.observed === ownerCount &&
+    delivery.foreground_queue_wait_ms.observed === ownerCount && delivery.foreground_worker_ms.observed === ownerCount &&
+    capture.ledger.session_tool_calls === 0;
   capture.acceptance = { passed: capture.summary.all_verified, required_owners: ownerCount };
   if (values["cancel-check"]) {
     const tag = capture.cancel.tag;

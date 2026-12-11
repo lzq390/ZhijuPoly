@@ -21,6 +21,55 @@ from verify_openscience_mixed_rounds import (
 
 
 class MixedRoundsTest(TestCase):
+    def test_phase_waves_deduplicate_owners_and_exclude_background_and_http_only_from_foreground(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "mixed-browser"
+            output.mkdir()
+            waves = root / "model-waves"
+            for i in range(1, 4):
+                for phase in PHASES:
+                    label = f"r{i}-{phase}"
+                    real = label in {"r1-first", "r1-return"}
+                    start = 100 if real else 500
+                    accounts = [{"tag": tag, "start_ms": start, "post_ms": 100} for tag in TAGS]
+                    accounts[0]["terminal_epoch_ms"] = start + 100
+                    physical = None if label == "r1-strict" else real
+                    rows = [{"request_fingerprint": label, "physical_prefill_epoch_ms": 110,
+                             "physical_finish_epoch_ms": 145, "background": physical is False}]
+                    if physical is None:
+                        rows[0].pop("background")
+                    pin = {"container": "worker", "model": "test", "model_manifest_sha256": "pinned"}
+                    model = {"run": label, "planned": 20, "status": "measured", "ended": True, "accounts": accounts,
+                             "worker_before": pin, "worker_after": pin,
+                             "ledger": {"per_owner": {"a": {"rows": rows}}}}
+                    f = root / "model-20-final.json" if label == "r1-first" else waves / label / "model-20-final.json"
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(json.dumps(model))
+                    rf = [{"tag": tag, "sent_epoch_ms": 110, "completed_epoch_ms": 155} for tag in TAGS]
+                    (root / f"rf-{label}.json").write_text(json.dumps({"rows": rf}))
+            accounts = {tag: {"ok": False} for tag in TAGS}
+            accounts["a"]["click_epoch_ms"] = 142
+            accounts["b"]["click_epoch_ms"] = 145
+            (output / "r1-ordinary.json").write_text(json.dumps({
+                "planned_users": 20, "mode": "isolated", "login_preload": True, "rounds": {"return": {"accounts": accounts}}
+            }))
+            first = root / "model-20-final.json"
+            reconcile_workload(output, first, phase_models=waves)
+            report = json.loads((output / "workload-overlap-phases.json").read_bytes())
+            result = next(r for r in report["phases"] if r["phase"] == "return" and r["round"] == 1)
+            self.assertEqual(report["model_wave_count"], 9)
+            self.assertEqual((result["during_confirmed_native_and_rf"], result["during_physical_foreground_and_rf"],
+                              result["during_confirmed_native_and_rf_without_foreground"]), (2, 1, 1))
+            point = result["points"][0]
+            self.assertEqual((point["model_pending"], point["model_pending_with_observed_terminal"],
+                              point["model_worker_foreground"], point["model_worker_background"]), (20, 1, 1, 1))
+            self.assertEqual(point["model_worker_foreground_waves"], ["r1-first", "r1-return"])
+            self.assertFalse((output / "workload-overlap.json").exists())
+            (waves / "r1-return/model-20-final.json").write_bytes(first.read_bytes())
+            with self.assertRaisesRegex(ValueError, "duplicated model wave"):
+                reconcile_workload(output, first, phase_models=waves)
+
     def test_per_round_tail_is_reported_separately_from_the_original_pooled_target(self):
         samples = [{"recorded": True} for _ in TAGS]
         phases = {

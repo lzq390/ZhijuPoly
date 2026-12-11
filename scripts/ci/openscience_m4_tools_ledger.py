@@ -49,7 +49,7 @@ def main():
     require(stack["pg"] == pg and stack["deployment"] == spec["deployment"]
             and stack.get("environment", "dev-m1") == env, "Wrong model receipt store or authority")
     model_id = stack.get("model_id", "qwen2.5-7b")
-    require(model_id in {"qwen2.5-7b", "deepseek-v4-flash-agent"}, "Unknown prediction model")
+    require(model_id in {"qwen2.5-7b", "qwen2.5-7b-instruct", "deepseek-v4-flash-agent"}, "Unknown prediction model")
     database = "nexpoly_deploy_m6" if env == "deploy-m6" else "nexpoly_m2_dev"
     members = spec["members"]
     profiles = json.loads((Path(__file__).resolve().parents[2] / "backend/app/auth/openscience_candidates.json").read_bytes())

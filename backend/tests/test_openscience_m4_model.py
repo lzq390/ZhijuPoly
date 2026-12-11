@@ -16,6 +16,7 @@ from psycopg.rows import dict_row
 import pytest
 
 from app.auth.openscience_m4_model import BASE, ModelLedger, install_model, prepare_model_request, provider_input
+from app.auth.openscience_m4_instruct_release import INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL
 from app.auth.openscience_m4_tools import PREDICT, prediction_call
 
 
@@ -195,7 +196,9 @@ def test_model_protocols_missing_usage_and_interrupted_provider(ledger):
 
 @pytest.mark.parametrize("protocol", ["chat/completions", "responses"])
 @pytest.mark.parametrize("ended_with_eos", [False, True])
-def test_full_output_budget_reports_the_observed_last_token(ledger, protocol, ended_with_eos):
+@pytest.mark.parametrize("model", ["qwen2.5-7b", INSTRUCT_MODEL])
+def test_full_output_budget_reports_the_observed_last_token(ledger, monkeypatch, protocol, ended_with_eos, model):
+    monkeypatch.setenv("M4_LOCAL_MODEL", model)
     ident = actor()
 
     def principal(request: Request):
@@ -212,7 +215,7 @@ def test_full_output_budget_reports_the_observed_last_token(ledger, protocol, en
 
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            body = {"model": "qwen2.5-7b", "max_output_tokens": 4}
+            body = {"model": model, "max_output_tokens": 4}
             if protocol == "responses":
                 body["input"] = "Hello"
             else:
@@ -223,7 +226,8 @@ def test_full_output_budget_reports_the_observed_last_token(ledger, protocol, en
                 assert response.json()["status"] == ("completed" if ended_with_eos else "incomplete")
             else:
                 assert response.json()["choices"][0]["finish_reason"] == ("stop" if ended_with_eos else "length")
-            assert ledger.summary(ident["user_id"])["used_tokens"] == 12
+            usage = ledger.summary(ident["user_id"])
+            assert usage["used_tokens"] == 12 and usage["records"][0]["model"] == model
 
     asyncio.run(check())
 
@@ -235,6 +239,25 @@ def test_model_does_not_accept_user_selected_provider():
         )
     work = provider_input({"model": "qwen2.5-7b", "input": "hello", "max_output_tokens": 999}, "responses")
     assert work["max_output"] == 12 and "hello" in work["prompt"]
+
+
+@pytest.mark.parametrize("protocol,key", [("responses", "input"), ("chat.completions", "messages")])
+def test_local_instruct_uses_its_chat_template_and_reserves_the_requested_output(protocol, key):
+    body = {"model": INSTRUCT_MODEL, key: [{"role": "user", "content": "Explain entropy briefly."}]}
+    for requested, expected in [(11, 11), (999, INSTRUCT_MAX_OUTPUT)]:
+        work, scope = prepare_model_request({**body, "max_tokens": requested}, protocol, INSTRUCT_MODEL)
+        assert work == {"messages": body[key], "tools": [], "force_function": False, "max_output": expected}
+        assert scope is None
+    signature = {"name": PREDICT, "parameters": {"type": "object"}}
+    choice = {"name": PREDICT}
+    if protocol == "chat.completions":
+        signature, choice = {"function": signature}, {"function": choice}
+    work, _ = prepare_model_request({
+        **body, "tools": [{"type": "function", **signature}], "tool_choice": {"type": "function", **choice},
+    }, protocol, INSTRUCT_MODEL)
+    assert work["force_function"] and work["max_output"] == INSTRUCT_MAX_TOOL_OUTPUT
+    with pytest.raises(HTTPException, match="Unknown development model"):
+        prepare_model_request(body, protocol)
 
 
 @pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])

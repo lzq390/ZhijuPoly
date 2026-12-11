@@ -1,4 +1,4 @@
-"""Development-only owner-bound budget and OpenAI-compatible gateway to the pinned CPU worker."""
+"""Development-only owner-bound budget and OpenAI-compatible gateway to a pinned model worker."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 from psycopg import OperationalError
 
+from app.auth.openscience_m4_instruct_release import INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL
 from app.auth.openscience_m4_provider import DEEPSEEK_INPUT_CEILING, DEEPSEEK_MAX_OUTPUT, DEEPSEEK_MODEL, MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
 from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, auto_prediction_scope, messages_for_model, prediction_call, prediction_offer
 
@@ -263,6 +264,8 @@ def prepare_model_request(body, protocol, model=MODEL):
     cap = MAX_TOOL_OUTPUT if offered else (48 if answered_prediction or workspace_catalog else MAX_OUTPUT)
     if model == DEEPSEEK_MODEL:
         cap = DEEPSEEK_MAX_OUTPUT
+    elif model == INSTRUCT_MODEL:
+        cap = INSTRUCT_MAX_TOOL_OUTPUT if offered else INSTRUCT_MAX_OUTPUT
     max_out = body.get("max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", cap)))
     if type(max_out) is not int or max_out < 1:
         raise HTTPException(422, "Invalid output token limit")
@@ -285,7 +288,7 @@ def prepare_model_request(body, protocol, model=MODEL):
                     func = call["function"]
                     func["arguments"] = json.dumps(func["arguments"], ensure_ascii=False, separators=(",", ":"))
         return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}, scope
-    if workspace_catalog or has_history:
+    if workspace_catalog or has_history or model == INSTRUCT_MODEL:
         # The pinned tokenizer knows Qwen's function signatures, assistant call and
         # tool response delimiters. Render at the worker, where the assets live.
         for row in messages:
@@ -469,9 +472,13 @@ class Output:
 
 
 def install_model(app, principal, *, request_key, transport=None, ledger=None, environment="dev-m1"):
-    model = os.environ.get("M4_EXTERNAL_MODEL") or MODEL
-    if model not in {MODEL, DEEPSEEK_MODEL}:
-        raise ValueError("Unknown fixed M4 model")
+    remote_model = os.environ.get("M4_EXTERNAL_MODEL")
+    local_model = os.environ.get("M4_LOCAL_MODEL")
+    if remote_model and (local_model or remote_model != DEEPSEEK_MODEL):
+        raise ValueError("Unknown or conflicting fixed external M4 model")
+    if local_model and local_model not in {MODEL, INSTRUCT_MODEL}:
+        raise ValueError("Unknown fixed local M4 model")
+    model = remote_model or local_model or MODEL
     external = model == DEEPSEEK_MODEL
     input_limit = DEEPSEEK_INPUT_CEILING if external else 16384
     ledger = ledger or ModelLedger(app.state.auth.connection)

@@ -1,4 +1,4 @@
-"""Read-only offline Qwen CPU worker. Only the private development model gateway mounts its socket."""
+"""Offline Qwen worker served exclusively on the private development gateway socket."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.auth.openscience_m4_instruct_release import (
+    INSTRUCT_MANIFEST_SHA256, INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL,
+)
 from app.auth.openscience_m4_tools import TOOL_CLOSE, TOOL_OPEN, TOOL_PREFIX, prediction_call
 
 MODEL = "qwen2.5-7b"
@@ -38,7 +41,7 @@ class Prompt(BaseModel):
     messages: list[dict] | None = None
     tools: list[dict] = Field(default_factory=list)
     force_function: bool = False
-    max_output: int = Field(ge=1, le=MAX_TOOL_OUTPUT, strict=True)
+    max_output: int = Field(ge=1, le=max(INSTRUCT_MAX_OUTPUT, MAX_TOOL_OUTPUT), strict=True)
 
 
 class Generate(Prompt):
@@ -51,12 +54,19 @@ class ReceiptQuery(BaseModel):
     requests: list[UUID] = Field(min_length=1, max_length=32)
 
 
-def verified_weights(directory):
+def verified_weights(directory, model_id=MODEL):
     manifest = (directory / "asset_manifest.json").read_bytes()
-    if hashlib.sha256(manifest).hexdigest() != MANIFEST:
+    expected_manifest = {MODEL: MANIFEST, INSTRUCT_MODEL: INSTRUCT_MANIFEST_SHA256}[model_id]
+    if hashlib.sha256(manifest).hexdigest() != expected_manifest:
         raise ValueError("Unexpected Qwen development release manifest")
     release = json.loads(manifest)
     names = (*release["expected_files_sha256"], "generation_config.json", "merges.txt", "vocab.json")
+    if model_id == INSTRUCT_MODEL:
+        names = tuple(release["local_files"])
+        if {p.name for p in directory.iterdir()} != {*names, "asset_manifest.json"} or any(
+            (directory / name).is_symlink() or not (directory / name).is_file() for name in names
+        ):
+            raise ValueError("Unexpected contents of the pinned Instruct release")
     for name in names:
         expected = release["local_files"][name]["sha256"]
         with (directory / name).open("rb") as source:
@@ -67,14 +77,14 @@ def verified_weights(directory):
 class PublicResearchPrefix:
     """The cached tensors originate solely from the release file, never from an admitted request."""
 
-    def __init__(self, model, tokenizer, path, *, reuse=True):
+    def __init__(self, model, tokenizer, path, *, reuse=True, device="cpu"):
         template = path.read_bytes()
         if hashlib.sha256(template).hexdigest() != PUBLIC_RESEARCH_PROMPT_SHA256:
             raise ValueError("Unexpected public workspace research template")
         tokens = tokenizer.encode("<|im_start|>system\n" + template.decode("utf-8").rstrip(),
                                   add_special_tokens=False, return_tensors="pt")
         # The final BPE token can join suffix punctuation. Exact token comparison still gates every reuse.
-        self.tokens = tokens[:, :((tokens.shape[1] - 1) // 512) * 512]
+        self.tokens = tokens[:, :((tokens.shape[1] - 1) // 512) * 512].to(device)
         self.model = model
         self.cache = self.prefill() if reuse else None
 
@@ -100,17 +110,26 @@ def create_app():
     from transformers.generation.streamers import BaseStreamer
 
     directory = Path("/model")
-    verified_weights(directory)
+    model_id = os.environ.get("M4_LOCAL_MODEL", MODEL)
+    instruct = model_id == INSTRUCT_MODEL
+    if model_id not in {MODEL, INSTRUCT_MODEL}:
+        raise ValueError("Unknown local model")
+    device = "cuda:0" if instruct else "cpu"
+    if instruct and (not torch.cuda.is_available() or torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported()):
+        raise RuntimeError("The Instruct worker requires one visible BF16-capable CUDA device")
+    verified_weights(directory, model_id)
     tokenizer = AutoTokenizer.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
     model = AutoModelForCausalLM.from_pretrained(
         directory, dtype=torch.bfloat16, local_files_only=True, trust_remote_code=False
     ).eval()
+    if instruct:
+        model.to(device)
     public_prefix = None
     if os.environ.get("M4_PUBLIC_RESEARCH_PREFIX") == "1":
-        public_prefix = PublicResearchPrefix(model, tokenizer, Path("/m4-public-research.txt"))
-    queued = os.environ.get("M4_LOCAL_MODEL_QUEUE") == "1" or public_prefix is not None
+        public_prefix = PublicResearchPrefix(model, tokenizer, Path("/m4-public-research.txt"), device=device)
+    queued = instruct or os.environ.get("M4_LOCAL_MODEL_QUEUE") == "1" or public_prefix is not None
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    # A cancelled request may still be finishing its current CPU forward pass.
+    # A cancelled request may still be finishing its current forward pass.
     slots = threading.BoundedSemaphore(1 if queued else 3)
 
     receipt_file = os.environ.get("M4_MODEL_RECEIPTS", "/m4provider/receipts.sqlite")
@@ -133,6 +152,11 @@ def create_app():
             return {rid: {"input_tokens": i, "output_tokens": o} for rid, i, o in rows}
 
     def encode(body):
+        output_ceiling = MAX_TOOL_OUTPUT
+        if instruct:
+            output_ceiling = INSTRUCT_MAX_TOOL_OUTPUT if body.tools else INSTRUCT_MAX_OUTPUT
+        if body.max_output > output_ceiling:
+            raise HTTPException(422, "Maximum output exceeds this local deployment's limit")
         if body.messages:
             if body.prompt is not None:
                 raise HTTPException(422, "Ambiguous model input")
@@ -140,6 +164,9 @@ def create_app():
                                                    add_generation_prompt=True)
             if body.force_function:
                 prompt += TOOL_PREFIX
+        elif instruct and body.prompt:
+            prompt = tokenizer.apply_chat_template([{"role": "user", "content": body.prompt}], tokenize=False,
+                                                   add_generation_prompt=True)
         else:
             prompt = body.prompt
         if not prompt or len(prompt) > 384000:
@@ -159,6 +186,11 @@ def create_app():
         eos_ids = [tokenizer.eos_token_id]
         if body.messages:
             eos_ids.append(tokenizer.convert_tokens_to_ids("<|im_end|>"))
+        if instruct:
+            configured_eos = model.generation_config.eos_token_id
+            if isinstance(configured_eos, int):
+                configured_eos = [configured_eos]
+            eos_ids = list(dict.fromkeys([*eos_ids, *(configured_eos or [])]))
         stopped = threading.Event()
         loop = asyncio.get_running_loop()
         queue = asyncio.Queue()
@@ -171,6 +203,7 @@ def create_app():
                 self.prompt = True
                 self.ids = []
                 self.text = ""
+                self.first_text_at = None
 
             def put(self, value):
                 if self.prompt:
@@ -181,7 +214,10 @@ def create_app():
                     self.ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
                 )
                 if text.startswith(self.text) and not text.endswith("\ufffd") and len(text) > len(self.text):
-                    emit({"text": text[len(self.text) :]})
+                    delta = text[len(self.text):]
+                    if self.first_text_at is None and delta.replace("\ufffd", "").strip():
+                        self.first_text_at = time.monotonic()
+                    emit({"text": delta})
                     self.text = text
 
             def end(self):
@@ -207,7 +243,7 @@ def create_app():
                     return TOOL_CLOSE in prefix
                 # A regular answer retains the text-only output cap even though the
                 # SDK advertised tools for this user turn.
-                self.text_limit = len(stream.ids) >= MAX_OUTPUT and not TOOL_OPEN.startswith(prefix)
+                self.text_limit = len(stream.ids) >= (INSTRUCT_MAX_OUTPUT if instruct else MAX_OUTPUT) and not TOOL_OPEN.startswith(prefix)
                 return self.text_limit
 
         stop = Stop()
@@ -217,7 +253,8 @@ def create_app():
             ended_with_eos = None
             try:
                 with torch.inference_mode():
-                    cached = public_prefix.for_request(ids) if public_prefix else {}
+                    input_ids = ids.to(device)
+                    cached = public_prefix.for_request(input_ids) if public_prefix else {}
                     if queued:
                         logging.getLogger("uvicorn.error").info(
                             "local_model_prefill request=%s input=%d public_prefix=%d",
@@ -225,8 +262,8 @@ def create_app():
                             public_prefix.tokens.shape[1] if cached else 0,
                         )
                     generated = model.generate(
-                        ids,
-                        attention_mask=torch.ones_like(ids),
+                        input_ids,
+                        attention_mask=torch.ones_like(input_ids),
                         max_new_tokens=body.max_output,
                         do_sample=False,
                         pad_token_id=tokenizer.eos_token_id,
@@ -249,9 +286,10 @@ def create_app():
             finally:
                 if queued:
                     logging.getLogger("uvicorn.error").info(
-                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d eos=%s",
+                        "local_model_finished request=%s cancelled=%s elapsed_ms=%d eos=%s first_text_ms=%s",
                         hashlib.sha256(str(body.request_id).encode()).hexdigest()[:16], stopped.is_set(),
                         (time.monotonic() - started) * 1000, ended_with_eos,
+                        int((stream.first_text_at - started) * 1000) if stream.first_text_at is not None else None,
                     )
                 slots.release()
                 emit(None)

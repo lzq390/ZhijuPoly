@@ -32,6 +32,39 @@ class PostgresCapacityTrialTest(TestCase):
                         self.assertIsNone(stack.capacity_trial_pg_connections(environment, twenty, platform))
 
 
+class LocalInstructTrialTest(TestCase):
+    def test_only_the_pinned_release_and_one_explicit_gpu_can_join_the_local_queue(self):
+        gpu = "GPU-12345678-1234-1234-1234-123456789abc"
+        with TemporaryDirectory() as tmp:
+            weights = Path(tmp)
+            manifest = weights / "asset_manifest.json"
+            manifest.write_bytes((stack.ROOT / "ops/openscience-m4-dev/qwen2.5-7b-instruct.manifest.json").read_bytes())
+            placement = {"cpus": "0", "numa": 0, "threads": 1}
+            args = stack.instruct_gpu_options(gpu, placement, weights)
+            self.assertEqual(args[0:2], ["--gpus", "device=" + gpu])
+            for setting in ("NVIDIA_VISIBLE_DEVICES=" + gpu, "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+                            "CUDA_VISIBLE_DEVICES=0", "M4_LOCAL_MODEL=qwen2.5-7b-instruct"):
+                self.assertIn(setting, args)
+            for device, cpus in (("all", placement), (gpu + "," + gpu, placement), (gpu, None)):
+                with self.subTest(device=device, cpus=cpus), self.assertRaisesRegex(ValueError, "one full NVIDIA"):
+                    stack.instruct_gpu_options(device, cpus, weights)
+            manifest.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "pinned local release"):
+                stack.instruct_gpu_options(gpu, placement, weights)
+
+    def test_workspace_selects_the_same_instruct_release_for_chat_responses_and_titles(self):
+        model_id = stack.INSTRUCT_MODEL
+        settings = stack.runpy.run_path(str(stack.ROOT / "ops/openscience-m3-dev/workspace.py"))["model_settings"]
+        config = settings(model_id=model_id, queued_model=True)
+        self.assertEqual(config["model"], "m4local/" + model_id)
+        self.assertEqual(config["small_model"], config["model"])
+        for name in ("m4local", "m4local-responses"):
+            models = config["provider"][name]["models"]
+            self.assertEqual(list(models), [model_id])
+            self.assertEqual(models[model_id]["limit"], {"context": 16384, "output": 256})
+        self.assertEqual(settings()["model"], "m4local/qwen2.5-7b")
+
+
 class WorkspaceShutdownTest(TestCase):
     def test_temporary_busy_user_does_not_block_other_users(self):
         attempts = []

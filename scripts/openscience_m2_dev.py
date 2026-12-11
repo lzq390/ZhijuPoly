@@ -37,6 +37,7 @@ DEFAULT = Path.home() / ".local/state"
 REGISTRY = DEFAULT / "nexpoly-openscience-m1-dev"
 sys.path.insert(0, str(ROOT / "backend"))
 from app.auth.openscience_candidate import PROFILES, candidate_database, candidate_members, candidate_profile
+from app.auth.openscience_m4_instruct_release import INSTRUCT_MANIFEST_SHA256, INSTRUCT_MODEL
 
 SECOND_ROOT = DEFAULT / "nexpoly-m6-ac22"
 DEPLOY_ROOT = DEFAULT / "nexpoly-m6-deploy-01"
@@ -133,6 +134,8 @@ def workspace_overlay(args, state, transport):
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         code = Path(tmp) / "code"
         model_options = {"model_id": DEEPSEEK_ID} if getattr(args, "m4_deepseek_config", None) else {}
+        if getattr(args, "m4_local_instruct_gpu", None):
+            model_options["model_id"] = INSTRUCT_MODEL
         if getattr(args, "m4_local_cpus", None):
             model_options["queued_model"] = True
             if getattr(args, "m4_public_prefix", False):
@@ -465,6 +468,15 @@ def capacity_trial_pg_connections(environment, capacity_twenty, platform):
     return 160
 
 
+def instruct_gpu_options(gpu, placement, weights):
+    if not placement or not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gpu):
+        raise ValueError("The Instruct worker requires the dedicated local queue and one full NVIDIA GPU UUID")
+    if hashlib.sha256((weights / "asset_manifest.json").read_bytes()).hexdigest() != INSTRUCT_MANIFEST_SHA256:
+        raise ValueError("The Instruct worker requires its pinned local release")
+    return ["--gpus", f"device={gpu}", "-e", f"NVIDIA_VISIBLE_DEVICES={gpu}", "-e", "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+            "-e", "CUDA_VISIBLE_DEVICES=0", "-e", f"M4_LOCAL_MODEL={INSTRUCT_MODEL}"]
+
+
 def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
@@ -486,6 +498,8 @@ def run_stack(args, stack):
         if not platform or not args.m4 or args.m4_deepseek_config or args.verify_retries:
             raise ValueError("The model queue requires the complete dedicated station with local Qwen")
         placement = local_model_placement(args.m4_local_cpus)
+    gpu = getattr(args, "m4_local_instruct_gpu", None)
+    device_args = instruct_gpu_options(gpu, placement, args.m4_weights) if gpu else ["-e", "CUDA_VISIBLE_DEVICES="]
     cache_public = getattr(args, "m4_public_prefix", False)
     if cache_public and not placement:
         raise ValueError("The public prefix requires the dedicated local model queue")
@@ -923,6 +937,8 @@ def run_stack(args, stack):
         else:
             worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
             worker_module = "app.auth.openscience_m4_provider:create_app"
+            if gpu:
+                env["M4_LOCAL_MODEL"] = INSTRUCT_MODEL
         threads = placement["threads"] if placement else 4
         if placement:
             m4_config["local_queue_owners"] = len(members) - 1
@@ -963,8 +979,7 @@ def run_stack(args, stack):
             "PYTHONDONTWRITEBYTECODE=1",
             "-e",
             "HF_HUB_OFFLINE=1",
-            "-e",
-            "CUDA_VISIBLE_DEVICES=",
+            *device_args,
             "-e",
             f"OMP_NUM_THREADS={threads}",
             "-e",
@@ -1346,10 +1361,12 @@ http {{
             return (worker_ipc / "model.sock").is_socket()
 
         wait(model_ready, "private M4 model worker", 180)
-        ready.update(m4=True, model_image=API_IMAGE, model_id=DEEPSEEK_ID if remote else "qwen2.5-7b")
+        ready.update(m4=True, model_image=API_IMAGE, model_id=env.get("M4_EXTERNAL_MODEL", env.get("M4_LOCAL_MODEL", "qwen2.5-7b")))
         if placement:
             ready["local_model_queue"] = {**placement, "owners": len(members) - 1, "streams": 1,
                                           "public_prefix": cache_public}
+            if gpu:
+                ready["local_model_queue"].update(device="cuda:0", gpu_uuid=gpu)
         if remote:
             route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
             ready["model_route_sha256"] = hashlib.sha256(
@@ -1446,6 +1463,8 @@ def main():
     parser.add_argument("--recovery-authority-vm", type=Path, help="Private loopback guest directory for the deploy-m6 recovery login API")
     parser.add_argument("--m4-local-cpus", default=os.environ.get("OPENSCIENCE_M4_LOCAL_CPUS"),
                         help="Dedicated NUMA-local physical CPU IDs for the twenty-member offline model queue")
+    parser.add_argument("--m4-local-instruct-gpu", default=os.environ.get("OPENSCIENCE_M4_LOCAL_INSTRUCT_GPU"),
+                        help="Opt in to the pinned Qwen2.5-7B-Instruct release on one NVIDIA GPU UUID, with the local queue")
     parser.add_argument("--m4-public-prefix", action="store_true", default=os.environ.get("OPENSCIENCE_M4_PUBLIC_PREFIX") == "1",
                         help="Opt in to the immutable public Qwen research prefix after local quality validation")
     parser.add_argument("--m4-deepseek-config", type=Path,

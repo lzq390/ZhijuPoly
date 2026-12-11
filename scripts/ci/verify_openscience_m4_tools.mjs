@@ -16,7 +16,7 @@ const { values } = parseArgs({ options: { state: { type: "string" }, output: { t
 const state = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const modelID = stack.model_id ?? "qwen2.5-7b";
-assert.ok(["qwen2.5-7b", "deepseek-v4-flash-agent"].includes(modelID), "Unknown candidate model");
+assert.ok(["qwen2.5-7b", "qwen2.5-7b-instruct", "deepseek-v4-flash-agent"].includes(modelID), "Unknown candidate model");
 const environment = stack.environment ?? "dev-m1";
 assert.ok(["dev-m1", "deploy-m6"].includes(environment) && stack.m4 && stack.gateway_image);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
