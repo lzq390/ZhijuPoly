@@ -9,6 +9,8 @@ export type ModuleTool = {
   pressed?: boolean;
   /** Shows progress in place of the icon, e.g. while the assistant is answering. */
   busy?: boolean;
+  /** No action right now, e.g. refresh while signed out. */
+  disabled?: boolean;
   controls?: string;
   buttonRef?: RefObject<HTMLButtonElement | null>;
   onClick: () => void;
@@ -33,6 +35,7 @@ function ToolButton({ tool }: { tool: ModuleTool }) {
       aria-pressed={tool.pressed}
       aria-controls={tool.controls}
       aria-busy={tool.busy || undefined}
+      disabled={tool.disabled}
       onClick={tool.onClick}
     >
       {tool.busy ? <LoaderCircle className="np-module-tools__spin" aria-hidden="true" /> : tool.icon}

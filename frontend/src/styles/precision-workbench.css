@@ -1,66 +1,16 @@
 /* 精密白工作台：左侧共享结构画板 + 右侧常驻任务面板。
-   Shared by the pages that carry .np-precision (均聚物性质预测, Tg 逆向设计); the shared
-   workbench keeps its own defaults elsewhere. The kit's class names keep the np-hp- prefix of
-   the page that introduced them. MASTER 3.6 lists this palette as a bounded page exception. */
+   Shared by the pages that carry .np-precision (均聚物性质预测, Tg 逆向设计, 结构工作台). Colours,
+   type, radii and the small shared components come from precision-foundation.css (import it
+   first); this file lays out the canvas, the task panel and the Ketcher skin. MASTER 3.6 lists the
+   palette as a bounded exception. */
 
-/* Visual system “精密白” (precision light), see the page spec. Foundation first: one ink, the
-   platform cobalt as the only action colour, three channel colours that only mean a property
-   group; IBM Plex Sans/Mono served by the app; a 4px spacing grid; three radii (control 8, card
-   12, surface 14 as on every platform page) and two elevations (raised control, floating card). */
+/* Workbench measures; the foundation tokens (--np-hp-ink, --np-hp-fs, …) are set on .np-precision. */
 .np-structure-workbench.np-precision {
-  --np-hp-ink: #101a2e;
-  --np-hp-ink2: #3a4760;
-  /* ≥ 4.9:1 on every surface this page uses, hover tint included. */
-  --np-hp-muted: #5f6b80;
-  --np-hp-line: #e4e8ef;
-  --np-hp-line2: #d3dae4;
-  --np-hp-tick: #c3ccd8;
-  --np-hp-hover: #f1f4f8;
-  --np-hp-paper: #f2f4f7;
-  --np-hp-tint: #f7f9fb;
-  --np-hp-sunken: #f1f4f8;
-  --np-hp-sheet: #fbfcfd;
-  --np-hp-blue: var(--np-theme-blue);
-  --np-hp-blue-strong: var(--np-theme-blue-strong);
-  --np-hp-blue-ink: #1d47c8;
-  --np-hp-blue-soft: #edf2ff;
-  --np-hp-thermal: #c65a24;
-  /* The thermal hue as text: #c65a24 is 4.3:1 on white, fine for marks but short of 4.5:1 for numbers. */
-  --np-hp-thermal-ink: #b0501f;
-  --np-hp-mechanical: #0e8073;
-  --np-hp-permeability: #6a4fd0;
-  /* Direction of change against a compared run (≥ 4.5:1 on white and on the hover tint). */
-  --np-hp-up: #157038;
-  --np-hp-up-soft: #e8f5ec;
-  --np-hp-down: #c22a2a;
-  --np-hp-down-soft: #fdeceb;
-  --np-hp-mono: "IBM Plex Mono", var(--font-mono);
-  --np-hp-radius-control: 8px;
-  --np-hp-radius-card: 12px;
-  --np-hp-raise: 0 1px 2px rgba(16, 26, 46, 0.06);
-  --np-hp-float: 0 1px 2px rgba(16, 26, 46, 0.04), 0 16px 36px -18px rgba(16, 26, 46, 0.24);
-  --np-hp-surface-shadow: 0 1px 2px rgba(16, 26, 46, 0.04), 0 14px 36px -20px rgba(16, 26, 46, 0.2);
-  --np-hp-panel-min: 400px;
-  --np-hp-panel-max: 480px;
   /* Fill the work area on common screens; only ultrawide windows hit this cap and centre. */
   --np-hp-frame-max: 1680px;
-  /* Matches the platform title inset (20px, 36px at 2K), so the surface edges line up with the
-     title on the left and the header tools on the right. */
-  --np-hp-gutter: 20px;
   --np-hp-pad: 18px;
-  /* The platform's surface radius; cards (12) and controls (8) step down from it. */
-  --np-hp-radius: 14px;
-  --np-hp-fs: 14px;
-  --np-hp-fs-sm: 13px;
-  --np-hp-fs-xs: 12px;
-  --np-hp-fs-title: 16px;
-  --np-hp-fs-lg: 16px;
-  --np-hp-fs-value: 16px;
   --np-hp-row: 36px;
   --np-hp-btn: 48px;
-  --np-hp-control: 32px;
-  --np-hp-icon: 16px;
-  --np-hp-glyph: 26px;
   --np-hp-tool-h: 32px;
   --np-hp-tool-fs: 13px;
   --np-hp-canvas-min: 360px;
@@ -70,11 +20,6 @@
   font-family: var(--font-body);
 }
 
-/* Channel colour per property group; children read --np-hp-channel. */
-.np-precision .is-thermal { --np-hp-channel: var(--np-hp-thermal); --np-hp-channel-soft: rgba(198, 90, 36, 0.08); }
-.np-precision .is-mechanical { --np-hp-channel: var(--np-hp-mechanical); --np-hp-channel-soft: rgba(14, 128, 115, 0.08); }
-.np-precision .is-permeability { --np-hp-channel: var(--np-hp-permeability); --np-hp-channel-soft: rgba(106, 79, 208, 0.08); }
-
 /* ---------- page frame ---------- */
 .np-structure-workbench.np-precision .np-hp-page {
   padding: 0 var(--np-hp-gutter) var(--np-hp-gutter);
@@ -82,8 +27,9 @@
 
 .np-structure-workbench.np-precision .np-hp-workbench {
   display: grid;
-  /* Results get ~42% of the surface, within readable limits, instead of a fixed column. */
-  grid-template-columns: minmax(0, 1fr) clamp(var(--np-hp-panel-min), 42%, var(--np-hp-panel-max));
+  /* The canvas takes what the shared right column (--np-hp-side, foundation) leaves, so it has the
+     same size on every precision page. */
+  grid-template-columns: minmax(0, 1fr) var(--np-hp-side);
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -121,23 +67,6 @@
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
-}
-
-/* Section glyph: every region names itself with the same tinted icon tile. */
-.np-precision .np-hp-glyph {
-  display: inline-grid;
-  width: var(--np-hp-glyph);
-  height: var(--np-hp-glyph);
-  flex: none;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--np-hp-blue);
-  background: var(--np-hp-blue-soft);
-}
-
-.np-precision .np-hp-glyph svg {
-  width: calc(var(--np-hp-glyph) * 0.58);
-  height: calc(var(--np-hp-glyph) * 0.58);
 }
 
 .np-structure-workbench.np-precision .np-sw-toolbar {
@@ -257,7 +186,7 @@
   border-radius: 7px;
   color: var(--np-hp-muted);
   background: transparent;
-  font: 600 12.5px / 1 var(--font-body);
+  font: 600 var(--np-hp-fs-xs) / 1 var(--font-body);
   letter-spacing: 0.02em;
   cursor: pointer;
 }
@@ -287,227 +216,26 @@
   outline-offset: 1px;
 }
 
-/* ---------- popover menus: 示例, 导出 and 对比 share one trigger behaviour, surface and item ---------- */
+/* ---------- canvas example menu (the menu surface is .np-pop in precision-foundation.css) ---------- */
 .np-structure-workbench.np-precision .np-sw-menu {
   position: relative;
 }
 
-.np-structure-workbench.np-precision .np-sw-menu__chevron,
-.np-precision .np-hp-trigger__chevron {
+.np-structure-workbench.np-precision .np-sw-menu__chevron {
   width: 14px !important;
   height: 14px !important;
   flex: none;
   color: var(--np-hp-muted);
+  margin-left: -2px;
   transition: transform 140ms ease;
 }
 
-.np-structure-workbench.np-precision .np-sw-menu__chevron {
-  margin-left: -2px;
-}
-
-.np-structure-workbench.np-precision [aria-expanded="true"] > .np-sw-menu__chevron,
-.np-precision [aria-expanded="true"] > .np-hp-trigger__chevron {
+.np-structure-workbench.np-precision [aria-expanded="true"] > .np-sw-menu__chevron {
   transform: rotate(180deg);
-}
-
-/* An open trigger keeps a focus-coloured ring while its menu is showing. */
-.np-precision .np-hp-trigger[aria-expanded="true"] {
-  border-color: rgba(37, 99, 235, 0.5);
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-}
-
-.np-precision .np-pop {
-  position: absolute;
-  z-index: 60;
-  top: calc(100% + 6px);
-  display: grid;
-  min-width: 240px;
-  max-height: min(440px, var(--np-pop-room, 62vh));
-  gap: 2px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 6px;
-  border-radius: var(--np-hp-radius-card);
-  color: var(--np-hp-ink2);
-  background: #fff;
-  box-shadow: 0 0 0 1px var(--np-hp-line), 0 18px 40px -16px rgba(16, 26, 46, 0.3);
-  font-size: var(--np-hp-fs-sm);
-  line-height: 1.4;
-  transform-origin: top center;
-  animation: np-hp-pop-in 120ms ease-out;
-}
-
-.np-precision .np-pop.is-start {
-  left: 0;
-}
-
-.np-precision .np-pop.is-end {
-  right: 0;
-  width: 272px;
-}
-
-.np-precision .np-pop.is-fill {
-  right: 0;
-  left: 0;
 }
 
 .np-structure-workbench.np-precision .np-sw-menu__list {
   width: 288px;
-}
-
-@keyframes np-hp-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .np-precision .np-pop {
-    animation: none;
-  }
-}
-
-/* Item: leading mark (icon tile, thumbnail or run ring), title over a quiet line, then a trailing
-   value and the check of the chosen item. */
-.np-precision .np-pop__item {
-  display: grid;
-  min-height: 40px;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--np-hp-radius-control);
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.np-precision .np-pop__item:is(:hover, :focus-visible) {
-  background: var(--np-hp-sunken);
-  outline: none;
-}
-
-.np-precision .np-pop__item:focus-visible {
-  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.5);
-}
-
-.np-precision .np-pop__item[aria-checked="true"] {
-  background: var(--np-hp-blue-soft);
-}
-
-.np-precision .np-pop__item[aria-checked="true"]:is(:hover, :focus-visible) {
-  background: #e4ebff;
-}
-
-.np-precision .np-pop__icon {
-  display: inline-grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--np-hp-blue);
-  background: var(--np-hp-blue-soft);
-}
-
-.np-precision .np-pop__icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.np-precision .np-pop__thumb {
-  width: 64px;
-  height: 40px;
-  border-radius: 6px;
-  background: var(--np-hp-sheet);
-  box-shadow: inset 0 0 0 1px var(--np-hp-line);
-  object-fit: contain;
-}
-
-.np-precision .np-pop__text {
-  display: grid;
-  min-width: 0;
-  gap: 1px;
-}
-
-.np-precision .np-pop__text b {
-  overflow: hidden;
-  color: var(--np-hp-ink);
-  font-size: var(--np-hp-fs-sm);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.np-precision .np-pop__text small {
-  color: var(--np-hp-muted);
-  font-size: var(--np-hp-fs-xs);
-}
-
-.np-precision .np-pop__text code {
-  overflow: hidden;
-  color: var(--np-hp-ink2);
-  font-family: var(--np-hp-mono);
-  font-size: var(--np-hp-fs-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.np-precision .np-pop__meta {
-  margin-left: 8px;
-  color: var(--np-hp-muted);
-  font-size: var(--np-hp-fs-xs);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.np-precision .np-pop__trail {
-  color: var(--np-hp-muted);
-  font-size: var(--np-hp-fs-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.np-precision .np-pop__trail b {
-  color: var(--np-hp-ink);
-  font-weight: 600;
-}
-
-/* Run marks match the readout scale: a ring is a compared run; a dashed ring means none. */
-.np-precision .np-pop__mark {
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  margin: 0 4px;
-  border: 1.5px solid var(--np-hp-ink2);
-  border-radius: 50%;
-}
-
-.np-precision .np-pop__mark.is-none {
-  border-style: dashed;
-  border-color: var(--np-hp-muted);
-}
-
-.np-precision .np-pop__check {
-  grid-column: 4;
-  width: 16px;
-  height: 16px;
-  color: var(--np-hp-blue);
-  visibility: hidden;
-}
-
-.np-precision .np-pop__item[aria-checked="true"] > .np-pop__check {
-  visibility: visible;
-}
-
-.np-precision .np-pop__sep {
-  height: 1px;
-  margin: 3px 8px;
-  background: var(--np-hp-line);
 }
 
 /* The drawing sheet sits inset in the surface, like a sample window in an instrument. */
@@ -541,8 +269,11 @@
     linear-gradient(var(--m), var(--m)) right bottom / 1.5px 14px no-repeat;
 }
 
-/* Ketcher's menus sit in the editor layer, under the marks; the marks step aside while one is open. */
-.np-structure-workbench.np-precision .np-sw-canvas-stage:has(.MuiPopover-root)::after {
+/* Ketcher's menus, fly-outs and dialogs sit in the editor layer, under the marks; the marks step
+   aside while one is open. */
+.np-structure-workbench.np-precision .np-sw-canvas-stage:has(
+  .MuiPopover-root, .contexify, [class*="ToolbarMultiToolItem-module_portal"], [class*="Modal-module_modalOverlay"]
+)::after {
   opacity: 0;
 }
 
@@ -839,7 +570,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   color: #5f6b80;
   background: #fff;
   box-shadow: inset 0 0 0 1px #d3dae4, inset 0 -1px 0 #d3dae4;
-  font: 500 11px / 1.2 "IBM Plex Mono", var(--font-mono);
+  font: 500 12px / 1.2 "IBM Plex Mono", var(--font-mono);
 }
 
 /* Mode items: icon, label and, on the current mode, the blue check on a light blue row. */
@@ -863,11 +594,536 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   width: 16px;
   height: 16px;
   flex: none;
-  color: #2563eb;
+  color: var(--np-theme-blue, #2563eb);
 }
 
 body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molecules_mode"], [data-testid="macromolecules_mode"]) > span + svg path {
   fill: currentColor;
+}
+
+/* Ketcher's own dialogs (settings, structure library, periodic table, atom and bond properties,
+   about, ...) render inside its root, so they take the page's tokens directly. Ketcher hard-codes
+   its teal per rule rather than through variables, so each teal rule is restated here: the
+   commit buttons are the page's operation blue, the second buttons its outlined button, fields its
+   hairline ring with the blue focus ring, and the selected state its light blue. Ketcher's copy
+   stays English: it has no translations.
+   The overlay covers exactly the editor, so it is also the size container the dialogs measure:
+   Ketcher sizes some of them in vh / vw because it expects to fill the window (settings 70vh,
+   the structure list 50vh, the 3D viewer 60vw x 60vh). In this panel that ran past the editor
+   and cut off the dialog's title and its Apply button. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] {
+  container-type: size;
+  background-color: rgba(16, 26, 46, 0.32);
+}
+
+/* Every dialog stays 16px inside the editor; its body scrolls when the editor is short. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] [class*="Dialog-module_dialog"] {
+  max-width: calc(100cqw - 32px);
+  max-height: calc(100cqh - 32px);
+  font-size: 13px;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] [class*="Dialog-module_body"] {
+  min-height: 0;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] [class*="Settings-module_settings"] {
+  width: min(360px, 100cqw - 32px);
+  height: min(600px, 100cqh - 32px);
+}
+
+/* Structure list: 50vh less the dialog's title, search, tabs and footer (166px). */
+.np-structure-workbench.np-precision .Ketcher-root [class*="template-lib-module_dialog_body"] [class*="template-lib-module_tabsContent"] {
+  height: min(50vh, 100cqh - 32px - 166px);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="template-lib-module_dialog_body"] [class*="template-lib-module_inputContainer"] input[type="search"] {
+  box-sizing: border-box;
+  width: calc(100% - 28px);
+}
+
+/* 3D viewer: the dialog is wider than the editor at 60vw, so fit it to the editor. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Miew-module_miewDialog"] {
+  max-width: calc(100cqw - 32px);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Miew-module_miewContainer"] {
+  width: min(60vw, 100cqw - 32px - 24px);
+  height: min(60vh, 100cqh - 32px - 120px);
+}
+
+/* Settings rows: the label takes what the 120px field leaves, so fields no longer run past the
+   column's edge (which also scrolled the whole column sideways when a dropdown opened). */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Settings-module_settings"] [class*="Accordion-module_accordionDetailsWrapper"] {
+  width: auto;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Settings-module_accordion"] label {
+  gap: 12px;
+  height: auto;
+  min-height: 28px;
+  margin-bottom: 8px;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Settings-module_accordion"] label > :first-child {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Settings-module_accordion"] label > :last-child {
+  flex: none;
+}
+
+/* One type scale in every dialog: 14px semibold title, 13px labels, values and buttons. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Dialog-module_header"] {
+  color: var(--np-hp-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Dialog-module_withDivider"] {
+  border-bottom-color: var(--np-hp-line);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  label, .MuiSelect-select, input[type="text"], input[type="number"], input[type="search"], select, textarea,
+  [class*="Accordion-module_groupLabel"], [class*="Analyse-module_inputWrapper"] > div
+) {
+  font-size: 13px;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] label {
+  color: var(--np-hp-ink2);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  [class*="Dialog-module_footer"] button,
+  [class*="Settings-module_acsStyleButton"],
+  [class*="template-lib-module_saveButton"],
+  [class*="About-module_okButton"],
+  [class*="Check-module_buttons"] button,
+  [class*="PeriodTable-module_addAtom"]
+) {
+  height: 28px;
+  min-width: 72px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"],
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  [class*="Dialog-module_dialog"], button, input, select, textarea, label,
+  .MuiTab-root, .MuiSelect-select, .MuiInputBase-root, .MuiTypography-root
+) {
+  font-family: var(--font-body);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Dialog-module_dialog"] {
+  border-radius: var(--np-hp-radius-card);
+  color: var(--np-hp-ink2);
+  box-shadow: 0 0 0 1px var(--np-hp-line), 0 24px 56px -24px rgba(16, 26, 46, 0.38);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="Dialog-module_ok"],
+  [class*="InfoModal-module_ok"],
+  [class*="Check-module_buttonPrimary"],
+  [class*="Recognize-module_primaryButton"],
+  [class*="Miew-module_applyButton"],
+  [class*="Open-module_copyButton"],
+  [class*="Save-module_ok"],
+  [class*="RemoveFG-module_buttonOk"],
+  [class*="PeriodTable-module_addAtom"],
+  [class*="MonomerCreationWizard-module_buttonSubmit"]
+) {
+  border-color: transparent;
+  border-radius: 6px;
+  color: #fff;
+  background: var(--np-hp-blue);
+  font-weight: 600;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="Dialog-module_ok"],
+  [class*="InfoModal-module_ok"],
+  [class*="Check-module_buttonPrimary"],
+  [class*="Recognize-module_primaryButton"],
+  [class*="Miew-module_applyButton"],
+  [class*="Open-module_copyButton"],
+  [class*="Save-module_ok"],
+  [class*="RemoveFG-module_buttonOk"],
+  [class*="PeriodTable-module_addAtom"],
+  [class*="MonomerCreationWizard-module_buttonSubmit"]
+):is(:hover, :active, :focus):not(:disabled) {
+  color: #fff;
+  background: var(--np-hp-blue-strong);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="Dialog-module_ok"],
+  [class*="Check-module_buttonPrimary"],
+  [class*="Recognize-module_primaryButton"],
+  [class*="Save-module_ok"]
+):disabled {
+  color: var(--np-hp-muted);
+  background: var(--np-hp-sunken);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+}
+
+/* Second buttons (Cancel, Set ACS Settings, Save to SDF, ...): the page's outlined button,
+   so each dialog footer has one blue commit button. */
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="Dialog-module_cancel"],
+  [class*="Settings-module_acsStyleButton"],
+  [class*="template-lib-module_saveButton"],
+  [class*="Check-module_buttonSecondary"],
+  [class*="Recognize-module_secondaryButton"],
+  [class*="About-module_okButton"]
+) {
+  border: 1px solid var(--np-hp-line2);
+  border-radius: 6px;
+  color: var(--np-hp-ink2);
+  background: #fff;
+  font-weight: 500;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="Dialog-module_cancel"],
+  [class*="Settings-module_acsStyleButton"],
+  [class*="template-lib-module_saveButton"],
+  [class*="Check-module_buttonSecondary"],
+  [class*="Recognize-module_secondaryButton"],
+  [class*="About-module_okButton"]
+):is(:hover, :active):not(:disabled) {
+  border-color: var(--np-hp-tick);
+  color: var(--np-hp-ink);
+  background: var(--np-hp-hover);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(button, input[type="button"]):focus-visible {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+/* Fields: hairline ring, darker on hover, blue ring while focused. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  input[type="text"], input[type="number"], input[type="search"], select, textarea, .MuiSelect-select,
+  [class*="ColorPicker-module_colorPickerInput"]
+) {
+  border-color: var(--np-hp-line2);
+  border-radius: 6px;
+  color: var(--np-hp-ink);
+  caret-color: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  input[type="text"], input[type="number"], input[type="search"], select, textarea, .MuiSelect-select,
+  [class*="ColorPicker-module_colorPickerInput"]
+):hover {
+  border: 1px solid var(--np-hp-tick) !important;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  input[type="text"], input[type="number"], input[type="search"], select, textarea
+):focus,
+/* The doubled classes outrank the hover ring, so a focused dropdown keeps blue under the pointer. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  .Mui-focused .MuiSelect-select.MuiSelect-select,
+  [class*="ColorPicker-module_selectedInput"][class*="ColorPicker-module_selectedInput"]
+) {
+  border: 1px solid rgba(37, 99, 235, 0.55) !important;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--np-hp-blue);
+}
+
+/* On / off switches (settings). */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Input-module_slider"] input:checked + span {
+  background-color: var(--np-hp-blue);
+}
+
+/* Ketcher draws its checkbox, radio and "changed" dot as SVG images with the teal baked in;
+   these are the same shapes in the page's blue (#2563eb) and tick grey (#c3ccd8). */
+.np-structure-workbench.np-precision .Ketcher-root input[class*="Input-module_input"][type="checkbox"]:hover + [class*="Input-module_checkbox"] {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg width='16' height='16' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Crect x='.75' y='.75' width='14.5' height='14.5' rx='3.25' fill='%23fff' stroke='%23c3ccd8' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+
+.np-structure-workbench.np-precision .Ketcher-root input[class*="Input-module_input"][type="checkbox"]:checked + [class*="Input-module_checkbox"] {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg width='16' height='16' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='16' height='16' rx='4' fill='%232563eb'/%3E%3Cpath d='M6.337 11.808 2.426 7.63l.973-.911L6.37 9.89l6.248-6.248.943.942-7.223 7.223Z' fill='%23fff'/%3E%3C/svg%3E");
+}
+
+.np-structure-workbench.np-precision .Ketcher-root input[class*="Input-module_input"][type="radio"]:hover + [class*="Input-module_radioButton"] {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg width='16' height='16' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='8' cy='8' r='7' stroke='%23c3ccd8' stroke-width='2'/%3E%3C/svg%3E");
+}
+
+.np-structure-workbench.np-precision .Ketcher-root input[class*="Input-module_input"][type="radio"]:checked:not(:disabled) + [class*="Input-module_radioButton"] {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg width='16' height='16' fill='%232563eb' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='8' cy='8' r='7' stroke='%232563eb' stroke-width='2'/%3E%3Ccircle cx='8' cy='8' r='4'/%3E%3C/svg%3E");
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Accordion-module_changeMarker"] {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg width='10' height='10' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='5' cy='5' r='5' fill='%232563eb'/%3E%3C/svg%3E");
+}
+
+/* The picked element in the periodic table is a selection, so it takes the page's blue. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="ElementsTable-module_button"][class*="ElementsTable-module_selected"] {
+  background: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="PeriodTable-module_addAtom"]:disabled {
+  color: var(--np-hp-muted);
+  background: var(--np-hp-sunken);
+}
+
+/* Selected tabs, items and toggles: the page's light blue selection, blue indicator. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="template-lib-module_dialog_body"] .MuiTabs-indicator {
+  background-color: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="template-lib-module_dialog_body"] .MuiTab-root.Mui-selected {
+  color: var(--np-hp-ink);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Tabs-module_tabs"] a:hover {
+  color: var(--np-hp-ink);
+  background-color: var(--np-hp-hover);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Tabs-module_tabs"] [class*="Tabs-module_active"],
+.np-structure-workbench.np-precision .Ketcher-root [class*="Tabs-module_tabs"] [class*="Tabs-module_active"]:hover {
+  color: var(--np-hp-blue-ink);
+  background-color: var(--np-hp-blue-soft);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="TemplateTable-module_selected"] [class*="TemplateTable-module_struct"] {
+  border-color: var(--np-hp-blue);
+  background-color: var(--np-hp-blue-soft);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="TemplateTable-module_button"]:is(:hover, :active) path {
+  fill: var(--np-hp-blue-ink);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="ButtonGenSet-module_button"]:hover {
+  border-color: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="ButtonGenSet-module_button"]:is([class*="ButtonGenSet-module_selected"], :focus),
+  [class*="rgroup-module_rgroup"] form button:is([class*="rgroup-module_selected"], :active),
+  [class*="SpecialSymbolsButton-module_activeTextButton"],
+  [class*="TextButton-module_isActive"]
+) {
+  border-color: var(--np-hp-blue);
+  color: #fff;
+  background-color: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="ToggleButtonGroup-module_button"][class*="ToggleButtonGroup-module_selected"],
+  [class*="ToggleButtonGroup-module_button"]:active,
+  [class*="CDXStructuresViewer-module_menuListWrapper"] > ul .Mui-selected
+) {
+  color: #fff !important;
+  background: var(--np-hp-blue) !important;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="ColorPicker-module_presetColors"] [class*="ColorPicker-module_clicked"] {
+  background-color: var(--np-hp-blue);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="ColorPicker-module_presetColors"] [class*="ColorPicker-module_chooseColor"] {
+  border-color: var(--np-hp-line2);
+}
+
+/* Links, small icon hovers and the spinner: the page's blue ink. */
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="About-module_about"] a,
+  [class*="PasteErrorModalBody-module_shortcut"],
+  [class*="Settings-module_headerContent"] [class*="Settings-module_button"]:hover,
+  [class*="rgroup-module_rgroup"] form button:hover:not([class*="rgroup-module_selected"])
+) {
+  color: var(--np-hp-blue-ink);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root :is(
+  [class*="SpecialSymbolsList-module_button"]:hover > svg,
+  [class*="SpecialSymbolsButton-module_textButton"]:hover > svg,
+  [class*="TextButton-module_textButton"]:hover > svg
+) {
+  fill: var(--np-hp-blue-ink);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="template-lib-module_searchIcon"] {
+  color: var(--np-hp-muted);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="LoadingCircles-module_container"] span {
+  border-color: var(--np-hp-blue-ink);
+}
+
+/* The abbreviation lookup typed straight onto the canvas. */
+.np-structure-workbench.np-precision .Ketcher-root input[class*="AbbreviationLookup-module_input"] {
+  border-color: rgba(37, 99, 235, 0.55) !important;
+  border-radius: 6px;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="AbbreviationLookup-module_searchIcon"] {
+  color: var(--np-hp-blue-ink);
+}
+
+/* Read-only values (Calculated Values, an atom's number) and the check results: the page's sunken
+   field instead of Ketcher's darker grey box. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  input:is([readonly], :disabled), textarea:is([readonly], :disabled),
+  [class*="Analyse-module_inputWrapper"] > div, [class*="Analyse-module_inputWrapper"] :is(input, textarea)
+) {
+  border-color: var(--np-hp-line) !important;
+  color: var(--np-hp-ink2);
+  background-color: var(--np-hp-sunken) !important;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Check-module_wrapper"] [class*="Check-module_warnings"] {
+  border-radius: 8px;
+  background-color: var(--np-hp-sunken);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+}
+
+/* Invalid fields use the page's red. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] :is(
+  [class*="form-module_dataError"] :is(input, select, textarea),
+  [class*="Select-module_selectContainer"] .Mui-error .MuiSelect-select
+) {
+  border-color: var(--np-theme-danger, #dc2626) !important;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Modal-module_modalOverlay"] [class*="Select-module_selectContainer"] .Mui-error .MuiSelect-select {
+  background-color: var(--np-theme-danger-soft, #fef2f2);
+}
+
+/* Structure cards, generic-group keys and R-group keys: hairline keys, not Ketcher's lavender or
+   near-black outlines; hover and selection stay blue (above). */
+.np-structure-workbench.np-precision .Ketcher-root [class*="TemplateTable-module_struct"] {
+  border-color: var(--np-hp-line2);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="TemplateTable-module_struct"]:hover {
+  border-color: var(--np-hp-tick);
+  background-color: var(--np-hp-tint);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="ButtonGenSet-module_button"]:not([class*="ButtonGenSet-module_selected"], :focus, :hover) {
+  border-color: var(--np-hp-line2);
+  color: var(--np-hp-ink2);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="ButtonGenSet-module_button"]:disabled {
+  border-color: var(--np-hp-line);
+  color: var(--np-hp-tick);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="BoxWithLines-module"] > * {
+  border-color: var(--np-hp-line2);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="rgroup-module_rgroup"] form button:not([class*="rgroup-module_selected"]) {
+  color: var(--np-hp-ink2);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root [class*="Settings-module_headerContent"] [class*="Settings-module_button"]:not(:hover) {
+  color: var(--np-hp-muted);
+}
+
+/* Ketcher's right-click menu: the page's popover menu (white card, hairline ring, 8px rows,
+   hover fill, hairline separators) in the page's font. */
+.np-structure-workbench.np-precision .Ketcher-root .contexify {
+  --contexify-menu-bgColor: #fff;
+  --contexify-menu-radius: 12px;
+  --contexify-menu-padding: 6px;
+  --contexify-menu-shadow: 0 0 0 1px var(--np-hp-line), 0 18px 40px -16px rgba(16, 26, 46, 0.3);
+  --contexify-menu-minWidth: 200px;
+  --contexify-item-color: var(--np-hp-ink2);
+  --contexify-activeItem-color: var(--np-hp-ink);
+  --contexify-activeItem-bgColor: var(--np-hp-hover);
+  --contexify-activeItem-radius: 8px;
+  --contexify-itemContent-padding: 6px 10px;
+  --contexify-rightSlot-color: var(--np-hp-muted);
+  --contexify-activeRightSlot-color: var(--np-hp-ink2);
+  --contexify-arrow-color: var(--np-hp-tick);
+  --contexify-activeArrow-color: var(--np-hp-muted);
+  --contexify-separator-color: var(--np-hp-line);
+  font-family: var(--font-body);
+  font-size: 13px;
+}
+
+.np-structure-workbench.np-precision .Ketcher-root .contexify [class*="ContextMenu-module_devider"],
+.np-structure-workbench.np-precision .Ketcher-root .contexify .contexify_item:not(:last-child)::after {
+  border-top-color: var(--np-hp-line);
+}
+
+.np-structure-workbench.np-precision .Ketcher-root .contexify [class*="ContextMenu-module_icon"] {
+  color: var(--np-hp-muted);
+}
+
+/* The tool fly-outs (select, bonds, R-group ...): the page's floating card. */
+.np-structure-workbench.np-precision .Ketcher-root [class*="ToolbarMultiToolItem-module_portal"] {
+  border: 0;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--np-hp-line), 0 12px 28px -14px rgba(16, 26, 46, 0.3);
+}
+
+/* Dropdown options and tooltips Ketcher portals to <body>: same card, font and ink as the page.
+   They cannot inherit the tokens there, so they use the tokens' literal values. */
+body:has(.np-precision .Ketcher-root) [class*="Select-module_dropdownList"] .MuiPaper-root {
+  margin-top: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #e4e8ef, 0 12px 28px -14px rgba(16, 26, 46, 0.3);
+}
+
+body:has(.np-precision .Ketcher-root) [class*="Select-module_dropdownList"] .MuiMenuItem-root {
+  min-height: 28px;
+  padding: 0 8px;
+  border-left: 0;
+  border-radius: 6px;
+  color: #3a4760;
+  font-family: var(--font-body);
+  font-size: 13px;
+}
+
+body:has(.np-precision .Ketcher-root) [class*="Select-module_dropdownList"] .MuiMenuItem-root:hover {
+  padding-left: 8px;
+  border-left: 0;
+  color: #101a2e;
+  background-color: #f1f4f8;
+}
+
+body:has(.np-precision .Ketcher-root) [class*="Select-module_dropdownList"] .MuiMenuItem-root.Mui-selected {
+  color: #1d47c8;
+  background-color: #edf2ff;
+}
+
+body:has(.np-precision .Ketcher-root) [class*="AbbreviationLookup-module_listBox"] li.MuiAutocomplete-option:is(.Mui-focused, .Mui-focusVisible) {
+  border-left-color: var(--np-theme-blue, #2563eb);
+}
+
+body:has(.np-precision .Ketcher-root) > .MuiTooltip-popper .MuiTooltip-tooltip {
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: #fff;
+  background: #101a2e;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 /* SMILES field: a sunken code field with a tag, the sync lamp and copy on the right. */
@@ -901,7 +1157,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   background: #fff;
   box-shadow: inset 0 0 0 1px var(--np-hp-line);
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   line-height: 1.3;
@@ -948,6 +1204,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   height: 32px;
   border-color: transparent;
   border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-muted);
   background: transparent;
   box-shadow: none;
 }
@@ -974,26 +1231,38 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   white-space: nowrap;
 }
 
-/* Sync status reads as an indicator lamp: teal when the field and canvas agree, amber while
-   syncing, red on error. */
+/* Sync status reads as an indicator lamp: neutral grey when the field and canvas agree, amber while
+   syncing, red on error. Agreement is the resting state, so it takes no colour: channel colours
+   mean property groups and green means "higher" on these pages (MASTER 3.6). */
 .np-structure-workbench.np-precision .np-sw-smiles > p::before {
   content: "";
   width: 7px;
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--np-hp-mechanical);
-  box-shadow: 0 0 0 3px rgba(14, 128, 115, 0.14);
+  background: var(--np-hp-muted);
+  box-shadow: 0 0 0 3px rgba(95, 107, 128, 0.14);
 }
 
 .np-structure-workbench.np-precision .np-sw-smiles > p:is([data-state="pending"], [data-state="syncing"])::before {
-  background: #d99a1e;
-  box-shadow: 0 0 0 3px rgba(217, 154, 30, 0.16);
+  background: var(--np-theme-warning);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
 }
 
+/* An error (a SMILES that does not parse, or a canvas action that failed or could not run) takes its
+   own line under the input at every width, aligned with the SMILES text: in the top-right slot a long
+   message would run over the SMILES. */
 .np-structure-workbench.np-precision .np-sw-smiles > p.is-error {
+  top: auto;
+  right: 12px;
+  bottom: 6px;
+  left: 90px;
   max-width: none;
   color: var(--np-theme-danger-text);
+}
+
+.np-structure-workbench.np-precision .np-sw-smiles:has(> p.is-error) > textarea {
+  --np-sw-smiles-pb: 28px;
 }
 
 .np-structure-workbench.np-precision .np-sw-smiles > p.is-error::before {
@@ -1002,7 +1271,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 }
 
 /* Narrow structure zones keep the field one line tall (the canvas needs the height): the status
-   shrinks to its lamp, its words stay in the live region, and errors still show in full. */
+   shrinks to its lamp and its words stay in the live region; errors still show in full (above). */
 @container np-hp-structure (max-width: 760px) {
   .np-structure-workbench.np-precision .np-sw-smiles > textarea {
     padding-right: 64px;
@@ -1013,17 +1282,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     max-width: 7px;
     gap: 0;
     font-size: 0;
-  }
-
-  .np-structure-workbench.np-precision .np-sw-smiles > p.is-error {
-    top: auto;
-    right: 12px;
-    bottom: 6px;
-    left: 90px;
-  }
-
-  .np-structure-workbench.np-precision .np-sw-smiles:has(> p.is-error) > textarea {
-    --np-sw-smiles-pb: 28px;
   }
 }
 
@@ -1130,14 +1388,14 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   align-items: baseline;
   gap: 3px;
   color: var(--np-hp-ink);
-  font-size: calc(var(--np-hp-fs-xs) + 1px);
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .np-precision .np-hp-fact__value small {
   color: var(--np-hp-muted);
-  font-size: 0.92em;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 400;
 }
 
@@ -1158,7 +1416,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 }
 
 .np-precision .np-hp-fact.is-warning .np-hp-fact__value {
-  color: #b54708;
+  color: var(--np-theme-warning-text);
 }
 
 .np-precision .np-hp-fact__tip {
@@ -1170,9 +1428,9 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   max-width: 20em;
   padding: 9px 11px;
   border-radius: 8px;
-  color: #eaecf0;
-  background: #101828;
-  box-shadow: 0 12px 24px rgba(16, 24, 40, 0.18);
+  color: var(--np-hp-line);
+  background: var(--np-hp-ink);
+  box-shadow: 0 12px 24px rgba(16, 26, 46, 0.18);
   font-size: var(--np-hp-fs-xs);
   font-weight: 400;
   line-height: 1.55;
@@ -1205,7 +1463,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 .np-precision .np-hp-fact__tip strong {
   display: block;
   margin-top: 6px;
-  color: #fec84b;
+  color: var(--np-theme-warning);
   font-weight: 500;
 }
 
@@ -1428,11 +1686,12 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   display: none;
 }
 
-/* This page predicts one repeat unit, so two of Ketcher's left groups never reach the SMILES or
-   the prediction: reaction tools (plus, arrows, mapping) and annotations (shapes, text, images).
-   Without them the left toolbar needs ~382px instead of ~594px, so it fits without scroll arrows
-   down to 1280×720 even with the structure facts row. */
-.np-structure-workbench.np-precision .Ketcher-root [data-testid="left-toolbar-buttons"] > :is(:has([data-testid="reaction-plus"]), :has([data-testid="shapes-drop-down-button"])) {
+/* Pages that read one repeat unit (.np-precision--single-unit: 均聚物性质预测, Tg 逆向设计) drop two of
+   Ketcher's left groups that never reach the SMILES or the task: reaction tools (plus, arrows,
+   mapping) and annotations (shapes, text, images). Without them the left toolbar needs ~382px
+   instead of ~594px, so it fits without scroll arrows down to 1280×720 even with the structure
+   facts row. The structure workbench is the general editor and keeps them. */
+.np-structure-workbench.np-precision.np-precision--single-unit .Ketcher-root [data-testid="left-toolbar-buttons"] > :is(:has([data-testid="reaction-plus"]), :has([data-testid="shapes-drop-down-button"])) {
   display: none;
 }
 
@@ -1599,7 +1858,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   margin: 0;
   color: var(--np-hp-ink);
   font-family: var(--font-body);
-  font-size: calc(var(--np-hp-fs-title) - 1px);
+  font-size: var(--np-hp-fs);
   font-weight: 600;
 }
 
@@ -1710,7 +1969,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   display: grid;
   gap: 12px;
   color: var(--np-hp-ink2);
-  font-size: 1em;
+  font-size: var(--np-hp-fs-sm);
   line-height: 1.65;
 }
 
@@ -1749,19 +2008,19 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   border-radius: 6px;
   color: #fff;
   background: var(--np-hp-blue);
-  font: 600 0.85em / 1 var(--np-hp-mono);
+  font: 600 var(--np-hp-fs-xs) / 1 var(--np-hp-mono);
 }
 
 .np-hp-help__steps b {
   color: var(--np-hp-ink);
-  font-size: 0.96em;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
   line-height: 1.4;
 }
 
 .np-hp-help__steps small {
   color: var(--np-hp-muted);
-  font-size: 0.89em;
+  font-size: var(--np-hp-fs-xs);
   line-height: 1.4;
 }
 
@@ -1788,7 +2047,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   color: var(--np-hp-ink2);
   background: #fff;
   box-shadow: inset 0 0 0 1px var(--np-hp-line);
-  font: 500 0.89em / 1 var(--font-body);
+  font: 500 var(--np-hp-fs-xs) / 1 var(--font-body);
   cursor: pointer;
 }
 
@@ -1821,7 +2080,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   gap: 10px;
   color: var(--np-hp-ink);
   font-family: var(--font-body);
-  font-size: 1.04em;
+  font-size: var(--np-hp-fs);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -1850,7 +2109,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   background: var(--np-hp-sunken);
   box-shadow: inset 0 0 0 1px var(--np-hp-line);
   font-family: var(--np-hp-mono);
-  font-size: 0.89em;
+  font-size: var(--np-hp-fs-xs);
   overflow-wrap: anywhere;
 }
 
@@ -1883,22 +2142,22 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 
 .np-hp-help__ways b {
   color: var(--np-hp-ink);
-  font-size: 0.96em;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
 }
 
 .np-hp-help__ways span {
   color: var(--np-hp-ink2);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
   line-height: 1.55;
 }
 
 .np-hp-help__tip {
   padding: 9px 11px;
   border-radius: 8px;
-  color: #24345c;
+  color: var(--np-hp-ink2);
   background: var(--np-hp-blue-soft);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .np-hp-help__tip code {
@@ -1916,12 +2175,12 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   grid-template-columns: 84px minmax(0, 1fr);
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid #eef1f5;
+  border-bottom: 1px solid var(--np-hp-line-soft);
 }
 
 .np-hp-help__terms dt {
   color: var(--np-hp-ink);
-  font-size: 0.96em;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
   line-height: 1.5;
 }
@@ -1930,20 +2189,20 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   display: block;
   color: var(--np-hp-muted);
   font-family: var(--np-hp-mono);
-  font-size: 0.85em;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 400;
 }
 
 .np-hp-help__terms dd {
   margin: 0;
   color: var(--np-hp-ink2);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
   line-height: 1.6;
 }
 
 .np-hp-help__aside {
   color: var(--np-hp-muted);
-  font-size: 0.89em;
+  font-size: var(--np-hp-fs-xs);
 }
 
 /* Property groups: a tint of the channel colour with its rule on the left. */
@@ -1965,7 +2224,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   margin-bottom: 4px;
   color: var(--np-hp-ink);
   font-family: var(--font-body);
-  font-size: 0.96em;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
 }
 
@@ -1990,13 +2249,13 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  font-size: 0.96em;
+  font-size: var(--np-hp-fs-sm);
 }
 
 .np-hp-help__group li small {
   flex: none;
   color: var(--np-hp-muted);
-  font-size: 0.85em;
+  font-size: var(--np-hp-fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2017,14 +2276,14 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 
 .np-hp-help__legend li > span:last-child {
   color: var(--np-hp-ink2);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
   line-height: 1.6;
 }
 
 .np-hp-help__legend li > span:last-child b {
   display: block;
   color: var(--np-hp-ink);
-  font-size: 1.03em;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 600;
 }
 
@@ -2037,7 +2296,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   border-radius: 8px;
   background: var(--np-hp-tint);
   box-shadow: inset 0 0 0 1px var(--np-hp-line);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .np-hp-help__sample.is-text {
@@ -2104,7 +2363,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   justify-content: space-between;
   gap: 12px;
   padding: 7px 0;
-  border-bottom: 1px solid #eef1f5;
+  border-bottom: 1px solid var(--np-hp-line-soft);
 }
 
 .np-hp-help__keys > div:last-child {
@@ -2123,12 +2382,12 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   gap: 4px;
   margin: 0;
   color: var(--np-hp-muted);
-  font-size: 0.89em;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .np-hp-help__keys dd small {
   flex-basis: 100%;
-  font-size: 1em;
+  font-size: var(--np-hp-fs-xs);
   text-align: right;
 }
 
@@ -2139,7 +2398,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   border-radius: 10px;
   color: var(--np-theme-warning-text);
   background: var(--np-theme-warning-soft);
-  font-size: 0.93em;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .np-hp-help__note svg {
@@ -2228,91 +2487,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 /* Once the results scroll, the input card lifts so rows read as moving beneath it. */
 .np-precision .np-hp-panel.is-results-scrolled > .np-hp-task {
   box-shadow: 0 0 0 1px var(--np-hp-line), 0 10px 22px -16px rgba(16, 26, 46, 0.35);
-}
-
-/* Section header: glyph, title, status badge, action on the right. */
-.np-precision .np-hp-section-head {
-  display: flex;
-  min-height: var(--np-hp-glyph);
-  align-items: center;
-  gap: 10px;
-}
-
-.np-precision .np-hp-label {
-  margin: 0;
-  color: var(--np-hp-ink);
-  font-family: var(--font-body);
-  font-size: var(--np-hp-fs-title);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  line-height: 1.3;
-}
-
-.np-precision .np-hp-badge {
-  display: inline-flex;
-  height: 22px;
-  align-items: center;
-  padding: 0 9px;
-  border-radius: 999px;
-  color: var(--np-hp-ink2);
-  background: var(--np-hp-sunken);
-  box-shadow: inset 0 0 0 1px var(--np-hp-line);
-  font-size: var(--np-hp-fs-xs);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.np-precision .np-hp-badge.is-accent {
-  color: var(--np-hp-blue-ink);
-  background: var(--np-hp-blue-soft);
-  box-shadow: none;
-}
-
-/* A setting changed since the shown result: the same amber as the stale-result notice, not blue. */
-.np-precision .np-hp-badge.is-caution {
-  color: var(--np-theme-warning-text);
-  background: var(--np-theme-warning-soft);
-  box-shadow: inset 0 0 0 1px var(--np-theme-warning-border);
-}
-
-/* Ghost button of the kit: text and a trailing chevron, sunken on hover. */
-.np-precision .np-hp-ghost {
-  display: inline-flex;
-  height: var(--np-hp-control);
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  padding: 0 8px 0 10px;
-  border: 0;
-  border-radius: var(--np-hp-radius-control);
-  color: var(--np-hp-ink2);
-  background: transparent;
-  font-size: var(--np-hp-fs-sm);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.np-precision .np-hp-ghost svg {
-  width: 15px;
-  height: 15px;
-  color: var(--np-hp-muted);
-  transition: transform 140ms ease;
-}
-
-.np-precision .np-hp-ghost svg.is-flipped {
-  transform: rotate(180deg);
-}
-
-.np-precision .np-hp-ghost:hover {
-  color: var(--np-hp-ink);
-  background: var(--np-hp-sunken);
-}
-
-.np-precision .np-hp-ghost:focus-visible {
-  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
-  outline-offset: 2px;
 }
 
 .np-precision .np-hp-selection__detail {
@@ -2536,7 +2710,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   margin-left: auto;
   flex: none;
   color: var(--np-hp-muted);
-  font-size: 11.5px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .np-precision .np-hp-chip.is-selected {
@@ -2583,7 +2757,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     0 1px 2px rgba(16, 26, 46, 0.16),
     0 5px 14px rgba(37, 99, 235, 0.18);
-  font-size: calc(var(--np-hp-fs-title) - 1px);
+  font-size: var(--np-hp-fs-title);
   font-weight: 600;
   letter-spacing: 0.03em;
   cursor: pointer;
@@ -2630,7 +2804,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   color: #fff;
   background: rgba(10, 22, 60, 0.28);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
-  font: 500 11px / 1 var(--font-body);
+  font: 500 var(--np-hp-fs-xs) / 1 var(--font-body);
   letter-spacing: 0.02em;
 }
 
@@ -2754,35 +2928,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   white-space: nowrap;
 }
 
-/* Secondary button of the kit: white, hairline ring, raised. */
-.np-precision .np-hp-button {
-  display: inline-flex;
-  min-height: var(--np-hp-control);
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--np-hp-line2);
-  border-radius: var(--np-hp-radius-control);
-  color: var(--np-hp-ink2);
-  background: #fff;
-  box-shadow: var(--np-hp-raise);
-  font-size: var(--np-hp-fs-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.np-precision .np-hp-button:hover {
-  border-color: var(--np-hp-tick);
-  background: var(--np-hp-hover);
-}
-
-.np-precision .np-hp-button svg {
-  width: var(--np-hp-icon);
-  height: var(--np-hp-icon);
-  color: var(--np-hp-muted);
-}
-
 .np-precision .np-hp-export {
   position: relative;
   display: flex;
@@ -2790,17 +2935,23 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   gap: 10px;
 }
 
-/* Export feedback: a small pill beside the trigger that fades after a moment. */
+/* Export feedback: a small neutral pill just under the trigger that fades after a moment. It floats,
+   so the results header (title, run time) neither moves nor gets covered. A confirmation only
+   swaps in a check (MASTER 3.6: green means "higher" here); a failure is red text. */
 .np-precision .np-hp-toast {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 6px);
+  right: 0;
   display: inline-flex;
-  height: 26px;
+  height: 28px;
   align-items: center;
   gap: 6px;
   padding: 0 10px 0 8px;
-  border-radius: 999px;
-  color: #166534;
-  background: #ecf8f0;
-  box-shadow: inset 0 0 0 1px rgba(22, 101, 52, 0.16);
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--np-hp-line), 0 10px 24px -12px rgba(16, 26, 46, 0.3);
   font-size: var(--np-hp-fs-xs);
   font-weight: 500;
   white-space: nowrap;
@@ -2809,13 +2960,16 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 
 .np-precision .np-hp-toast.is-error {
   color: var(--np-theme-danger-text);
-  background: var(--np-theme-danger-soft);
-  box-shadow: inset 0 0 0 1px var(--np-theme-danger-border);
 }
 
 .np-precision .np-hp-toast svg {
   width: 14px;
   height: 14px;
+  color: var(--np-hp-ink);
+}
+
+.np-precision .np-hp-toast.is-error svg {
+  color: currentColor;
 }
 
 .np-precision .np-hp-status {
@@ -2868,15 +3022,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 .np-precision .np-hp-alert__detail code {
   font-family: var(--font-mono);
   font-size: var(--np-hp-fs-xs);
-}
-
-.np-precision .np-hp-notice {
-  margin: 2px 0 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  color: var(--np-theme-warning-text);
-  background: var(--np-theme-warning-soft);
-  font-size: var(--np-hp-fs-sm);
 }
 
 .np-precision .np-hp-submitted,
@@ -3068,7 +3213,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 }
 
 .np-precision .np-hp-table tbody tr:not(.np-hp-table__group) {
-  border-bottom: 1px solid #f0f3f7;
+  border-bottom: 1px solid var(--np-hp-line-soft);
 }
 
 .np-precision .np-hp-table tbody tr:not(.np-hp-table__group):last-child {
@@ -3298,7 +3443,7 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   height: 0;
   justify-content: space-between;
   color: var(--np-hp-muted);
-  font-size: 10px;
+  font-size: var(--np-hp-fs-xs);
   font-variant-numeric: tabular-nums;
   line-height: 1;
   opacity: 0;
@@ -3456,12 +3601,11 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 /* Touch screens: every control on this page gets a 44px target; text links grow their hit area
    with padding and an equal negative margin so the layout does not move. */
 @media (pointer: coarse) {
-  .np-precision :is(.np-hp-chip, .np-hp-button, .np-hp-relay, .np-hp-facts__help, .np-hp-fact > button) {
+  .np-precision :is(.np-hp-chip, .np-hp-relay, .np-hp-facts__help, .np-hp-fact > button) {
     min-height: 44px;
   }
 
-  .np-precision .np-hp-picker__face,
-  .np-precision .np-pop__item {
+  .np-precision .np-hp-picker__face {
     min-height: 44px;
   }
 
@@ -3488,34 +3632,20 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 /* ---------- tiers ---------- */
 @media (min-width: 1600px) {
   .np-structure-workbench.np-precision {
-    --np-hp-panel-min: 440px;
-    --np-hp-panel-max: 600px;
     --np-hp-pad: 20px;
   }
 }
 
 @media (max-width: 1399px) {
   .np-structure-workbench.np-precision {
-    --np-hp-panel-min: 372px;
-    --np-hp-panel-max: 372px;
-    --np-hp-gutter: 20px;
     --np-hp-pad: 16px;
     --np-hp-row: 34px;
   }
 }
 
-/* Keep the editor zone at or above Ketcher's ~530px compact minimum. */
 @media (max-width: 1279px) {
   .np-structure-workbench.np-precision {
-    --np-hp-panel-min: 340px;
-    --np-hp-panel-max: 340px;
     --np-hp-pad: 14px;
-  }
-}
-
-@media (max-width: 1199px) {
-  .np-structure-workbench.np-precision {
-    --np-hp-gutter: 16px;
   }
 }
 
@@ -3592,25 +3722,10 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 /* Native 2K: the same layout, every panel measure scaled by about 1.3. */
 @media (min-width: 2000px) and (min-height: 1120px) {
   .np-structure-workbench.np-precision {
-    --np-hp-panel-min: 560px;
-    --np-hp-panel-max: 780px;
     --np-hp-frame-max: 2184px;
-    --np-hp-gutter: 36px;
     --np-hp-pad: 24px;
-    --np-hp-radius: 20px;
-    --np-hp-radius-control: 10px;
-    --np-hp-radius-card: 16px;
-    --np-hp-fs: 18px;
-    --np-hp-fs-sm: 17px;
-    --np-hp-fs-xs: 15.5px;
-    --np-hp-fs-title: 21px;
-    --np-hp-fs-lg: 21px;
-    --np-hp-fs-value: 21px;
     --np-hp-row: 46px;
     --np-hp-btn: 60px;
-    --np-hp-control: 42px;
-    --np-hp-icon: 20px;
-    --np-hp-glyph: 34px;
     --np-hp-tool-h: 42px;
     --np-hp-tool-fs: 17px;
     --np-hp-canvas-min: 460px;
@@ -3633,11 +3748,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     margin: 0 -16px;
   }
 
-  .np-precision .np-hp-badge {
-    height: 28px;
-    padding: 0 12px;
-  }
-
   .np-precision .np-hp-chip {
     min-height: 52px;
   }
@@ -3649,7 +3759,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   .np-precision .np-hp-primary__keys kbd {
     min-width: 28px;
     height: 28px;
-    font-size: 14px;
   }
 
   .np-precision .np-hp-primary__keys svg {
@@ -3664,7 +3773,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
 
   .np-structure-workbench.np-precision .np-sw-seg > button {
     padding: 0 15px;
-    font-size: 16px;
   }
 
   .np-structure-workbench.np-precision .np-sw-canvas-stage {
@@ -3680,7 +3788,6 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   .np-structure-workbench.np-precision .np-sw-smiles > label {
     top: 17px;
     left: 16px;
-    font-size: 14px;
   }
 
   .np-structure-workbench.np-precision .np-sw-smiles > textarea {
@@ -3702,7 +3809,17 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     top: 21px;
     right: 62px;
     max-width: 200px;
-    font-size: 15px;
+  }
+
+  .np-structure-workbench.np-precision .np-sw-smiles > p.is-error {
+    right: 16px;
+    bottom: 8px;
+    left: 116px;
+    max-width: none;
+  }
+
+  .np-structure-workbench.np-precision .np-sw-smiles:has(> p.is-error) > textarea {
+    --np-sw-smiles-pb: 36px;
   }
 
   .np-structure-workbench.np-precision .np-hp-facts {
@@ -3764,17 +3881,13 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     border-bottom-width: 4px;
   }
 
-  .np-precision .np-hp-scale__ends {
-    font-size: 12.5px;
-  }
-
   .np-precision .np-hp-meter li {
     height: 5px;
   }
 
   .np-precision .np-hp-primary__keys {
     right: 16px;
-    font-size: 14px;
+    font-size: var(--np-hp-fs-xs);
   }
 
   .np-precision .np-hp-relay svg,
@@ -4281,11 +4394,43 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
   cursor: pointer;
 }
 
-.np-precision .np-hp-assistant__options input {
-  width: 14px;
-  height: 14px;
+/* "附带当前页面": the property chips' check box (16px, 5px radius, tick ring) instead of the
+   browser's own. Checked is a selection, so it is the operation blue, not a channel colour. */
+.np-precision .np-hp-assistant__options input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
   margin: 0;
-  accent-color: var(--np-hp-blue);
+  border-radius: 5px;
+  appearance: none;
+  background: #fff no-repeat center / 11px 11px;
+  box-shadow: inset 0 0 0 1.5px var(--np-hp-tick);
+  cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.np-precision .np-hp-assistant__options label:hover input[type="checkbox"]:not(:checked, :disabled) {
+  box-shadow: inset 0 0 0 1.5px rgba(37, 99, 235, 0.55);
+}
+
+.np-precision .np-hp-assistant__options input[type="checkbox"]:checked {
+  background-color: var(--np-hp-blue);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+  box-shadow: none;
+}
+
+.np-precision .np-hp-assistant__options input[type="checkbox"]:focus-visible {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+.np-precision .np-hp-assistant__options input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.np-precision .np-hp-assistant__options label:has(input:disabled) {
+  cursor: not-allowed;
 }
 
 @media (min-width: 2000px) and (min-height: 1120px) {
@@ -4323,6 +4468,495 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     min-height: 84px;
     padding-right: 64px;
   }
+
+  .np-precision .np-hp-assistant__options input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    background-size: 13px 13px;
+  }
+}
+
+/* ---------- AI assistant: the shared ModuleAssistant layout (结构工作台, 均聚物性质预测) ----------
+   Before the first question the log greets: a large centred question in the space above a short stack
+   of suggestion pills, which sit on the composer. After it the messages run down from the top and
+   接着问 pills follow the last reply. The composer is one lifted card: what the page offers the
+   assistant on a tinted strip (blue once it will be attached), the text, then the 附带当前页面 toggle
+   and a round send button; a quiet line under it says the assistant is not connected. The Tg page's own
+   assistant (TgAssistantPanel) shares the classes above and keeps the older layout. */
+.np-precision .np-module-assistant .np-hp-assistant__log {
+  display: flex;
+  flex-direction: column;
+  padding: 20px 16px 16px;
+  /* Its height comes from the panel, so the greeting can tighten when the panel is short. */
+  container: np-assistant-log / size;
+}
+
+/* The greeting: the mark without a tile, a large title and one line on what it can do. Its margins
+   share the space above the pills and give way when the column is short, so it scrolls from its top. */
+.np-precision .np-module-assistant__hello {
+  flex: none;
+  margin-block: auto;
+  padding: 0 8px 28px;
+  text-align: center;
+}
+
+.np-precision .np-module-assistant__hello > svg {
+  display: block;
+  width: 30px;
+  height: 30px;
+  margin: 0 auto 14px;
+  color: var(--np-hp-blue);
+  stroke-width: 1.6;
+}
+
+.np-precision .np-module-assistant__hello > strong {
+  display: block;
+  color: var(--np-hp-ink);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.np-precision .np-module-assistant__hello > p {
+  max-width: 26em;
+  margin: 8px auto 0;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-sm);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* Suggestion pills: as wide as their text, stacked from the left, each led by its group's icon. */
+.np-precision .np-module-assistant__pills {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.np-precision .np-hp-assistant__messages + .np-module-assistant__pills {
+  margin-top: 18px;
+  padding-left: 34px;
+}
+
+.np-precision .np-module-assistant__pills li {
+  max-width: 100%;
+}
+
+.np-precision .np-module-assistant__pills button {
+  display: flex;
+  max-width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px 7px 12px;
+  border: 0;
+  border-radius: 18px;
+  color: var(--np-hp-ink2);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  font-size: var(--np-hp-fs-sm);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+}
+
+.np-precision .np-module-assistant__pills svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--np-hp-muted);
+  transition: color 120ms ease;
+}
+
+/* Only where there is a pointer that hovers: a tap on a phone would otherwise leave the pill blue. */
+@media (hover: hover) {
+  .np-precision .np-module-assistant__pills button:hover {
+    color: var(--np-hp-blue-ink);
+    background: var(--np-hp-blue-soft);
+    box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.2);
+  }
+
+  .np-precision .np-module-assistant__pills button:hover svg {
+    color: var(--np-hp-blue);
+  }
+}
+
+/* Messages: a rounder question bubble; the reply carries the mark alone, as the greeting does. */
+.np-precision .np-module-assistant .np-hp-assistant__messages {
+  gap: 16px;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__messages li.is-user > div {
+  padding: 9px 14px;
+  border-radius: 18px 18px 6px 18px;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__avatar svg {
+  width: 18px;
+  height: 18px;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__messages li.is-assistant > div {
+  padding-top: 1px;
+}
+
+/* A short panel (1280 × 800, phones): a smaller mark and title, tighter pills. */
+@container np-assistant-log (max-height: 560px) {
+  .np-precision .np-module-assistant__hello {
+    padding-bottom: 18px;
+  }
+
+  .np-precision .np-module-assistant__hello > svg {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 10px;
+  }
+
+  .np-precision .np-module-assistant__hello > strong {
+    font-size: 19px;
+  }
+
+  .np-precision .np-module-assistant__pills {
+    gap: 6px;
+  }
+
+  .np-precision .np-module-assistant__pills button {
+    min-height: 34px;
+    padding-block: 6px;
+  }
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__composer {
+  padding: 4px 12px 10px;
+  border-top: 0;
+}
+
+/* The composer: a white card lifted off the panel, with the blue ring while typing. A border, not an
+   inset shadow, so the tinted strip on top cannot cover it. */
+.np-precision .np-module-assistant .np-hp-assistant__input {
+  overflow: hidden;
+  border: 1px solid var(--np-hp-line);
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -14px rgba(15, 23, 42, 0.22);
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__input:focus-within {
+  border-color: rgba(37, 99, 235, 0.5);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12), 0 8px 24px -14px rgba(15, 23, 42, 0.22);
+}
+
+/* What the page offers: "可附带" and grey chips, "将附带" and blue ones once the toggle is on. */
+.np-precision .np-module-assistant__context {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--np-hp-line);
+  background: var(--np-hp-tint);
+}
+
+.np-precision .np-module-assistant__context > small {
+  flex: none;
+  margin-right: 2px;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+}
+
+/* The field grows with the text, up to about eight lines, then scrolls. */
+.np-precision .np-module-assistant .np-hp-assistant__input textarea {
+  min-height: 44px;
+  max-height: 200px;
+  padding: 12px 16px 4px;
+  border-radius: 0;
+  field-sizing: content;
+}
+
+.np-precision .np-module-assistant__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 8px 10px;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__send {
+  position: static;
+  flex: none;
+  border-radius: 999px;
+}
+
+.np-precision .np-module-assistant .np-hp-assistant__send:disabled {
+  background: var(--np-hp-sunken);
+  box-shadow: none;
+}
+
+.np-precision :is(.np-module-assistant__attach, .np-module-assistant__chip) {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--np-hp-line);
+  border-radius: 999px;
+  color: var(--np-hp-ink2);
+  background: #fff;
+  font-size: var(--np-hp-fs-xs);
+  line-height: 1;
+  /* The label stays on one line; a long value (SMILES) gives way and ends in an ellipsis. */
+  white-space: nowrap;
+}
+
+.np-precision :is(.np-module-assistant__attach, .np-module-assistant__chip) svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--np-hp-muted);
+}
+
+/* The toggle: a quiet pill until it is on, then the selection blue with a tick. The real check box
+   covers it, so a click, a tap or Space toggles it and it keeps its name for assistive technology. */
+.np-precision .np-module-assistant__attach {
+  position: relative;
+  flex: none;
+  height: 30px;
+  padding: 0 11px 0 9px;
+  border-color: transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.np-precision .np-module-assistant__attach input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.np-precision .np-module-assistant__attach:hover {
+  background: var(--np-hp-hover);
+}
+
+.np-precision .np-module-assistant__attach:has(input:checked) {
+  color: var(--np-hp-blue-ink);
+  background: var(--np-hp-blue-soft);
+}
+
+.np-precision .np-module-assistant__attach:has(input:checked) svg {
+  color: var(--np-hp-blue);
+}
+
+.np-precision .np-module-assistant__attach:has(input:focus-visible) {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+.np-precision .np-module-assistant__chip.is-empty {
+  color: var(--np-hp-muted);
+  background: transparent;
+  border-style: dashed;
+}
+
+.np-precision .np-module-assistant__chip.is-attached {
+  color: var(--np-hp-blue-ink);
+  background: var(--np-hp-blue-soft);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.np-precision .np-module-assistant__chip.is-attached svg {
+  color: var(--np-hp-blue);
+}
+
+/* A chip with a value (the structure's SMILES) takes what the strip has left and ends in an ellipsis,
+   rather than wrapping to a line of its own; it never grows past its content. */
+.np-precision .np-module-assistant__chip:has(> code) {
+  flex: 1 1 0;
+  min-width: 96px;
+  max-width: max-content;
+}
+
+.np-precision .np-module-assistant__chip code {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--np-hp-mono);
+  text-overflow: ellipsis;
+}
+
+/* Under the card: the assistant is not connected yet, and 清空对话 once there is a conversation. */
+.np-precision .np-module-assistant__foot {
+  display: flex;
+  min-height: 22px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 0 6px;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+}
+
+.np-precision .np-module-assistant__foot p {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.np-precision .np-module-assistant__foot svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-precision :is(.np-module-assistant__attach, .np-module-assistant__pills button, .np-module-assistant__pills svg) {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .np-precision .np-module-assistant__pills button {
+    min-height: 44px;
+  }
+}
+
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .np-precision .np-module-assistant .np-hp-assistant__log {
+    padding: 28px 24px 20px;
+  }
+
+  .np-precision .np-module-assistant__hello {
+    padding: 0 12px 36px;
+  }
+
+  .np-precision .np-module-assistant__hello > svg {
+    width: 38px;
+    height: 38px;
+    margin-bottom: 18px;
+  }
+
+  .np-precision .np-module-assistant__hello > strong {
+    font-size: 28px;
+  }
+
+  .np-precision .np-module-assistant__hello > p {
+    margin-top: 10px;
+  }
+
+  .np-precision .np-module-assistant__pills {
+    gap: 10px;
+  }
+
+  .np-precision .np-hp-assistant__messages + .np-module-assistant__pills {
+    margin-top: 24px;
+    padding-left: 44px;
+  }
+
+  .np-precision .np-module-assistant__pills button {
+    min-height: 46px;
+    gap: 10px;
+    padding: 10px 18px 10px 16px;
+    border-radius: 23px;
+  }
+
+  .np-precision .np-module-assistant__pills svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__messages {
+    gap: 20px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__messages li.is-user > div {
+    padding: 12px 18px;
+    border-radius: 22px 22px 8px 22px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__avatar {
+    width: 30px;
+    height: 30px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__avatar svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__composer {
+    padding: 4px 18px 14px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__input {
+    border-radius: 26px;
+  }
+
+  .np-precision .np-module-assistant__context {
+    gap: 8px;
+    padding: 10px 16px;
+  }
+
+  .np-precision .np-module-assistant .np-hp-assistant__input textarea {
+    min-height: 58px;
+    padding: 16px 20px 6px;
+  }
+
+  .np-precision .np-module-assistant__bar {
+    gap: 10px;
+    padding: 6px 12px 12px 14px;
+  }
+
+  .np-precision :is(.np-module-assistant__attach, .np-module-assistant__chip) {
+    height: 32px;
+    gap: 6px;
+    padding: 0 12px 0 10px;
+  }
+
+  .np-precision .np-module-assistant__attach {
+    height: 38px;
+    padding: 0 14px 0 12px;
+  }
+
+  .np-precision :is(.np-module-assistant__attach, .np-module-assistant__chip) svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .np-precision .np-module-assistant__foot {
+    min-height: 28px;
+    margin-top: 10px;
+    padding: 0 8px;
+  }
+
+  .np-precision .np-module-assistant__foot svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 /* Touch screens, after the phone tiers so these sizes win: 44px structure tools, a taller run button. */
@@ -4342,9 +4976,280 @@ body:has(.np-precision .Ketcher-root) > .MuiPopover-root :is([data-testid="molec
     min-width: 44px;
     justify-content: center;
   }
+}
 
-  .np-precision .np-hp-ghost {
-    min-height: 44px;
-    margin-block: -6px;
+/* ---------- structure workbench: the canvas and its resident side panel ---------- */
+/* The side column has the task pages' width (--np-hp-side), so the canvas does not change size
+   between them. Two cards: a resident ModuleDock that rests on 选择功能 and switches to AI 助手 or
+   使用说明 from the header tools, and 结构信息 under it. */
+.np-structure-workbench.np-precision .np-sw-side > .np-module-dock {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: var(--np-hp-radius-card);
+  box-shadow: 0 0 0 1px var(--np-hp-line), var(--np-hp-raise);
+  font-size: var(--np-hp-fs);
+  animation: none;
+}
+
+/* Card head as on the task cards: icon tile, then the title at section size. */
+.np-structure-workbench.np-precision .np-sw-side .np-module-dock__header {
+  min-height: calc(var(--np-hp-glyph) + 2 * 14px);
+  padding: 10px 10px 10px var(--np-hp-pad);
+  border-bottom-color: var(--np-hp-line-soft);
+}
+
+.np-structure-workbench.np-precision .np-sw-side .np-module-dock__header h2 {
+  gap: 10px;
+  font-size: var(--np-hp-fs-title);
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+/* The picker rows carry their own 10px inset, so their icons line up with the head's tile. */
+.np-structure-workbench.np-precision .np-sw-side .np-module-dock__body {
+  padding: 12px calc(var(--np-hp-pad) - 10px) 14px;
+}
+
+.np-structure-workbench.np-precision .np-sw-side .np-module-dock__body:has(> .np-hp-help) {
+  padding: var(--np-hp-pad);
+}
+
+.np-structure-workbench.np-precision .np-sw-side .np-module-dock__body.is-fill {
+  padding: 0;
+}
+
+/* Stacked under the canvas: the panel sizes to its content, except the chat, which keeps a
+   window-sized box so its log scrolls and the composer stays at the bottom. Nothing but the panel
+   sits under the canvas here, so the canvas keeps more height than the task pages' 300px. */
+@container np-sw-workbench (max-width: 899px) {
+  .np-structure-workbench.np-precision .np-hp-workbench--editor > .np-sw-side {
+    padding-bottom: 12px;
+  }
+
+  .np-structure-workbench.np-precision .np-sw-side > .np-module-dock:has(> .np-module-dock__body.is-fill:not([hidden])) {
+    height: min(560px, calc(100dvh - 140px));
+  }
+
+  .np-structure-workbench.np-precision .np-hp-workbench--editor {
+    --np-hp-canvas-min: 420px;
+  }
+
+  .np-structure-workbench.np-precision .np-hp-workbench--editor .np-sw-canvas-stage {
+    height: 420px;
+    min-height: 420px;
+  }
+}
+
+/* 选择功能: groups of modules that take this structure; each row is a quiet ghost item with the
+   kit's icon tile, a name over one grey line, and an arrow. A note on what opening does closes it. */
+.np-precision .np-sw-picker {
+  --np-sw-picker-gap: 14px;
+  --np-sw-row-min: 48px;
+  --np-sw-row-max: 80px;
+  --np-sw-note-pt: 12px;
+  display: grid;
+  gap: var(--np-sw-picker-gap);
+}
+
+.np-precision .np-sw-picker__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 2px 0 0;
+  padding: var(--np-sw-note-pt) 10px 0;
+  border-top: 1px solid var(--np-hp-line-soft);
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  line-height: 1.5;
+}
+
+.np-precision .np-sw-picker__note svg {
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+  margin-top: 0.17em;
+}
+
+.np-precision .np-sw-picker__group h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  color: var(--np-hp-ink2);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.np-precision .np-sw-picker__group h3 span {
+  color: var(--np-hp-muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-precision .np-sw-picker__group ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.np-precision .np-sw-picker__item {
+  display: grid;
+  width: 100%;
+  min-height: var(--np-sw-row-min);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.np-precision .np-sw-picker__item:hover:not(:disabled) {
+  background: var(--np-hp-sunken);
+}
+
+.np-precision .np-sw-picker__item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.5);
+}
+
+.np-precision .np-sw-picker__item:disabled {
+  cursor: default;
+}
+
+.np-precision .np-sw-picker__item:disabled:not([aria-busy]) {
+  opacity: 0.55;
+}
+
+.np-precision .np-sw-picker__text {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.np-precision .np-sw-picker__text b {
+  color: var(--np-hp-ink);
+  font-size: var(--np-hp-fs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* A narrow column wraps a long description instead of cutting it. */
+.np-precision .np-sw-picker__text small {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  line-height: 1.4;
+}
+
+.np-precision .np-sw-picker__arrow {
+  width: 16px;
+  height: 16px;
+  color: var(--np-hp-muted);
+  transition: color 140ms ease, transform 140ms ease;
+}
+
+.np-precision .np-sw-picker__item:hover:not(:disabled) .np-sw-picker__arrow {
+  color: var(--np-hp-blue);
+  transform: translateX(2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-precision .np-sw-picker__arrow {
+    transition: none;
+  }
+
+  .np-precision .np-sw-picker__item:hover:not(:disabled) .np-sw-picker__arrow {
+    transform: none;
+  }
+}
+
+/* Side by side, the column has a fixed height: its rows share it, up to --np-sw-row-max, and what
+   is left goes evenly to the gaps between the groups and above the note, which rests on the card's
+   bottom edge. So a tall window has no empty half under the list, and the groups stay apart more than
+   the rows inside them. The body is a size container only here; stacked, the panel sizes to its
+   content and the rows keep their natural height. The fixed part is everything but the rows: group
+   heads, gaps, the note and a few px of slack. */
+@container np-sw-workbench (min-width: 900px) {
+  /* :not([hidden]): the dock keeps inactive tabs mounted and hides them with [hidden]; a display here
+     would outrank that rule and show the list under AI 助手 or 使用说明. */
+  .np-structure-workbench.np-precision .np-sw-side .np-module-dock__body:not([hidden]):has(> .np-sw-picker) {
+    container: np-sw-modules / size;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+@container np-sw-modules (min-height: 1px) {
+  .np-precision .np-sw-picker {
+    --np-sw-picker-fixed: calc(
+      var(--np-sw-picker-groups) * (var(--np-hp-fs-xs) * 1.5 + 4px + var(--np-sw-picker-gap))
+      + (var(--np-sw-picker-rows) - var(--np-sw-picker-groups)) * 2px
+      + 3px + var(--np-sw-note-pt) + var(--np-hp-fs-xs) * 1.5 + 8px
+    );
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .np-precision .np-sw-picker__item {
+    min-height: clamp(
+      var(--np-sw-row-min),
+      (100cqh - var(--np-sw-picker-fixed)) / var(--np-sw-picker-rows),
+      var(--np-sw-row-max)
+    );
+  }
+}
+
+/* A short column (about 1280×800 and below) has no room for the note under the whole list; the list
+   keeps its rows without scrolling, and 使用说明 still says what opening does. */
+@container np-sw-modules (max-height: 640px) {
+  .np-precision .np-sw-picker__note {
+    display: none;
+  }
+}
+
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .np-precision .np-sw-picker {
+    --np-sw-picker-gap: 20px;
+    --np-sw-row-min: 70px;
+    --np-sw-row-max: 102px;
+    --np-sw-note-pt: 16px;
+  }
+
+  .np-precision .np-sw-picker__item {
+    gap: 14px;
+    padding: 10px 12px;
+  }
+
+  .np-precision .np-sw-picker__note {
+    padding-inline: 12px;
+  }
+
+  /* The kit's icon tile stays 30px everywhere; in the 2K list rows it takes the 2K glyph size. */
+  .np-precision .np-sw-picker__item > .np-pop__icon {
+    width: var(--np-hp-glyph);
+    height: var(--np-hp-glyph);
+    border-radius: var(--np-hp-radius-control);
+  }
+
+  .np-precision .np-sw-picker__item > .np-pop__icon svg {
+    width: var(--np-hp-icon);
+    height: var(--np-hp-icon);
+  }
+
+  .np-precision .np-sw-picker__arrow {
+    width: 20px;
+    height: 20px;
   }
 }

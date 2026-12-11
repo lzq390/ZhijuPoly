@@ -1,0 +1,488 @@
+/* 精密白基础层：颜色、字号、圆角、层级和公共小组件（区块图标、浮层菜单、徽标、幽灵与次按钮、提示条）。
+   Any page opts in with .np-precision on its root (MASTER 3.6). It carries no layout: the canvas +
+   task-panel workbench lives in precision-workbench.css, which builds on this file. Import this file
+   before any page stylesheet that overrides these rules. The kit's class names keep the np-hp-
+   prefix of the page that introduced them (均聚物性质预测). */
+
+/* Foundation: one ink, the platform cobalt as the only action colour, three channel colours that
+   only mean a property group; IBM Plex Sans/Mono served by the app; a 4px spacing grid; three
+   radii (control 8, card 12, surface 14 as on every platform page) and two elevations (raised
+   control, floating card). */
+.np-precision {
+  --np-hp-ink: #101a2e;
+  --np-hp-ink2: #3a4760;
+  /* ≥ 4.9:1 on every surface this page uses, hover tint included. */
+  --np-hp-muted: #5f6b80;
+  --np-hp-line: #e4e8ef;
+  --np-hp-line2: #d3dae4;
+  /* Row dividers inside a list or table: lighter than the card hairline. */
+  --np-hp-line-soft: #eef1f5;
+  --np-hp-tick: #c3ccd8;
+  --np-hp-hover: #f1f4f8;
+  --np-hp-paper: #f2f4f7;
+  --np-hp-tint: #f7f9fb;
+  --np-hp-sunken: #f1f4f8;
+  --np-hp-sheet: #fbfcfd;
+  --np-hp-blue: var(--np-theme-blue);
+  --np-hp-blue-strong: var(--np-theme-blue-strong);
+  --np-hp-blue-ink: #1d47c8;
+  --np-hp-blue-soft: #edf2ff;
+  --np-hp-thermal: #c65a24;
+  /* The thermal hue as text: #c65a24 is 4.3:1 on white, fine for marks but short of 4.5:1 for numbers. */
+  --np-hp-thermal-ink: #b0501f;
+  --np-hp-mechanical: #0e8073;
+  --np-hp-permeability: #6a4fd0;
+  /* Direction of change against a compared run (≥ 4.5:1 on white and on the hover tint). */
+  --np-hp-up: #157038;
+  --np-hp-up-soft: #e8f5ec;
+  --np-hp-down: #c22a2a;
+  --np-hp-down-soft: #fdeceb;
+  --np-hp-mono: "IBM Plex Mono", var(--font-mono);
+  --np-hp-radius-control: 8px;
+  --np-hp-radius-card: 12px;
+  --np-hp-raise: 0 1px 2px rgba(16, 26, 46, 0.06);
+  --np-hp-float: 0 1px 2px rgba(16, 26, 46, 0.04), 0 16px 36px -18px rgba(16, 26, 46, 0.24);
+  --np-hp-surface-shadow: 0 1px 2px rgba(16, 26, 46, 0.04), 0 14px 36px -20px rgba(16, 26, 46, 0.2);
+  /* Matches the platform title inset (20px, 36px at 2K), so the surface edges line up with the
+     title on the left and the header tools on the right. */
+  --np-hp-gutter: 20px;
+  /* The right column every precision page shares (task panel, workbench side column, overview's
+     right column): one width per window tier, so the canvas keeps its size from page to page. */
+  --np-hp-side: 420px;
+  /* The platform's surface radius; cards (12) and controls (8) step down from it. */
+  --np-hp-radius: 14px;
+  --np-hp-fs: 14px;
+  --np-hp-fs-sm: 13px;
+  --np-hp-fs-xs: 12px;
+  --np-hp-fs-title: 16px;
+  --np-hp-fs-lg: 16px;
+  --np-hp-fs-value: 16px;
+  --np-hp-control: 32px;
+  --np-hp-icon: 16px;
+  --np-hp-glyph: 26px;
+  color: var(--np-hp-ink);
+  font-family: var(--font-body);
+}
+
+@media (min-width: 1600px) {
+  .np-precision {
+    --np-hp-side: 500px;
+  }
+}
+
+/* 368px keeps 性质预测's relay row (用这个结构继续 and three buttons) on one line. */
+@media (max-width: 1399px) {
+  .np-precision {
+    --np-hp-side: 368px;
+  }
+}
+
+/* Keeps the canvas at or above Ketcher's ~530px compact minimum beside the column. */
+@media (max-width: 1279px) {
+  .np-precision {
+    --np-hp-side: 330px;
+  }
+}
+
+/* The page inset follows the platform title inset (MASTER 3.4). */
+@media (max-width: 1199px) {
+  .np-precision {
+    --np-hp-gutter: 16px;
+  }
+}
+
+/* Native 2K: type, radii and controls scale by about 1.3. */
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .np-precision {
+    --np-hp-gutter: 36px;
+    --np-hp-side: 660px;
+    --np-hp-radius: 20px;
+    --np-hp-radius-control: 10px;
+    --np-hp-radius-card: 16px;
+    --np-hp-fs: 18px;
+    --np-hp-fs-sm: 17px;
+    --np-hp-fs-xs: 15.5px;
+    --np-hp-fs-title: 21px;
+    --np-hp-fs-lg: 21px;
+    --np-hp-fs-value: 21px;
+    --np-hp-control: 42px;
+    --np-hp-icon: 20px;
+    --np-hp-glyph: 34px;
+  }
+}
+
+/* Channel colour per property group; children read --np-hp-channel. */
+.np-precision .is-thermal { --np-hp-channel: var(--np-hp-thermal); --np-hp-channel-soft: rgba(198, 90, 36, 0.08); }
+.np-precision .is-mechanical { --np-hp-channel: var(--np-hp-mechanical); --np-hp-channel-soft: rgba(14, 128, 115, 0.08); }
+.np-precision .is-permeability { --np-hp-channel: var(--np-hp-permeability); --np-hp-channel-soft: rgba(106, 79, 208, 0.08); }
+
+/* Section glyph: every region names itself with the same tinted icon tile. */
+.np-precision .np-hp-glyph {
+  display: inline-grid;
+  width: var(--np-hp-glyph);
+  height: var(--np-hp-glyph);
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--np-hp-blue);
+  background: var(--np-hp-blue-soft);
+}
+
+.np-precision .np-hp-glyph svg {
+  width: calc(var(--np-hp-glyph) * 0.58);
+  height: calc(var(--np-hp-glyph) * 0.58);
+}
+
+/* ---------- popover menus (MASTER 4.6): one trigger ring, surface and item for 示例, 导出, 对比 ---------- */
+.np-precision .np-hp-trigger__chevron {
+  width: 14px !important;
+  height: 14px !important;
+  flex: none;
+  color: var(--np-hp-muted);
+  transition: transform 140ms ease;
+}
+
+.np-precision [aria-expanded="true"] > .np-hp-trigger__chevron {
+  transform: rotate(180deg);
+}
+
+/* An open trigger keeps a focus-coloured ring while its menu is showing. */
+.np-precision .np-hp-trigger[aria-expanded="true"] {
+  border-color: rgba(37, 99, 235, 0.5);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.np-precision .np-pop {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 6px);
+  display: grid;
+  min-width: 240px;
+  max-height: min(440px, var(--np-pop-room, 62vh));
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border-radius: var(--np-hp-radius-card);
+  color: var(--np-hp-ink2);
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--np-hp-line), 0 18px 40px -16px rgba(16, 26, 46, 0.3);
+  font-size: var(--np-hp-fs-sm);
+  line-height: 1.4;
+  transform-origin: top center;
+  animation: np-hp-pop-in 120ms ease-out;
+}
+
+.np-precision .np-pop.is-start {
+  left: 0;
+}
+
+.np-precision .np-pop.is-end {
+  right: 0;
+  width: 272px;
+}
+
+.np-precision .np-pop.is-fill {
+  right: 0;
+  left: 0;
+}
+
+@keyframes np-hp-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-precision .np-pop {
+    animation: none;
+  }
+}
+
+/* Item: leading mark (icon tile, thumbnail or run ring), title over a quiet line, then a trailing
+   value and the check of the chosen item. */
+.np-precision .np-pop__item {
+  display: grid;
+  min-height: 40px;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--np-hp-radius-control);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.np-precision .np-pop__item:is(:hover, :focus-visible) {
+  background: var(--np-hp-sunken);
+  outline: none;
+}
+
+.np-precision .np-pop__item:focus-visible {
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.5);
+}
+
+.np-precision .np-pop__item[aria-checked="true"] {
+  background: var(--np-hp-blue-soft);
+}
+
+.np-precision .np-pop__item[aria-checked="true"]:is(:hover, :focus-visible) {
+  background: #e4ebff;
+}
+
+.np-precision .np-pop__icon {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--np-hp-blue);
+  background: var(--np-hp-blue-soft);
+}
+
+.np-precision .np-pop__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.np-precision .np-pop__thumb {
+  width: 64px;
+  height: 40px;
+  border-radius: 6px;
+  background: var(--np-hp-sheet);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  object-fit: contain;
+}
+
+.np-precision .np-pop__text {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.np-precision .np-pop__text b {
+  overflow: hidden;
+  color: var(--np-hp-ink);
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-precision .np-pop__text small {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+}
+
+.np-precision .np-pop__text code {
+  overflow: hidden;
+  color: var(--np-hp-ink2);
+  font-family: var(--np-hp-mono);
+  font-size: var(--np-hp-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-precision .np-pop__meta {
+  margin-left: 8px;
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-precision .np-pop__trail {
+  color: var(--np-hp-muted);
+  font-size: var(--np-hp-fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.np-precision .np-pop__trail b {
+  color: var(--np-hp-ink);
+  font-weight: 600;
+}
+
+/* Run marks match the readout scale: a ring is a compared run; a dashed ring means none. */
+.np-precision .np-pop__mark {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px;
+  border: 1.5px solid var(--np-hp-ink2);
+  border-radius: 50%;
+}
+
+.np-precision .np-pop__mark.is-none {
+  border-style: dashed;
+  border-color: var(--np-hp-muted);
+}
+
+.np-precision .np-pop__check {
+  grid-column: 4;
+  width: 16px;
+  height: 16px;
+  color: var(--np-hp-blue);
+  visibility: hidden;
+}
+
+.np-precision .np-pop__item[aria-checked="true"] > .np-pop__check {
+  visibility: visible;
+}
+
+.np-precision .np-pop__sep {
+  height: 1px;
+  margin: 3px 8px;
+  background: var(--np-hp-line);
+}
+
+/* ---------- section header, badges, buttons and notices ---------- */
+/* Section header: glyph, title, status badge, action on the right. */
+.np-precision .np-hp-section-head {
+  display: flex;
+  min-height: var(--np-hp-glyph);
+  align-items: center;
+  gap: 10px;
+}
+
+.np-precision .np-hp-label {
+  margin: 0;
+  color: var(--np-hp-ink);
+  font-family: var(--font-body);
+  font-size: var(--np-hp-fs-title);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.np-precision .np-hp-badge {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  padding: 0 9px;
+  border-radius: 999px;
+  color: var(--np-hp-ink2);
+  background: var(--np-hp-sunken);
+  box-shadow: inset 0 0 0 1px var(--np-hp-line);
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.np-precision .np-hp-badge.is-accent {
+  color: var(--np-hp-blue-ink);
+  background: var(--np-hp-blue-soft);
+  box-shadow: none;
+}
+
+/* A setting changed since the shown result: the same amber as the stale-result notice, not blue. */
+.np-precision .np-hp-badge.is-caution {
+  color: var(--np-theme-warning-text);
+  background: var(--np-theme-warning-soft);
+  box-shadow: inset 0 0 0 1px var(--np-theme-warning-border);
+}
+
+/* Ghost button of the kit: text and a trailing chevron, sunken on hover. */
+.np-precision .np-hp-ghost {
+  display: inline-flex;
+  height: var(--np-hp-control);
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: transparent;
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.np-precision .np-hp-ghost svg {
+  width: 15px;
+  height: 15px;
+  color: var(--np-hp-muted);
+  transition: transform 140ms ease;
+}
+
+.np-precision .np-hp-ghost svg.is-flipped {
+  transform: rotate(180deg);
+}
+
+.np-precision .np-hp-ghost:hover {
+  color: var(--np-hp-ink);
+  background: var(--np-hp-sunken);
+}
+
+.np-precision .np-hp-ghost:focus-visible {
+  outline: var(--np-theme-focus-width, 2px) solid var(--np-theme-focus, rgba(37, 99, 235, 0.55));
+  outline-offset: 2px;
+}
+
+/* Secondary button of the kit: white, hairline ring, raised. */
+.np-precision .np-hp-button {
+  display: inline-flex;
+  min-height: var(--np-hp-control);
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--np-hp-line2);
+  border-radius: var(--np-hp-radius-control);
+  color: var(--np-hp-ink2);
+  background: #fff;
+  box-shadow: var(--np-hp-raise);
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.np-precision .np-hp-button:hover {
+  border-color: var(--np-hp-tick);
+  background: var(--np-hp-hover);
+}
+
+.np-precision .np-hp-button svg {
+  width: var(--np-hp-icon);
+  height: var(--np-hp-icon);
+  color: var(--np-hp-muted);
+}
+
+/* A setting changed since the shown result (MASTER 3.6: amber means "worth a look"). */
+.np-precision .np-hp-notice {
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--np-theme-warning-text);
+  background: var(--np-theme-warning-soft);
+  font-size: var(--np-hp-fs-sm);
+}
+
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .np-precision .np-hp-badge {
+    height: 28px;
+    padding: 0 12px;
+  }
+}
+
+/* Touch screens: every control gets a 44px target. */
+@media (pointer: coarse) {
+  .np-precision .np-hp-button,
+  .np-precision .np-pop__item {
+    min-height: 44px;
+  }
+
+  .np-precision .np-hp-ghost {
+    min-height: 44px;
+    margin-block: -6px;
+  }
+}

@@ -18,6 +18,7 @@ import { usePredict } from "../hooks/usePredict";
 import { useTgStructureCanvas } from "../hooks/useTgStructureCanvas";
 import type { PredictableProperty, StructureWorkspaceContext } from "../types";
 import "../styles/structure-workbench.css";
+import "../styles/precision-foundation.css";
 import "../styles/precision-workbench.css";
 import type { StructureCanvasOwnerHandle } from "./StructureWorkbenchPage";
 import { runCanvasMutation, StructureCanvasSurface } from "./structure-workbench/StructureCanvasSurface";
@@ -144,7 +145,9 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
     if (canvas.smilesDraftState === "error") return;
     const smiles = await canvas.resolveSmilesForSearch();
     if (!smiles) {
+      // Said once, under the button that was pressed, rather than also in the SMILES box.
       setStructureMissing(true);
+      canvas.setFeedback(null);
       return;
     }
     setStructureMissing(false);
@@ -204,7 +207,8 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
   const runHint = runBlockedReason ?? (structureMissing
     ? hasStructure
       ? "结构未能提交，请检查 SMILES 后重试。"
-      : "请先在左侧画出结构，或在 SMILES 框中输入结构。"
+      // "画板" rather than "左侧": once the layout stacks, the canvas is above the button.
+      : "请先在画板上画出结构，或在 SMILES 框中输入结构。"
     : null);
   const canvasSmiles = structure.smiles.trim() || canvas.smilesDraft.trim();
   const assistantContext = {
@@ -252,7 +256,7 @@ export const HomopolymerPropertyPredictionPage = forwardRef<
   return (
     <div
       ref={rootRef}
-      className="np-module-page np-structure-workbench np-precision np-homopolymer-prediction"
+      className="np-module-page np-structure-workbench np-precision np-precision--single-unit np-homopolymer-prediction"
       data-module="homopolymer-property-prediction"
     >
       <ModulePageHeader

@@ -206,15 +206,10 @@ try {
       assert.equal(await page.locator("[data-module-content]").getAttribute("data-module-content"), "structureWorkbench");
 
       await phase(page, "workbench-drawer");
-      const openParameters = () => page.getByRole("button", { name: "功能参数", exact: true }).click();
-      if (reducedControl) await openParameters();
-      else {
-        result.parameterEnter = await checkLocalFade(page, "#structure-module-panel", openParameters, 300, 1);
-        result.parameterExit = await checkLocalFade(page, "#structure-module-panel", () => page.getByRole("button", { name: "收起功能参数", exact: true }).click(), 240, 0);
-        await openParameters();
-        await settle(page, "#structure-module-panel");
-        assert.equal(await page.locator(".np-sw-editor").evaluate((element) => getComputedStyle(element).transitionDuration), "0.4s");
-      }
+      // 选择功能 opens the module dock (MASTER 3.5): a 160ms fade-in, closed without an exit motion.
+      const openModules = () => page.locator('[data-module-content="structureWorkbench"] [data-module-tool="modules"]').click();
+      if (reducedControl) await openModules();
+      else result.moduleDockEnter = await checkLocalFade(page, '[data-module-content="structureWorkbench"] .np-module-dock', openModules, 160, 1);
       await page.getByRole("button", { name: "打开单体逆合成反推", exact: true }).click();
       await page.locator('[data-module-content="monomerRetrosynthesis"][data-module-phase="idle"]:not([inert])').waitFor();
       await page.getByRole("textbox", { name: "目标单体 SMILES" }).fill("CCO");

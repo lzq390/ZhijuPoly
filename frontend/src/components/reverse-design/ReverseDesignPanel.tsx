@@ -21,6 +21,8 @@ type ReverseDesignPanelProps = {
   statusIsError: boolean;
   parametersDirty: boolean;
   canSearch: boolean;
+  /** Why the last 运行搜索 did not start (no structure, or it could not be submitted); shown under the button. */
+  runHint: string | null;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   loading: boolean;
   error: string | null;
@@ -50,6 +52,7 @@ export function ReverseDesignPanel({
   statusIsError,
   parametersDirty,
   canSearch,
+  runHint,
   onSubmit,
   loading,
   error,
@@ -65,6 +68,7 @@ export function ReverseDesignPanel({
   const targetHelpId = useId();
   const similarityHelpId = useId();
   const countHelpId = useId();
+  const runHintId = useId();
   const resultsTitleId = useId();
   const [resultsScrolled, setResultsScrolled] = useState(false);
   const showResults = Boolean(data) && !loading && !error;
@@ -150,6 +154,7 @@ export function ReverseDesignPanel({
             className="np-hp-primary"
             aria-busy={loading}
             disabled={!canSearch}
+            aria-describedby={runHint ? runHintId : undefined}
             title="快捷键 Ctrl + Enter"
             aria-keyshortcuts="Control+Enter Meta+Enter"
           >
@@ -160,6 +165,9 @@ export function ReverseDesignPanel({
               <kbd><CornerDownLeft /></kbd>
             </span>
           </button>
+          {runHint ? (
+            <p id={runHintId} className="np-hp-hint" role="alert">{runHint}</p>
+          ) : null}
         </div>
       </form>
 

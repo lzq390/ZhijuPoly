@@ -234,6 +234,10 @@ export function StructureCanvasSurface({
         ? "正在校验并同步到画板…"
         : canvas.feedback
   );
+  // A canvas action that failed or could not run (3D or save on an empty canvas, an image that was not
+  // recognised) reads like a SMILES error: in full and announced, not only as the status lamp.
+  const smilesStatusIsError = canvas.smilesDraftState === "error" ||
+    (smilesStatus === canvas.feedback && canvas.feedbackTone === "error");
 
   const view3dDisabled = operationBusy || canvas.smilesDraftState !== "synced" || !canvas.isEditorReady;
   const clearTool = (
@@ -425,9 +429,9 @@ export function StructureCanvasSurface({
         </button>
         {smilesStatus ? (
           <p
-            className={canvas.smilesDraftState === "error" ? "is-error" : ""}
+            className={smilesStatusIsError ? "is-error" : ""}
             data-state={canvas.smilesDraftState}
-            role={canvas.smilesDraftState === "error" ? "alert" : "status"}
+            role={smilesStatusIsError ? "alert" : "status"}
             aria-live="polite"
           >
             {smilesStatus}

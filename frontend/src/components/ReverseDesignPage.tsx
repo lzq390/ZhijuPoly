@@ -31,6 +31,7 @@ import type {
   TgAssistantPageContext
 } from "../types";
 import "../styles/structure-workbench.css";
+import "../styles/precision-foundation.css";
 import "../styles/precision-workbench.css";
 import "../styles/reverse-design.css";
 import "../styles/tg-reverse-design-workbench.css";
@@ -198,6 +199,8 @@ export const ReverseDesignPage = forwardRef<
   const [helpTarget, setHelpTarget] = useState<string | null>(null);
   const [hasActivated3D, setHasActivated3D] = useState(false);
   const [resultPage, setResultPage] = useState(1);
+  // Set when 运行搜索 found nothing to submit; the hint under the button says so until a structure arrives.
+  const [structureMissing, setStructureMissing] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const firstFieldRef = useRef<HTMLInputElement | null>(null);
@@ -217,6 +220,11 @@ export const ReverseDesignPage = forwardRef<
   }, [assistant, reverseDesign]);
 
   const canvas = useTgStructureCanvas({ structure, onStructureChanged: handleStructureChanged });
+
+  useEffect(() => {
+    if (structure.smiles.trim() || canvas.smilesDraft.trim()) setStructureMissing(false);
+  }, [structure.smiles, canvas.smilesDraft]);
+
   // Facts follow the committed structure; a SMILES draft that failed to parse already explains itself.
   const descriptorState = useStructureDescriptors(canvas.smilesDraftState === "error" ? "" : structure.smiles);
 
@@ -265,10 +273,12 @@ export const ReverseDesignPage = forwardRef<
     setHelpTarget(TG_STRUCTURE_FACTS_HELP_ID);
   }
 
-  /** Brings the conditions into view; focus moves only when someone asked to go there. */
+  /** Brings the conditions into view; focus moves only when someone asked to go there, to the first invalid field. */
   function revealParameters(focus: boolean) {
     formRef.current?.scrollIntoView({ block: "nearest" });
-    if (focus) firstFieldRef.current?.focus();
+    if (!focus) return;
+    const invalid = formRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    (invalid ?? firstFieldRef.current)?.focus();
   }
 
   function revealResults() {
@@ -345,7 +355,13 @@ export const ReverseDesignPage = forwardRef<
     }
     if (validateRequest(draft) || canvas.isBusy || reverseDesign.isLoading) return false;
     const smiles = await canvas.resolveSmilesForSearch();
-    if (!smiles) return false;
+    if (!smiles) {
+      // Said once, under the button that was pressed, rather than also in the SMILES box.
+      setStructureMissing(true);
+      canvas.setFeedback(null);
+      return false;
+    }
+    setStructureMissing(false);
     canvas.setFeedback(null);
 
     const request: ReverseDesignTgRequest = { ...draft, smiles };
@@ -616,6 +632,13 @@ export const ReverseDesignPage = forwardRef<
   }
 
   const parameterHasError = Boolean(canvas.smilesDraftError || validationMessage);
+  // Same wording rule as homopolymer prediction; "画板" rather than "左侧", which is wrong once the layout stacks.
+  const hasStructure = Boolean(structure.smiles.trim() || canvas.smilesDraft.trim());
+  const runHint = structureMissing
+    ? hasStructure
+      ? "结构未能提交，请检查 SMILES 后重试。"
+      : "请先在画板上画出参考结构，或在 SMILES 框中输入结构。"
+    : null;
   const canvasSmiles = smilesSyncBlocked ? "" : canvas.smilesDraft.trim();
   const targetTg = reverseDesign.request.target_tg;
   const targetValid = targetTg !== null && Number.isFinite(targetTg);
@@ -642,7 +665,7 @@ export const ReverseDesignPage = forwardRef<
   return (
     <div
       ref={rootRef}
-      className="np-module-page np-structure-workbench np-precision np-tg-reverse-design"
+      className="np-module-page np-structure-workbench np-precision np-precision--single-unit np-tg-reverse-design"
       data-module="tg-reverse-design"
     >
       <ModulePageHeader
@@ -739,6 +762,7 @@ export const ReverseDesignPage = forwardRef<
               statusIsError={parameterHasError}
               parametersDirty={parametersDirty}
               canSearch={!validationMessage && !operationBusy && !smilesSyncBlocked}
+              runHint={runHint}
               onSubmit={(event) => void handleSearch(event)}
               loading={reverseDesign.isLoading}
               error={reverseDesign.error}

@@ -122,6 +122,8 @@
   color: var(--np-hp-muted);
   font-size: var(--np-hp-fs-sm);
   line-height: 1.5;
+  /* Two even lines rather than a stray 的结构。 on the second in the shared-width panel. */
+  text-wrap: balance;
 }
 
 .np-tg-reverse-design .np-tg-status:empty {
@@ -674,7 +676,7 @@
 }
 
 .np-tg-reverse-design .np-tg-id dd > code {
-  font: 11.5px / 1.5 var(--np-hp-mono);
+  font: var(--np-hp-fs-xs) / 1.5 var(--np-hp-mono);
   word-break: break-all;
 }
 
@@ -921,10 +923,6 @@
 
   .np-tg-reverse-design .np-tg-delta.is-down::before {
     border-top-width: 8px;
-  }
-
-  .np-tg-reverse-design .np-tg-id dd > code {
-    font-size: 14px;
   }
 
   .np-tg-reverse-design .np-tg-copy {
@@ -1223,7 +1221,8 @@
       }
 
       .np-tg-reverse-design .np-tg-field {
-        grid-template-columns: minmax(0, 1fr) var(--np-tg-input-w, 176px);
+        /* 152px keeps each explanation on one line in the 500px panel; the values are short. */
+        grid-template-columns: minmax(0, 1fr) var(--np-tg-input-w, 152px);
         grid-template-areas:
           "label control"
           "help control";
@@ -1250,6 +1249,7 @@
         color: var(--np-hp-muted);
         font-size: var(--np-hp-fs-xs);
         line-height: 1.5;
+        text-wrap: pretty;
       }
 
       .np-tg-reverse-design .np-tg-field__control {

@@ -232,6 +232,22 @@ describe("Tg structure canvas wildcard protection", () => {
     unmount();
   });
 
+  it("空画板切换 3D 时以错误语气说明原因，开始输入 SMILES 后这条提示消失", async () => {
+    const { result, unmount } = renderHook(() => useTgStructureCanvas({ structure: textStructure(""), onStructureChanged: vi.fn() }));
+    await act(async () => { await result.current.toggle3D(); });
+    expect(result.current.feedback).toBe("请先绘制或导入聚合物结构。");
+    expect(result.current.feedbackTone).toBe("error");
+
+    act(() => result.current.updateSmilesDraft("*CC*"));
+    expect(result.current.feedback).toBeNull();
+    expect(result.current.feedbackTone).toBeNull();
+
+    // Plain messages keep the default tone.
+    act(() => result.current.setFeedback("结构已加载到 2D 画布。"));
+    expect(result.current.feedbackTone).toBe("info");
+    unmount();
+  });
+
   it("准备结构期间拒绝重复翻转，校验完成后才启动视觉锁", async () => {
     let complete!: (value: { input_smiles: string; standardized_smiles: string }) => void;
     apiMocks.standardizeSmiles.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));

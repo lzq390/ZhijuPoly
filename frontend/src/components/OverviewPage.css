@@ -1,18 +1,23 @@
+/* 系统总览 keeps its own dashboard layout and takes the precision foundation (MASTER 3.6): its ink,
+   type steps, radii, surfaces and colour meanings come from precision-foundation.css. */
+/* Flat precision paper, as on the canvas pages. The selector outranks the shared workspace grid that
+   workbench-theme.css gives .np-module-page.ov-page. */
+
 .ov-page {
   color: var(--np-theme-ink);
-  background: var(--np-theme-bg);
   --ov-font-ui: var(--font-body);
-  --ov-text-sm: 11px;
-  --ov-text-base: 12px;
-  --ov-text-title: 14px;
+  --ov-text-sm: var(--np-hp-fs-xs);
+  --ov-text-base: var(--np-hp-fs-sm);
+  --ov-text-title: var(--np-hp-fs);
   --ov-duration: 160ms;
   --ov-ease: cubic-bezier(.2,.7,.3,1);
   --ov-hover: #f4f7fd;
-  --np-theme-muted: #49617e;
-  --np-theme-faint: #586c85;
+  /* One accent: blue marks identifiers and selection; amber marks a record that needs attention. */
+  --ov-accent: var(--np-theme-blue);
+  --ov-accent-soft: var(--np-theme-info-soft);
   font-family: var(--ov-font-ui);
   font-size: var(--ov-text-base);
-  font-weight: 500;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -32,42 +37,22 @@
   background: var(--np-theme-bg);
 }
 
-.ov-header-meta {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-  font-size: 11px;
-}
-
-.ov-preview-tag {
+.ov-intro-date {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--np-theme-info-border);
-  border-radius: 5px;
-  color: var(--np-theme-info-text);
-  background: var(--np-theme-info-soft);
-}
-
-.ov-preview-tag > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--np-theme-cyan);
-}
-
-.ov-header-date {
   color: var(--np-theme-muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
-.ov-header-date > span {
-  margin-left: 10px;
+.ov-intro-date > svg {
+  width: 14px;
+  height: 14px;
   color: var(--np-theme-muted);
+}
+
+.ov-intro-date > span {
+  margin-left: 4px;
 }
 
 .ov-scroll {
@@ -80,7 +65,8 @@
 
 .ov-content {
   max-width: 1720px;
-  padding: 0 20px;
+  /* Surfaces line up with the module title (MASTER 3.4). */
+  padding: 0 var(--np-hp-gutter);
   margin: 0 auto;
 }
 
@@ -95,6 +81,7 @@
 
 .ov-intro-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
 }
@@ -106,10 +93,15 @@
   font-weight: 500;
 }
 
-.ov-intro p {
+.ov-intro-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
   margin: 0;
   color: var(--np-theme-muted);
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
   line-height: 20px;
 }
 
@@ -119,11 +111,12 @@
   justify-content: center;
   gap: 6px;
   border: 1px solid var(--np-theme-border);
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  height: 32px;
-  padding: 0 12px;
+  border-radius: var(--np-hp-radius-control);
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 600;
+  height: var(--np-hp-control);
+  padding: 0 14px;
+  white-space: nowrap;
   transition: color var(--ov-duration), background-color var(--ov-duration), border-color var(--ov-duration), box-shadow var(--ov-duration), transform var(--ov-duration);
 }
 
@@ -131,12 +124,15 @@
   border-color: var(--np-theme-blue);
   background: var(--np-theme-blue);
   color: var(--np-theme-on-accent);
+  /* The kit's primary lift (precision-workbench .np-hp-primary), sized for a header-row button. */
   box-shadow: 0 2px 3px rgba(37,99,235,.1);
 }
 
 .ov-main-grid {
   display: grid;
-  grid-template-columns: minmax(0,1.6fr) minmax(300px,1fr);
+  /* The right column is the canvas pages' side column (--np-hp-side), so its edge stays put when
+     moving between the overview and 结构工作台 / 性质预测 / Tg 逆向设计. */
+  grid-template-columns: minmax(0,1fr) var(--np-hp-side);
   gap: 12px;
 }
 
@@ -146,15 +142,15 @@
   justify-content: space-between;
   gap: 12px;
   min-height: 23px;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
   color: var(--np-theme-ink);
-  font-size: 12px;
+  font-size: var(--np-hp-fs);
   font-weight: 600;
 }
 
 .ov-subtle {
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
 }
 
@@ -165,9 +161,9 @@
 .ov-period {
   flex: none;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--np-theme-border-soft);
-  border-radius: 6px;
+  border-radius: calc(var(--np-hp-radius-control) + 1px);
   position: relative;
   isolation: isolate;
   display: grid;
@@ -176,15 +172,17 @@
 }
 
 .ov-period button {
+  height: calc(var(--np-hp-control) - 4px);
   border: 0;
-  border-radius: 3px;
+  border-radius: calc(var(--np-hp-radius-control) - 1px);
   color: var(--np-theme-muted);
-  font-size: 11px;
-  font-weight: 500;
-  min-width: 58px;
-  padding: 2px 7px;
+  font-size: var(--np-hp-fs-xs);
+  font-weight: 600;
+  min-width: 64px;
+  padding: 0 11px;
   background: transparent;
-  line-height: 19px;
+  line-height: 1;
+  letter-spacing: .02em;
   transition: color var(--ov-duration);
 }
 
@@ -192,7 +190,6 @@
   color: var(--np-theme-blue);
   background: transparent;
   box-shadow: none;
-  font-weight: 500;
 }
 
 .ov-metrics-section {
@@ -211,32 +208,11 @@
   overflow: hidden;
   min-width: 0;
   min-height: 118px;
-  padding: 11px 15px;
+  padding: 12px 16px;
   border: 1px solid var(--np-theme-border-soft);
-  border-radius: 12px;
+  border-radius: var(--np-hp-radius);
   background: var(--np-theme-surface);
   box-shadow: 0 2px 5px rgba(20,45,74,.025);
-  transition: border-color var(--ov-duration), box-shadow var(--ov-duration);
-}
-
-.ov-tone-blue {
-  --ov-accent: var(--np-theme-blue);
-  --ov-accent-soft: var(--np-theme-info-soft);
-}
-
-.ov-tone-cyan {
-  --ov-accent: var(--np-theme-cyan);
-  --ov-accent-soft: #eef9fa;
-}
-
-.ov-tone-violet {
-  --ov-accent: #7c65cf;
-  --ov-accent-soft: #f3f0fc;
-}
-
-.ov-tone-amber {
-  --ov-accent: #bf8a2d;
-  --ov-accent-soft: var(--np-theme-warning-soft);
 }
 
 .ov-metric-label {
@@ -245,21 +221,10 @@
   gap: 8px;
 }
 
-.ov-metric-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 25px;
-  height: 25px;
-  border-radius: 7px;
-  color: var(--ov-accent);
-  background: var(--ov-accent-soft);
-}
-
 .ov-metric h2 {
   margin: 0;
   color: var(--np-theme-muted);
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 500;
 }
 
@@ -270,18 +235,19 @@
   margin: 4px 0 6px;
 }
 
+/* Readouts use the kit's mono (MASTER 3.6). */
 .ov-metric-value > strong {
   color: var(--np-theme-ink);
-  font-family: var(--ov-font-ui);
+  font-family: var(--np-hp-mono);
   font-size: 32px;
   font-weight: 600;
-  letter-spacing: -.025em;
+  letter-spacing: -.02em;
   line-height: 1.15;
 }
 
 .ov-metric-value > span {
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-sparkline {
@@ -289,7 +255,7 @@
   width: 87px;
   height: 40px;
   right: 15px;
-  top: 36px;
+  top: 40px;
   color: var(--ov-accent);
 }
 
@@ -298,9 +264,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  padding-top: 5px;
+  padding-top: 6px;
   border-top: 1px solid var(--np-theme-border-soft);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   white-space: nowrap;
 }
 
@@ -315,9 +281,9 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  color: var(--np-theme-success-text);
+  color: var(--np-theme-muted);
   font-family: var(--ov-font-ui);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   flex: none;
   animation: ov-feedback-in 180ms ease-out;
 }
@@ -326,14 +292,14 @@
   margin-left: 3px;
   color: var(--np-theme-muted);
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-panel {
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--np-theme-border-soft);
-  border-radius: 12px;
+  border-radius: var(--np-hp-radius);
   background: var(--np-theme-surface);
   box-shadow: 0 2px 5px rgba(20,45,74,.025);
 }
@@ -351,33 +317,30 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 46px;
+  min-height: calc(var(--np-hp-glyph) + 22px);
   gap: 12px;
-  padding: 0 15px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--np-theme-border-soft);
   background: #fcfdff;
 }
 
+/* Section header of the kit: glyph tile, then the title at the title step. */
 .ov-panel-heading h2 {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin: 0;
   color: var(--np-theme-ink);
-  font-size: 14px;
+  font-size: var(--np-hp-fs-title);
   font-weight: 600;
-}
-
-.ov-panel-title-icon > svg {
-  flex: none;
-  color: var(--np-theme-blue);
-  stroke-width: 1.7;
+  letter-spacing: .01em;
+  line-height: 1.3;
 }
 
 .ov-panel-heading p {
   margin: 5px 0 0;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-count {
@@ -391,7 +354,7 @@
   border-radius: 4px;
   background: var(--np-theme-info-soft);
   color: var(--np-theme-blue);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
 }
 
@@ -405,7 +368,7 @@
   width: 28px;
   height: 28px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--np-hp-radius-control);
   transition: color var(--ov-duration), background-color var(--ov-duration), border-color var(--ov-duration);
 }
 
@@ -417,7 +380,7 @@
 .ov-notice-tabs {
   display: flex;
   gap: 20px;
-  padding: 0 15px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--np-theme-border-soft);
 }
 
@@ -428,8 +391,8 @@
   border: 0;
   border-bottom: 2px solid transparent;
   color: var(--np-theme-muted);
-  font-size: 11px;
-  padding: 6px 0;
+  font-size: var(--np-hp-fs-sm);
+  padding: 8px 0 7px;
   background: transparent;
   line-height: 18px;
   transition: color var(--ov-duration), border-color var(--ov-duration);
@@ -443,7 +406,7 @@
 
 .ov-notice-tabs button > span {
   font-family: var(--ov-font-ui);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -525,7 +488,7 @@
 
 .ov-notice-body > span:not(.ov-notice-topline) {
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
   line-height: 17px;
 }
@@ -540,7 +503,7 @@
 .ov-notice-topline > time {
   flex: none;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
 }
 
@@ -560,15 +523,6 @@
   flex: none;
   border-radius: 50%;
   background: var(--np-theme-cyan);
-}
-
-.ov-small-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--np-theme-muted);
-  font-size: 11px;
-  white-space: nowrap;
 }
 
 .ov-projects {
@@ -609,11 +563,11 @@
   border: 1px solid color-mix(in srgb,var(--ov-accent) 12%,transparent);
   background: var(--ov-accent-soft);
   color: var(--ov-accent);
-  font-family: var(--ov-font-ui);
-  font-size: 12px;
+  font-family: var(--np-hp-mono);
+  font-size: var(--np-hp-fs-xs);
   width: 34px;
   height: 36px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-weight: 600;
 }
 
@@ -631,7 +585,7 @@
 }
 
 .ov-project-title strong {
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 500;
 }
 
@@ -644,7 +598,7 @@
   justify-content: space-between;
   gap: 8px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
   align-items: center;
   margin: 5px 0 6px;
@@ -653,12 +607,12 @@
 .ov-project-meta > span:last-child {
   color: var(--np-theme-muted);
   font-family: var(--ov-font-ui);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-project-meta small {
   margin-left: 2px;
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-progress {
@@ -669,12 +623,13 @@
   background: #edf2f8;
 }
 
+/* Progress is a status, not an action: ink, never blue. */
 .ov-progress > span {
   display: block;
   height: 100%;
   border-radius: inherit;
   background: var(--ov-accent);
-  opacity: .75;
+  opacity: .7;
   transition: width 220ms var(--ov-ease);
 }
 
@@ -685,17 +640,12 @@
   gap: 5px;
   border-top: 1px solid var(--np-theme-border-soft);
   color: var(--np-theme-muted);
-  font-size: 11px;
-  min-height: 30px;
+  font-size: var(--np-hp-fs-xs);
+  min-height: 32px;
   background: #fcfdff;
 }
 
-.ov-project-bottom > svg:first-child {
-  color: var(--np-theme-success);
-}
-
-.ov-project-bottom > svg:last-of-type {
-  color: #b68a36;
+.ov-project-bottom > svg {
 }
 
 .ov-project-bottom > span {
@@ -714,10 +664,6 @@
   min-height: 46px;
 }
 
-.ov-activity .ov-panel-title-icon > svg {
-  color: var(--np-theme-cyan);
-}
-
 .ov-activity-body {
   padding: 9px 16px 10px;
 }
@@ -727,11 +673,11 @@
   align-items: baseline;
   gap: 20px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-activity-summary > strong {
-  font-family: var(--ov-font-ui);
+  font-family: var(--np-hp-mono);
   color: var(--np-theme-ink);
   font-size: 20px;
   font-weight: 600;
@@ -741,7 +687,7 @@
   margin-left: 7px;
   color: var(--np-theme-muted);
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
 }
 
@@ -759,7 +705,7 @@
 .ov-activity-year {
   margin-left: auto;
   font-family: var(--ov-font-ui);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-heatmap-scroll {
@@ -768,23 +714,27 @@
   overscroll-behavior-x: contain;
 }
 
+/* The grid fills the panel: square cells take their size from the width the weekday labels leave,
+   so the 53 week columns always span it. */
 .ov-heatmap-layout {
+  --ov-cell-gap: 3px;
+  --ov-week-w: 11px;
+  --ov-cell: min(40px, calc((100cqw - var(--ov-week-w) - 10px - 52 * var(--ov-cell-gap)) / 53));
   display: flex;
   gap: 10px;
-  max-width: 1100px;
   min-width: 610px;
   padding-right: 4px;
-  margin: 0 auto;
+  container-type: inline-size;
 }
 
 .ov-week-labels {
   display: flex;
-  width: 11px;
+  width: var(--ov-week-w);
   flex: none;
   flex-direction: column;
   padding: 20px 0 4px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-heatmap {
@@ -794,11 +744,11 @@
 
 .ov-months {
   display: grid;
-  grid-template-columns: repeat(53,minmax(0,1fr));
-  gap: 3px;
+  grid-template-columns: repeat(53,var(--ov-cell));
+  gap: var(--ov-cell-gap);
   height: 20px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-months > span {
@@ -807,18 +757,17 @@
 
 .ov-heatmap-cells {
   display: grid;
-  grid-template-columns: repeat(53,minmax(0,1fr));
-  grid-template-rows: repeat(7,12px);
+  grid-template-columns: repeat(53,var(--ov-cell));
+  grid-template-rows: repeat(7,var(--ov-cell));
   grid-auto-flow: column;
-  gap: 3px;
+  gap: var(--ov-cell-gap);
 }
 
 .ov-heatmap-cells > button, .ov-heatmap-cells > span {
   min-width: 0;
   padding: 0;
-  height: 12px;
   border: 1px solid rgba(11,31,58,.025);
-  border-radius: 2px;
+  border-radius: max(2px, calc(var(--ov-cell) * 0.14));
 }
 
 .ov-heatmap-cells button[aria-pressed="true"] {
@@ -860,7 +809,7 @@
   flex-wrap: wrap;
   gap: 7px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-day-detail > strong {
@@ -874,7 +823,7 @@
   gap: 4px;
   flex: none;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-heatmap-legend > i {
@@ -901,17 +850,11 @@
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--np-theme-border-soft);
-  border-radius: 8px;
+  border-radius: var(--np-hp-radius-card);
   background: var(--np-theme-surface);
   color: var(--np-theme-muted);
   text-align: left;
-  transition: background-color var(--ov-duration), border-color var(--ov-duration), box-shadow var(--ov-duration), transform var(--ov-duration);
-}
-
-.ov-shortcuts button > svg:first-child {
-  flex: none;
-  color: var(--np-theme-blue);
-  stroke-width: 1.5;
+  transition: background-color var(--ov-duration), border-color var(--ov-duration);
 }
 
 .ov-shortcuts button > span {
@@ -930,7 +873,7 @@
   display: block;
   margin-top: 2px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -949,7 +892,7 @@
   gap: 14px;
   padding: 12px 0;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-page-footer > span {
@@ -959,7 +902,7 @@
 }
 
 .ov-page-footer > span:first-child {
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   letter-spacing: .05em;
 }
 
@@ -976,12 +919,12 @@
   flex-direction: column;
   gap: 10px;
   color: var(--np-theme-muted);
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
 }
 
 .ov-empty > strong {
   color: var(--np-theme-muted);
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
   font-weight: 500;
 }
 
@@ -1004,12 +947,12 @@
   overflow-y: auto;
   max-width: 100%;
   border: 1px solid var(--np-theme-border);
-  border-radius: 14px;
+  border-radius: var(--np-hp-radius);
   background: var(--np-theme-surface);
   color: var(--np-theme-ink);
   box-shadow: 0 24px 70px rgba(11,31,58,.16);
   width: 490px;
-  padding: 25px;
+  padding: 24px;
   font-family: var(--ov-font-ui);
   animation: ov-dialog-in 180ms var(--ov-ease);
 }
@@ -1022,14 +965,14 @@
 
 .ov-dialog h2 {
   margin: 12px 0;
-  font-size: 18px;
+  font-size: var(--np-hp-fs-lg);
   font-weight: 600;
 }
 
 .ov-dialog > p {
   margin: 0;
   color: var(--np-theme-muted);
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
   line-height: 1.9;
 }
 
@@ -1043,7 +986,7 @@
   gap: 16px;
   padding: 12px 0;
   border-bottom: 1px solid var(--np-theme-border-soft);
-  font-size: 12px;
+  font-size: var(--np-hp-fs-sm);
 }
 
 .ov-dialog dt {
@@ -1063,7 +1006,7 @@
 }
 
 .ov-dialog-footer > span {
-  font-size: 11px;
+  font-size: var(--np-hp-fs-xs);
   color: var(--np-theme-muted);
 }
 
@@ -1076,26 +1019,17 @@
 
 .ov-page :is(button, select):focus-visible {
   outline: 2px solid var(--np-theme-blue);
-  outline-offset: 3px;
-}
-
-.ov-page .np-module-page-header .np-module-page-title {
-  font-family: var(--ov-font-ui);
-  font-weight: 650;
-}
-
-.ov-header-date > svg {
-  color: var(--np-theme-muted);
+  outline-offset: 2px;
 }
 
 .ov-period::before {
   position: absolute;
   z-index: -1;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: calc((100% - 8px) / 2);
-  border-radius: 4px;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 6px) / 2);
+  border-radius: calc(var(--np-hp-radius-control) - 1px);
   background: var(--np-theme-surface);
   box-shadow: 0 1px 3px rgba(11,31,58,.1);
   content: "";
@@ -1106,38 +1040,13 @@
   transform: translateX(calc(100% + 2px));
 }
 
-.ov-metric::before {
-  position: absolute;
-  top: 14px;
-  bottom: 14px;
-  left: 0;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--ov-accent);
-  opacity: .65;
-  content: "";
-}
-
-.ov-metric-icon > svg, .ov-notice-icon > svg, .ov-button-primary > svg {
+.ov-notice-icon > svg, .ov-button-primary > svg {
   stroke-width: 1.7;
 }
 
 .ov-sparkline polyline {
   stroke-dasharray: 160;
   animation: ov-draw-line 400ms var(--ov-ease);
-}
-
-.ov-panel-title-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  flex: none;
-  border: 1px solid rgba(37,99,235,.08);
-  border-radius: 7px;
-  color: var(--np-theme-blue);
-  background: var(--np-theme-info-soft);
 }
 
 .ov-count[data-read="true"] {
@@ -1160,18 +1069,13 @@
   transition: color var(--ov-duration), transform var(--ov-duration);
 }
 
+/* Task status is a state, not an action: neutral, amber when it needs attention. */
 .ov-project-meta > span:first-child {
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 4px;
   color: var(--ov-accent);
   background: var(--ov-accent-soft);
   line-height: 18px;
-}
-
-.ov-activity .ov-panel-title-icon {
-  color: var(--np-theme-cyan);
-  border-color: rgba(8,145,178,.12);
-  background: #edf9fa;
 }
 
 .ov-heatmap-cells > button {
@@ -1207,7 +1111,7 @@
   width: 208px;
   padding: 11px 13px;
   border: 1px solid rgba(255,255,255,.1);
-  border-radius: 9px;
+  border-radius: var(--np-hp-radius-control);
   color: #dce7f4;
   background: #17324f;
   box-shadow: 0 6px 20px rgba(11,31,58,.18);
@@ -1231,12 +1135,14 @@
 
 .ov-activity-tooltip > strong {
   color: #fff;
+  font-family: var(--np-hp-mono);
   font-size: 20px;
   font-weight: 600;
 }
 
 .ov-activity-tooltip small {
   color: #dce7f4;
+  font-family: var(--font-body);
   font-size: var(--ov-text-sm);
   font-weight: 500;
 }
@@ -1256,23 +1162,6 @@
   background: #8da3bb;
 }
 
-.ov-shortcut-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  border: 1px solid rgba(37,99,235,.08);
-  border-radius: 8px;
-  color: var(--np-theme-blue);
-  background: var(--np-theme-info-soft);
-}
-
-.ov-shortcut-icon > svg {
-  stroke-width: 1.7;
-}
-
 .ov-empty > svg {
   width: 38px;
   height: 38px;
@@ -1281,19 +1170,6 @@
   border-radius: 50%;
   color: var(--np-theme-success-text);
   background: var(--np-theme-success-soft);
-}
-
-.ov-dialog-symbol {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 15px;
-  border: 1px solid var(--np-theme-info-border);
-  border-radius: 11px;
-  color: var(--np-theme-blue);
-  background: var(--np-theme-info-soft);
 }
 
 /* Sidebar rules apply only while the overview is mounted. */
@@ -1338,17 +1214,11 @@
     box-shadow: 0 3px 7px rgba(37,99,235,.2);
   }
 
-  .ov-metric:hover {
-    border-color: color-mix(in srgb,var(--ov-accent) 24%,white);
-    box-shadow: 0 3px 10px rgba(20,45,74,.045);
-  }
-
   .ov-period button:hover {
     color: var(--np-theme-blue);
   }
 
   .ov-icon-button:hover:not(:disabled) {
-    border-color: var(--np-theme-info-border);
     color: var(--np-theme-blue);
     background: var(--np-theme-info-soft);
   }
@@ -1357,16 +1227,7 @@
     background: var(--ov-hover);
   }
 
-  .ov-notice:hover > svg {
-    opacity: 1;
-    transform: translateX(0);
-  }
-
   .ov-notice-tabs button:hover {
-    color: var(--np-theme-blue);
-  }
-
-  .ov-project:hover .ov-project-title {
     color: var(--np-theme-blue);
   }
 
@@ -1383,8 +1244,6 @@
   .ov-shortcuts button:hover {
     border-color: var(--np-theme-info-border);
     background: #f9fbff;
-    box-shadow: 0 3px 9px rgba(37,99,235,.06);
-    transform: translateY(-1px);
   }
 
   .ov-shortcuts button:hover > svg:last-child {
@@ -1393,13 +1252,8 @@
   }
 }
 
-.ov-page :is(.ov-button, .ov-shortcuts button):active:not(:disabled) {
+.ov-page .ov-button:active:not(:disabled) {
   transform: translateY(1px);
-  box-shadow: none;
-}
-
-.ov-page :is(.ov-notice, .ov-project):active {
-  background: var(--np-theme-info-soft);
 }
 
 @keyframes ov-draw-line {
@@ -1461,14 +1315,6 @@
 
 @media (min-width: 1650px) {
 
-  .ov-content {
-    padding: 0 24px;
-  }
-
-  .ov-main-grid {
-    grid-template-columns: minmax(0,1.6fr) minmax(350px,1fr);
-  }
-
   .ov-metric {
     min-height: 115px;
     padding: 11px 16px;
@@ -1477,59 +1323,57 @@
   .ov-sparkline {
     width: 105px;
   }
-
-  .ov-panel-heading h2 {
-    font-size: 14px;
-  }
-
-  .ov-notice-topline > strong {
-    font-size: 12px;
-  }
-
-  .ov-project-meta {
-    font-size: 11px;
-  }
 }
 
 @media (min-width: 2000px) and (min-height: 1120px) {
 
+  /* The precision frame's 2K cap (2184px plus the gutters), so the surfaces fill the work area and
+     line up with the title, as on the canvas pages. */
   .ov-content {
-    max-width: 1880px;
-    padding: 0 36px;
+    max-width: calc(2184px + 2 * var(--np-hp-gutter));
   }
 
   .ov-intro {
-    min-height: 48px;
+    min-height: 56px;
   }
 
-  .ov-intro p, .ov-header-meta {
-    font-size: 13px;
+  .ov-intro-date > svg {
+    width: 18px;
+    height: 18px;
   }
 
   .ov-metric {
-    min-height: 126px;
-    padding: 13px 18px;
+    min-height: 150px;
+    padding: 16px 22px;
   }
 
   .ov-metric-value > strong {
-    font-size: 34px;
+    font-size: 42px;
+  }
+
+  .ov-sparkline {
+    top: 52px;
+    width: 130px;
+    height: 52px;
+  }
+
+  .ov-activity-summary > strong,
+  .ov-activity-tooltip > strong {
+    font-size: 26px;
+  }
+
+  .ov-activity-tooltip {
+    width: 260px;
   }
 
   .ov-panel-heading {
-    min-height: 46px;
-  }
-
-  .ov-panel-heading h2 {
-    font-size: 16px;
+    padding: 0 22px;
   }
 
   .ov-project {
     padding: 12px 0;
   }
 
-  .ov-activity > .ov-panel-heading {
-    min-height: 46px;
-  }
 }
 
 @media (max-width: 1199px) {
@@ -1585,28 +1429,12 @@
 
 @media (max-width: 899px) {
 
-  .ov-content {
-    padding: 0 16px;
-  }
-
-  .ov-header-date {
-    display: none;
-  }
-
-  .ov-header-meta {
-    font-size: 11px;
-  }
-
   .ov-main-grid {
     grid-template-columns: minmax(0,1.35fr) minmax(260px,1fr);
   }
 
   .ov-intro {
     gap: 10px;
-  }
-
-  .ov-intro p {
-    font-size: 11px;
   }
 
   .ov-shortcuts {
@@ -1630,17 +1458,17 @@
     gap: 8px;
   }
 
-  .ov-intro p {
+  .ov-intro-status {
     width: 100%;
+  }
+
+  .ov-intro-date {
+    display: none;
   }
 
   .ov-intro-actions {
     width: 100%;
     justify-content: space-between;
-  }
-
-  .ov-header-meta {
-    font-size: 11px;
   }
 
   .ov-metrics {
@@ -1658,7 +1486,7 @@
   }
 
   .ov-metric h2 {
-    font-size: 11px;
+    font-size: var(--np-hp-fs-xs);
   }
 
   .ov-metric-value > strong {
@@ -1671,7 +1499,7 @@
   }
 
   .ov-metric-footer {
-    font-size: 11px;
+    font-size: var(--np-hp-fs-xs);
   }
 
   .ov-notifications {
@@ -1748,14 +1576,6 @@
   }
 }
 
-@media (max-width: 1199px) {
-
-  .ov-shortcut-icon {
-    width: 28px;
-    height: 28px;
-  }
-}
-
 @media (max-width: 699px) {
 
   .ov-panel-heading {
@@ -1792,8 +1612,8 @@
 /* Keep weekday labels aligned to the actual Sunday-first activity grid. */
 .ov-week-labels {
   display: grid;
-  grid-template-rows: repeat(7, 12px);
-  gap: 3px;
+  grid-template-rows: repeat(7, var(--ov-cell));
+  gap: var(--ov-cell-gap);
   align-items: center;
   justify-content: initial;
   padding: 20px 0 0;
@@ -1801,49 +1621,51 @@
 .ov-week-labels > span:nth-child(1) { grid-row: 2; }
 .ov-week-labels > span:nth-child(2) { grid-row: 4; }
 .ov-week-labels > span:nth-child(3) { grid-row: 6; }
-.ov-months > span:last-child { text-align: right; }
+/* A label in the last week column is wider than the cell: end it at the grid edge, not past it. */
+.ov-months > span:last-child { text-align: right; justify-self: end; }
 
 /* Match the overview's medium body weight and semibold controls. */
-.ov-page :is(button, select, input) { font-weight: 600; }
+.ov-page :is(button, select, input) { font-weight: 500; }
 .ov-page :is(h2, h3, strong, b) { font-weight: 600; }
 .ov-period button[aria-pressed="true"] { font-weight: 600; }
 .np-app-shell:has(.ov-page) .np-sidebar { font-weight: 500; }
 
 /* The source control reuses the platform select, sized for the overview header. */
 .ov-activity { overflow: visible; }
-.ov-activity > .ov-panel-heading { border-radius: 11px 11px 0 0; }
+.ov-activity > .ov-panel-heading { border-radius: calc(var(--np-hp-radius) - 1px) calc(var(--np-hp-radius) - 1px) 0 0; }
 
-/* Compact, fixed-width source menu. Its absolute overlay never resizes the panel. */
+/* Source menu: the platform select dressed as the kit's popover (MASTER 4.6). Its absolute
+   overlay never resizes the panel. */
 .ov-source-filter {
   position: relative;
-  width: 112px;
-  min-width: 112px;
+  width: 124px;
+  min-width: 124px;
   flex: none;
 }
 .ov-source-filter .np-sw-select {
-  --np-select-label-size: 12px;
-  --np-select-menu-max-height: 132px;
-  --np-select-menu-gap: 4px;
+  --np-select-label-size: var(--np-hp-fs-sm);
+  --np-select-menu-max-height: 180px;
+  --np-select-menu-gap: 6px;
   font-family: var(--ov-font-ui);
-  font-weight: 600;
+  font-weight: 500;
 }
 .ov-source-filter .np-sw-select .np-sw-select__trigger {
-  height: 28px;
+  height: var(--np-hp-control);
   gap: 6px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 1px solid #ccd9eb;
-  border-radius: 6px;
+  border-radius: var(--np-hp-radius-control);
   color: var(--np-theme-ink);
   background: var(--np-theme-surface);
   box-shadow: none;
 }
 .ov-source-filter .np-sw-select .np-sw-select__trigger strong {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
 }
 .ov-source-filter .np-sw-select .np-sw-select__trigger > svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   color: var(--np-theme-muted);
   stroke-width: 2;
 }
@@ -1852,53 +1674,54 @@
   box-shadow: 0 0 0 2px rgba(37,99,235,.08);
 }
 .ov-source-filter .np-sw-select .np-sw-select__menu {
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   bottom: auto;
-  left: 0;
-  width: auto;
+  left: auto;
+  width: 160px;
   min-width: 0;
   gap: 2px;
-  padding: 3px;
+  padding: 6px;
   border: 1px solid #d7e1ee;
-  border-radius: 6px;
+  border-radius: var(--np-hp-radius-card);
   background: var(--np-theme-surface);
   box-shadow: 0 4px 12px rgba(20,45,74,.12);
   overscroll-behavior: contain;
 }
 .ov-source-filter .np-sw-select .np-sw-select__menu > button {
-  min-height: 28px;
-  gap: 5px;
-  padding: 4px 6px;
-  border-radius: 4px;
+  min-height: 34px;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--np-hp-radius-control);
   font-family: var(--ov-font-ui);
 }
 .ov-source-filter .np-sw-select .np-sw-select__menu > button strong {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--np-hp-fs-sm);
+  font-weight: 500;
 }
 .ov-source-filter .np-sw-select .np-sw-select__menu > button > svg {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   stroke-width: 2;
 }
 .ov-source-filter .np-sw-select .np-sw-select__menu > button:focus-visible {
   outline-offset: -2px;
 }
 
+/* Neutral when signed out; amber (the kit's notice) when data is missing or stale. */
 .ov-data-message {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin: 0 0 10px;
-  padding: 7px 11px;
-  border: 1px solid var(--np-theme-info-border);
-  border-radius: 7px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--np-hp-radius-control);
   color: var(--np-theme-muted);
   background: var(--np-theme-info-soft);
-  font-size: var(--ov-text-sm);
+  font-size: var(--np-hp-fs-sm);
 }
+
 .ov-data-message > button {
   display: inline-flex;
   align-items: center;
@@ -1907,10 +1730,8 @@
   border: 0;
   color: var(--np-theme-blue);
   background: transparent;
+  font-size: var(--np-hp-fs-sm);
 }
-.ov-preview-tag[data-state="partial"] { color: var(--np-theme-warning-text); border-color: var(--np-theme-warning-border); background: var(--np-theme-warning-soft); }
-.ov-preview-tag[data-state="partial"] > span { background: var(--np-theme-warning); }
-.ov-preview-tag[data-state="idle"] { color: var(--np-theme-muted); border-color: var(--np-theme-border); background: var(--np-theme-neutral-soft); }
 .ov-metric-change { color: var(--np-theme-muted); }
 .ov-notice-tabs { align-items: center; }
 .ov-notice-caption { margin-left: auto; color: var(--np-theme-muted); font-size: var(--ov-text-sm); white-space: nowrap; }
@@ -1922,12 +1743,249 @@
 .ov-dialog dd { max-width: 65%; overflow-wrap: anywhere; text-align: right; }
 .ov-activity-note { margin: 6px 0 0; color: var(--np-theme-muted); font-size: var(--ov-text-sm); font-weight: 500; line-height: 1.5; }
 .ov-activity-empty { display: grid; min-height: 110px; place-items: center; color: var(--np-theme-muted); font-size: var(--ov-text-base); }
-.ov-icon-button.is-refreshing > svg { animation: ov-refresh-spin 900ms linear infinite; }
-@keyframes ov-refresh-spin { to { transform: rotate(360deg); } }
 @media (max-width: 699px) {
   .ov-notice-caption { display: none; }
   .ov-data-message { align-items: flex-start; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .ov-icon-button.is-refreshing > svg { animation: none; }
+
+/* Wide panels: the year total and the selected day sit in a column beside the grid, so the grid can
+   span the panel without growing tall. Below this width the grid is too short to sit beside the
+   column, so they stay above and below it. */
+@media (min-width: 1600px) {
+  .ov-activity-body {
+    display: grid;
+    grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "summary map" "day map" "note note";
+    column-gap: 28px;
+  }
+  .ov-activity-summary {
+    grid-area: summary;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding-top: 4px;
+  }
+  .ov-activity-year { margin-left: 0; }
+  .ov-heatmap-scroll, .ov-activity-empty { grid-area: map; }
+  .ov-heatmap-footer {
+    grid-area: day;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 0 0 4px;
+  }
+  .ov-day-breakdown {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .ov-activity-note { grid-area: note; }
+}
+
+@media (min-width: 2000px) and (min-height: 1120px) {
+  .ov-heatmap-layout {
+    --ov-cell-gap: 4px;
+    --ov-week-w: 16px;
+  }
+  .ov-activity-body {
+    grid-template-columns: minmax(0, 260px) minmax(0, 1fr);
+    column-gap: 36px;
+  }
+  .ov-heatmap-legend > i {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+/* Original overview colours. The layout above is the restyle; the colour classes below (tones, icon tiles,
+   status pill and their hover states) are the overview's own palette, kept as it was before the restyle. */
+.ov-preview-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--np-theme-info-border);
+  border-radius: 5px;
+  color: var(--np-theme-info-text);
+  background: var(--np-theme-info-soft);
+}
+.ov-preview-tag > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--np-theme-cyan);
+}
+.ov-tone-blue {
+  --ov-accent: var(--np-theme-blue);
+  --ov-accent-soft: var(--np-theme-info-soft);
+}
+.ov-tone-cyan {
+  --ov-accent: var(--np-theme-cyan);
+  --ov-accent-soft: #eef9fa;
+}
+.ov-tone-violet {
+  --ov-accent: #7c65cf;
+  --ov-accent-soft: #f3f0fc;
+}
+.ov-tone-amber {
+  --ov-accent: #bf8a2d;
+  --ov-accent-soft: var(--np-theme-warning-soft);
+}
+.ov-metric-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 7px;
+  color: var(--ov-accent);
+  background: var(--ov-accent-soft);
+}
+.ov-panel-title-icon > svg {
+  flex: none;
+  color: var(--np-theme-blue);
+  stroke-width: 1.7;
+}
+.ov-small-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--np-theme-muted);
+  /* The meta size of the other panel heads (按更新时间排序), which also scales at 2K. */
+  font-size: var(--ov-text-sm);
+  white-space: nowrap;
+}
+.ov-project-bottom > svg:first-child {
+  color: var(--np-theme-success);
+}
+.ov-project-bottom > svg:last-of-type {
+  color: #b68a36;
+}
+.ov-activity .ov-panel-title-icon > svg {
+  color: var(--np-theme-cyan);
+}
+.ov-shortcuts button > svg:first-child {
+  flex: none;
+  color: var(--np-theme-blue);
+  stroke-width: 1.5;
+}
+.ov-metric::before {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ov-accent);
+  opacity: .65;
+  content: "";
+}
+.ov-panel-title-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border: 1px solid rgba(37,99,235,.08);
+  border-radius: 7px;
+  color: var(--np-theme-blue);
+  background: var(--np-theme-info-soft);
+}
+.ov-activity .ov-panel-title-icon {
+  color: var(--np-theme-cyan);
+  border-color: rgba(8,145,178,.12);
+  background: #edf9fa;
+}
+.ov-shortcut-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid rgba(37,99,235,.08);
+  border-radius: 8px;
+  color: var(--np-theme-blue);
+  background: var(--np-theme-info-soft);
+}
+.ov-shortcut-icon > svg {
+  stroke-width: 1.7;
+}
+.ov-dialog-symbol {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 15px;
+  border: 1px solid var(--np-theme-info-border);
+  border-radius: 11px;
+  color: var(--np-theme-blue);
+  background: var(--np-theme-info-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ov-metric:hover {
+    border-color: color-mix(in srgb,var(--ov-accent) 24%,white);
+    box-shadow: 0 3px 10px rgba(20,45,74,.045);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .ov-project:hover .ov-project-title {
+    color: var(--np-theme-blue);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .ov-project:hover .ov-project-title > svg {
+    color: var(--np-theme-blue);
+    transform: translateX(2px);
+  }
+}
+.ov-page :is(.ov-button, .ov-shortcuts button):active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+.ov-page :is(.ov-notice, .ov-project):active {
+  background: var(--np-theme-info-soft);
+}
+@media (max-width: 1199px) {
+  .ov-shortcut-icon {
+    width: 28px;
+    height: 28px;
+  }
+}
+.ov-preview-tag[data-state="partial"] {
+  color: var(--np-theme-warning-text);
+  border-color: var(--np-theme-warning-border);
+  background: var(--np-theme-warning-soft);
+}
+.ov-preview-tag[data-state="partial"] > span {
+  background: var(--np-theme-warning);
+}
+.ov-preview-tag[data-state="idle"] {
+  color: var(--np-theme-muted);
+  border-color: var(--np-theme-border);
+  background: var(--np-theme-neutral-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ov-icon-button:hover:not(:disabled) {
+    border-color: var(--np-theme-info-border);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .ov-shortcuts button:hover {
+    box-shadow: 0 3px 9px rgba(37,99,235,.06);
+  }
+}
+.ov-data-message {
+  border: 1px solid var(--np-theme-info-border);
+}
+.ov-page {
+  background: var(--np-theme-bg);
+  --np-theme-muted: #49617e;
+  --np-theme-faint: #586c85;
 }

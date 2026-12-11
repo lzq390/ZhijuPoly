@@ -1,47 +1,56 @@
-# Dashboard Page Overrides
+# 系统总览页面设计规范
 
-> **PROJECT:** PolyProp
-> **Generated:** 2026-04-09 17:23:20
-> **Page Type:** Dashboard / Data View
-
-> ⚠️ **IMPORTANT:** Rules in this file **override** the Master file (`design-system/MASTER.md`).
-> Only deviations from the Master are documented here. For all other rules, refer to the Master.
+页面：系统总览 `/overview`
+参考实现：`OverviewPage`、`OverviewDailySummary`
+更新时间：2026-12-09
+与 MASTER 的关系：本页引用 MASTER 3.6节精密白的基础层（`precision-foundation.css`，根节点带 `.np-precision`），但只取尺寸、字号、圆角和等宽读数字体；颜色是本页原版配色，不用精密白色板。不引用画板工作面样式；页面布局是本页自有的仪表盘布局。本文件替换 2026-04 自动生成的通用 Dashboard 模板，模板中的横向旅程、章节配色和黑色进度条从未实现，已作废。
 
 ---
 
-## Page-Specific Rules
+## 1. 页面定位
 
-### Layout Overrides
+汇总当前账号的结构、计算任务和知识检索记录，以及平台共享知识库的规模。只展示能读取到的真实记录；缺失的统计显示“—”，不计为 0。
 
-- **Max Width:** 1200px (standard)
-- **Layout:** Full-width sections, centered content
-- **Sections:** 1. Intro (Vertical), 2. The Journey (Horizontal Track), 3. Detail Reveal, 4. Vertical Footer
+## 2. 页头
 
-### Spacing Overrides
+- 标题使用平台统一标题（Exo 750，`#0b1f3a`），不另设字体。标题旁的说明为“研发进展、计算任务与近期动态”。
+- 右侧为 MASTER 3.5节的工具胶囊，只有“刷新数据”。未登录或首次读取时置灰；刷新中显示加载图标。本页没有 AI 助手和使用说明，AI 浏览总结仍在侧栏。
+- 标题下一行：
+  - 左侧依次为数据状态徽标、快照日期和上次更新时间。徽标文字为“数据已更新／正在同步数据／登录后查看／部分数据可用”；颜色见第4节。
+  - 右侧为“近 7 天｜近 30 天”分段切换和主按钮“开始新探索”，按钮文字不换行。
 
-- No overrides — use Master spacing
+## 3. 布局（本页自有）
 
-### Typography Overrides
+- 第一行：左侧四个指标卡（2×2），右侧“近期动态”。第二行：“今日研发摘要”和“最近计算任务”。之后依次是整宽的“研究活跃度”、“开始下一次探索”五个入口和页脚。
+- 右列（近期动态、最近计算任务）与画板页面的右栏同宽（`--np-hp-side`：1080p 500px、2K 660px，见 MASTER 3.6），从系统总览切到结构工作台、性质预测或 Tg 逆向设计时右侧边缘不动，左列占其余宽度。
+- 宽度 ≤1199px 时右列改为按比例收窄；≤899px 时入口改为三列；≤699px 时单列，顺序为指标、今日摘要、最近任务、近期动态。
+- 研究活跃度热力图铺满面板：方格保持正方形，边长按面板宽度计算（1080p 约 22px，2K 约 29px）。窗口 ≥1600px 时，年度合计和选中日期移到图左侧一列（200px，2K 为 260px），以免图变得过高；更窄时它们分列图上方和下方；手机上热力图在面板内横向滚动。
+- 内容区与标题对齐：左右内边距为 `--np-hp-gutter`；内容最宽 1680px（2K 为 2184px），只在超宽窗口居中，与画板页面一致。
 
-- No overrides — use Master typography
+## 4. 尺寸与颜色
 
-### Color Overrides
+本页只从基础层取尺寸，颜色保持原版。2026-12 改版时曾把颜色一并换成精密白，之后按要求还原；布局和尺寸的改动保留。
 
-- **Strategy:** Continuous palette transition. Chapter colors. Progress bar #000000.
+- 尺寸（基础层）：
+  - 区块和指标卡圆角为 `--np-hp-radius`，控件为 `--np-hp-radius-control`，2K 时随基础层放大。
+  - 字号只用基础层四档：辅助文字 12px、正文 13px、区块标题 16px（`--np-hp-fs-title`），2K 时随基础层放大。
+  - 大数值使用 IBM Plex Mono：指标 32px（2K 42px）、今日产出 27px（2K 34px）、活跃度合计 20px（2K 26px）。
+  - 区块标题右侧的小标签（今日研发摘要的日期、最近计算任务的“N 项进行中”）用辅助文字字号，2K 时同样放大。
+  - 今日计划的两个入口最高 64px（2K 84px），不随所在行拉高。
+- 颜色（原版，引用公共主题 `--np-theme-*`）：
+  - 页面底色为公共工作区背景（浅网格加径向渐变），区块和指标卡为白色主表面、浅色细线和轻阴影。
+  - 区块标题、指标卡、快捷入口和详情对话框的标识为浅色图标块（`ov-panel-title-icon`、`ov-metric-icon`、`ov-shortcut-icon`、`ov-dialog-symbol`），不用 `.np-hp-glyph`。研究活跃度的标题图标为青色，其余为蓝色。
+  - 四个指标卡按内容分色（`ov-tone-*`）：已记录计算任务蓝、进行中计算青、已保存结构紫、知识库琥珀。左侧色条、图标块和趋势线同色。
+  - 近期动态的图标按事件的 tone 着色。最近计算任务按来源着色：单体 MD 青，其他蓝，需关注琥珀。进度条与所在任务同色。
+  - 今日研发摘要：今日完成绿、运行中蓝、需关注琥珀；运行中的任务按来源分蓝、青；“补充文献线索”入口为青色。
+  - 数据状态徽标（`ov-preview-tag`）：数据已更新为浅蓝底、青色圆点；部分数据可用为琥珀；登录后查看为中性灰。
+  - 研究活跃度为五级青绿（`#edf2f5` → `#238773`），选中日期为蓝色描边；悬停提示为深蓝浮层（`#17324f`）。
+  - 数据缺失提示条为浅蓝底细边框。
+- 控件：
+  - “近 7 天｜近 30 天”为分段切换，选中项白底蓝字。
+  - “活动来源”下拉的尺寸与 MASTER 4.6节浮层菜单一致，颜色为原版。
 
-### Component Overrides
+## 5. 验收
 
-- No overrides — use Master component specs
-
----
-
-## Page-Specific Components
-
-- No unique components for this page
-
----
-
-## Recommendations
-
-- Effects: Number animations (count-up), trend direction indicators, percentage change animations, profit/loss color transitions
-- CTA Placement: Floating Sticky CTA or End of Horizontal Track
+- 组件测试：`OverviewPage.test.tsx`、`App.overview.test.tsx`。
+- 浏览器检查 1440、1024、2K 和手机宽度：页面没有外层横向溢出；2K 时内容左右缘与标题、工具胶囊对齐。

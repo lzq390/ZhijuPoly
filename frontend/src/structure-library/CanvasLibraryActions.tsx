@@ -24,7 +24,7 @@ export function CanvasLibraryActions({ workspace, canvas, disabled }: { workspac
       const saved = await library.save(document);
       if (current() && saved) canvas.setFeedback('结构已保存到“我的结构”。');
       return saved && current();
-    } catch (error) { if (current()) canvas.setFeedback((error as Error).message); return false; }
+    } catch (error) { if (current()) canvas.setFeedback((error as Error).message, "error"); return false; }
     finally { if (current()) setBusy(false); }
   }
   async function restore(document: StructureDocument, smilesOnly = false) {
@@ -33,7 +33,7 @@ export function CanvasLibraryActions({ workspace, canvas, disabled }: { workspac
       await canvas.restoreDocument(document, undefined, smilesOnly);
       if (current()) { setPending(null); setFallback(false); }
     } catch (error) {
-      if (current()) { canvas.setFeedback((error as Error).message); setPending(document); setFallback(true); }
+      if (current()) { canvas.setFeedback((error as Error).message, "error"); setPending(document); setFallback(true); }
     } finally { if (current()) setBusy(false); }
   }
   async function pick() {
@@ -44,7 +44,7 @@ export function CanvasLibraryActions({ workspace, canvas, disabled }: { workspac
     // iframe initialization can report an edit on a still-empty drawing.
     const backup = await workspace.saveSnapshot();
     if (!current()) return;
-    if (backup.status !== 'saved') { canvas.setFeedback(backup.message || '无法备份当前画板，未替换结构。'); return; }
+    if (backup.status !== 'saved') { canvas.setFeedback(backup.message || '无法备份当前画板，未替换结构。', "error"); return; }
     if (workspace.hasUnrecordedChanges()) { setPending(selected.document); setFallback(false); }
     else await restore(selected.document);
   }

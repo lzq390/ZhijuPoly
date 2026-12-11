@@ -70,6 +70,19 @@ describe("overview with platform data", () => {
     expect(screen.getByText("刷新未完成，正在保留上次可用数据。")).toBeTruthy(); expect(metric("已保存结构").getByText("2")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "重新读取" })); expect(refresh).toHaveBeenCalledOnce();
     useData.mockReturnValue(readState(null, { loading: true })); view.rerender(<OverviewPage onNavigate={vi.fn()} />); expect(screen.getByTestId("overview-page").getAttribute("aria-busy")).toBe("true"); expect(metric("已记录计算任务").getByText("—")).toBeTruthy();
   });
+  it("keeps refresh in the header tools and marks partial data on the status tag", () => {
+    const refresh = vi.fn(); const data = fixture(); data.knowledge = { status: "unavailable", data: null };
+    useData.mockReturnValue(readState(data, { refresh })); render(<OverviewPage onNavigate={vi.fn()} />);
+    fireEvent.click(within(screen.getByRole("group", { name: "模块工具" })).getByRole("button", { name: "刷新数据" })); expect(refresh).toHaveBeenCalledOnce();
+    expect(screen.getByText("部分数据可用").closest(".ov-preview-tag")?.getAttribute("data-state")).toBe("partial");
+    // The overview keeps its own palette: each metric card carries its tone.
+    expect(document.querySelectorAll(".ov-metric[class*='ov-tone-']")).toHaveLength(4);
+  });
+  it("keeps header refresh unavailable for guests", () => {
+    useData.mockReturnValue(readState(null, { access: "guest" })); render(<OverviewPage onNavigate={vi.fn()} />);
+    expect((within(screen.getByRole("group", { name: "模块工具" })).getByRole("button", { name: "刷新数据" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("登录后查看").closest(".ov-preview-tag")?.getAttribute("data-state")).toBe("idle");
+  });
   it("opens real details and restores focus on Escape", async () => {
     render(<OverviewPage onNavigate={vi.fn()} />); const trigger = within(screen.getByRole("region", { name: "最近计算任务" })).getByRole("button", { name: /计算 md-running/ }); act(() => trigger.focus()); fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "计算 md-running" }); expect(within(dialog).getByText("md-running")).toBeTruthy(); expect(within(dialog).getByText("42.3%")).toBeTruthy();

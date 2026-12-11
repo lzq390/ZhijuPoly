@@ -202,8 +202,10 @@ try {
     await page.getByRole('textbox', { name: 'SMILES 输入，自动同步到画板' }).fill('CCO');
     await page.waitForFunction(() => !document.querySelector('[data-workbench-tool="3d"]').disabled);
     assert.equal(await smiles(page), 'CCO');
-    await page.getByRole('button', { name: '功能参数', exact: true }).click();
-    await page.getByRole('button', { name: '设置单体逆合成反推参数' }).click();
+    await page.locator('[data-module-tool="modules"]').click();
+    await page.getByRole('button', { name: '打开单体逆合成反推', exact: true }).click();
+    await page.locator('[data-module-content="monomerRetrosynthesis"][data-module-phase="idle"]:not([inert])').waitFor();
+    await page.getByRole('textbox', { name: '目标单体 SMILES' }).fill('CCO');
     await page.getByRole('button', { name: '运行反推', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.np-sw-drawer')?.dataset.motionPhase === 'open');
     const inline = await page.locator('.np-sw-drawer-layer').getAttribute('data-drawer-mode') === 'inline';

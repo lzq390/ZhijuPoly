@@ -86,7 +86,7 @@ try {
         try {
           await page.goto(`${base}/structure-workbench`);
           await page.waitForFunction(() => document.querySelector("[data-structure-editor]")?.dataset.editorStatus === "ready", null, { timeout: 45000 });
-          await page.getByRole("button", { name: "功能参数", exact: true }).click();
+          await page.locator('[data-module-tool="modules"]').click();
           await page.getByRole("button", { name: "打开单体逆合成反推", exact: true }).click();
           await page.locator('[data-module-content="monomerRetrosynthesis"][data-module-phase="idle"]:not([inert])').waitFor();
           await page.getByRole("textbox", { name: "目标单体 SMILES" }).fill("CCO");

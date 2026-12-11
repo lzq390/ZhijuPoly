@@ -2,7 +2,7 @@ import { isLocalOnly } from "../auth/access";
 import type { StructureDocument } from "../structure-library/types";
 import { useAuth } from "../auth/AuthProvider";
 import { createPrivateObjectURL, revokePrivateObjectURL } from "../auth/objectUrls";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { assertSessionEpoch, getSessionEpoch } from "../auth/session";
 import { shouldAdoptEditorSmiles, wildcardCount, type StructureEditorHandle } from "../structure/editor";
 export { shouldAdoptEditorSmiles, wildcardCount } from "../structure/editor";
@@ -50,6 +50,9 @@ type LoadStructureOptions = CanvasMutationOptions & {
 };
 
 export type TgSmilesDraftState = "synced" | "pending" | "syncing" | "error";
+
+/** "error": an action on the canvas failed or could not run; pages show it in full, not only as a lamp. */
+export type TgCanvasFeedbackTone = "info" | "error";
 
 type SmilesDraftSyncTask = {
   revision: number;
@@ -320,7 +323,13 @@ export function useTgStructureCanvas({
   const [isLoadingStructure, setIsLoadingStructure] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackState, setFeedbackState] = useState<{ text: string; tone: TgCanvasFeedbackTone; smiles: string } | null>(null);
+  // Remembers the structure the message was about, so an error can retire once the structure changes.
+  const setFeedback = useCallback((text: string | null, tone: TgCanvasFeedbackTone = "info") => {
+    setFeedbackState(text ? { text, tone, smiles: workspace.getSnapshot().smiles } : null);
+  }, [workspace]);
+  const feedback = feedbackState?.text ?? null;
+  const feedbackTone = feedbackState?.tone ?? null;
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [smilesDraft, setSmilesDraft] = useState(document.draft);
   const [smilesDraftState, setSmilesDraftState] = useState<TgSmilesDraftState>(document.draftError ? "error" : document.draft === document.smiles ? "synced" : "pending");
@@ -560,6 +569,11 @@ export function useTgStructureCanvas({
     };
   }, []);
 
+  // "请先绘制…" and similar stop being true once the structure changes, so the error goes with it.
+  useEffect(() => {
+    if (feedbackState?.tone === "error" && document.smiles !== feedbackState.smiles) setFeedbackState(null);
+  }, [document.smiles, feedbackState]);
+
   async function syncSmilesFromCanvas(options: SyncOptions = {}) {
     setIsSyncing(true);
     try {
@@ -570,11 +584,11 @@ export function useTgStructureCanvas({
       const changed = value !== smilesRef.current;
       smilesRef.current = value;
       if (changed) onStructureChanged();
-      if (!options.quiet) setFeedback(value ? "SMILES 与画板布局已同步。" : "画板暂无可同步结构。");
+      if (!options.quiet) setFeedback(value ? "SMILES 与画板布局已同步。" : "画板暂无可同步结构。", value ? "info" : "error");
       return value;
     } catch (error) {
       if (!mountedRef.current || identityEpoch !== getSessionEpoch()) return "";
-      if (!options.quiet) setFeedback("画板同步失败，将保留上次成功的内容。");
+      if (!options.quiet) setFeedback("画板同步失败，将保留上次成功的内容。", "error");
       return options.preserveExisting ? workspace.getSnapshot().smiles : "";
     } finally {
       setIsSyncing(false);
@@ -591,7 +605,7 @@ export function useTgStructureCanvas({
         setFeedback("共享 SMILES 已清空。");
         return true;
       }
-      setFeedback("结构编辑器尚未就绪。");
+      setFeedback("结构编辑器尚未就绪。", "error");
       return false;
     }
     if (options.isCurrent && !options.isCurrent()) return false;
@@ -613,7 +627,7 @@ export function useTgStructureCanvas({
       return true;
     } catch (error) {
       console.error("Failed to clear Tg Ketcher canvas", error);
-      setFeedback(error instanceof Error ? error.message : "画布清空失败。");
+      setFeedback(error instanceof Error ? error.message : "画布清空失败。", "error");
       return false;
     } finally {
       finishMutation();
@@ -625,14 +639,14 @@ export function useTgStructureCanvas({
     if (workspace.getSnapshot().documentBusy) return false;
     const normalizedSource = sourceSmiles.trim();
     if (!normalizedSource) {
-      setFeedback("没有可加载的结构。");
+      setFeedback("没有可加载的结构。", "error");
       return false;
     }
     if (options.isCurrent && !options.isCurrent()) return false;
 
     const ketcher = await waitForKetcher();
     if (!ketcher) {
-      setFeedback("结构编辑器尚未就绪，请稍后重试。");
+      setFeedback("结构编辑器尚未就绪，请稍后重试。", "error");
       return false;
     }
 
@@ -685,10 +699,10 @@ export function useTgStructureCanvas({
       try {
         if (previousSnapshot) await restoreEditorSnapshot(ketcher, previousSnapshot);
         setIsFlipped(previousFlipped);
-        setFeedback(`${message} 已恢复原画布。`);
+        setFeedback(`${message} 已恢复原画布。`, "error");
       } catch (restoreError) {
         console.error("Failed to restore Tg Ketcher canvas", restoreError);
-        setFeedback(`${message} 原画布恢复失败，请手动检查。`);
+        setFeedback(`${message} 原画布恢复失败，请手动检查。`, "error");
       }
       return false;
     } finally {
@@ -833,6 +847,8 @@ export function useTgStructureCanvas({
     smilesDraftRef.current = nextValue;
     setSmilesDraft(nextValue);
     workspace.setDraft(nextValue);
+    // Typing is the next action: an earlier canvas error no longer applies.
+    setFeedbackState((current) => current?.tone === "error" ? null : current);
     setSmilesDraftError(null);
     if (nextValue.trim() === smilesRef.current.trim()) {
       setSmilesDraftState("synced");
@@ -895,13 +911,13 @@ export function useTgStructureCanvas({
   async function importImageFile(file: File) {
     if (workspace.getSnapshot().documentBusy) return false;
     if (!file.type.startsWith("image/")) {
-      setFeedback("请选择图片文件。");
+      setFeedback("请选择图片文件。", "error");
       return false;
     }
 
     const ketcher = await waitForKetcher();
     if (!ketcher) {
-      setFeedback("结构编辑器尚未就绪，请稍后重试。");
+      setFeedback("结构编辑器尚未就绪，请稍后重试。", "error");
       return false;
     }
 
@@ -943,10 +959,10 @@ export function useTgStructureCanvas({
       try {
         if (previousSnapshot) await restoreEditorSnapshot(ketcher, previousSnapshot);
         setIsFlipped(previousFlipped);
-        setFeedback(`${message} 已恢复原画布。`);
+        setFeedback(`${message} 已恢复原画布。`, "error");
       } catch (restoreError) {
         console.error("Failed to restore Tg Ketcher canvas", restoreError);
-        setFeedback(`${message} 原画布恢复失败，请手动检查。`);
+        setFeedback(`${message} 原画布恢复失败，请手动检查。`, "error");
       }
       return false;
     } finally {
@@ -971,7 +987,7 @@ export function useTgStructureCanvas({
       const valid = await flushSmilesDraft();
       if (!mountedRef.current) return false;
       if (!valid) {
-        setFeedback("请先修正当前 SMILES，再切换 3D 构象。");
+        setFeedback("请先修正当前 SMILES，再切换 3D 构象。", "error");
         return false;
       }
       if (!isFlipped) {
@@ -980,7 +996,7 @@ export function useTgStructureCanvas({
           : smilesRef.current.trim();
         if (!mountedRef.current) return false;
         if (!nextSmiles) {
-          setFeedback("请先绘制或导入聚合物结构。");
+          setFeedback("请先绘制或导入聚合物结构。", "error");
           return false;
         }
       }
@@ -1221,7 +1237,7 @@ export function useTgStructureCanvas({
       setFeedback("SMILES 已复制。");
     } catch {
       setCopyState("failed");
-      setFeedback("复制失败，请手动选择 SMILES。");
+      setFeedback("复制失败，请手动选择 SMILES。", "error");
     } finally {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
@@ -1286,6 +1302,7 @@ export function useTgStructureCanvas({
     isSyncing,
     isBusy,
     feedback,
+    feedbackTone,
     setFeedback,
     copyState,
     smilesDraft,

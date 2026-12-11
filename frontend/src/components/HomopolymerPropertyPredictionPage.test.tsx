@@ -224,7 +224,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
     await waitFor(() => expect(mocks.resolveSmilesForSearch).toHaveBeenCalledOnce());
     expect(mocks.predictSmiles).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByText(/请先在左侧画出结构/)).toBeTruthy();
+    expect(screen.getByText(/请先在画板上画出结构/)).toBeTruthy();
   });
 
   it("SMILES 无法解析时禁用运行，按钮下写明原因，快捷键也不提交", async () => {
@@ -237,7 +237,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
     const hint = within(panel()).getByRole("alert");
     expect(hint.textContent).toBe("结构未能同步到画板，请检查 SMILES 或编辑器状态。");
     expect(button.getAttribute("aria-describedby")).toBe(hint.id);
-    expect(screen.queryByText(/请先在左侧画出结构/)).toBeNull();
+    expect(screen.queryByText(/请先在画板上画出结构/)).toBeNull();
 
     fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -503,7 +503,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
     fireEvent.click(ai);
     expect(ai.getAttribute("aria-pressed")).toBe("true");
     const panel = screen.getByRole("region", { name: "AI 助手" });
-    expect(within(panel).getByText(/AI 助手暂未开放。在这里输入的问题只留在本页/)).toBeTruthy();
+    expect(within(panel).getByText("AI 助手暂未开放，问题只留在本页")).toBeTruthy();
     expect(within(panel).getByRole("textbox", { name: "发送给 AI 助手的消息" })).toBeTruthy();
 
     fireEvent.click(help);

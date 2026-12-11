@@ -473,6 +473,50 @@ describe("ReverseDesignPage production workbench", () => {
     expect(mocks.submit).not.toHaveBeenCalled();
   });
 
+  it("says under 运行搜索 why nothing started on an empty canvas, until a structure arrives", async () => {
+    mocks.resolveSmilesForSearch.mockResolvedValue("");
+    mocks.canvasOverrides = { smilesDraft: "" };
+    const props = { onOpenKnowledge: vi.fn(), assistant: makeAssistant() };
+    const view = render(<ReverseDesignPage structure={{ ...makeStructure(), smiles: "" }} {...props} />);
+
+    const button = screen.getByRole("button", { name: "运行搜索" });
+    fireEvent.click(button);
+    const hint = await screen.findByText("请先在画板上画出参考结构，或在 SMILES 框中输入结构。");
+    expect(hint.getAttribute("role")).toBe("alert");
+    expect(button.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(mocks.submit).not.toHaveBeenCalled();
+    // Said once: the SMILES box does not repeat it.
+    expect(mocks.setFeedback).toHaveBeenLastCalledWith(null);
+
+    mocks.canvasOverrides = { smilesDraft: "*CC*" };
+    view.rerender(<ReverseDesignPage structure={makeStructure()} {...props} />);
+    expect(screen.queryByText(/请先在画板上画出参考结构/)).toBeNull();
+  });
+
+  it("says the structure could not be submitted when one is there but resolving it fails", async () => {
+    mocks.resolveSmilesForSearch.mockResolvedValue("");
+    render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={makeAssistant()} />);
+    fireEvent.click(screen.getByRole("button", { name: "运行搜索" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("结构未能提交，请检查 SMILES 后重试。");
+  });
+
+  it("moves focus to the field that is wrong when the shortcut meets invalid conditions", async () => {
+    // jsdom has no layout, so scrolling the conditions into view is a no-op here.
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    mocks.reverseOverrides = {
+      request: { target_tg: 450, smiles: "", similarity_threshold: 3, candidate_size: 200 }
+    };
+    try {
+      render(<ReverseDesignPage structure={makeStructure()} onOpenKnowledge={vi.fn()} assistant={makeAssistant()} />);
+      fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: /相似度阈值/ })));
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("keeps an AI parameter patch but blocks submission when structure standardization fails", async () => {
     mocks.resolveSmilesForSearch.mockResolvedValue("");
     const assistant = makeAssistant();

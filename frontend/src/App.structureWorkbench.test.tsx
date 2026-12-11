@@ -358,7 +358,7 @@ describe("App 单体反推导航", () => {
     mocks.syncSmilesFromCanvas.mockReturnValue(new Promise<string>(done => { resolve = done; }));
     const view = render(<App />);
     const editor = structureEditor(view.container);
-    fireEvent.click(screen.getByRole("button", { name: "功能参数" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择功能" }));
     fireEvent.click(screen.getByRole("button", { name: "打开单体逆合成反推" }));
     await waitFor(() => expect(mocks.syncSmilesFromCanvas).toHaveBeenCalledTimes(1));
     expect(window.location.pathname).toBe("/structure-workbench");
@@ -372,7 +372,7 @@ describe("App 单体反推导航", () => {
   });
   it.each(["saved", "failed"] as const)("同步为 %s 且无新结构时保留反推草稿", async status => {
     draft(); mocks.syncStatus = status; render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "功能参数" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择功能" }));
     fireEvent.click(screen.getByRole("button", { name: "打开单体逆合成反推" }));
     await screen.findByRole("heading", { name: "单体逆合成反推" });
     expect((screen.getByLabelText("目标单体 SMILES") as HTMLTextAreaElement).value).toBe("CCN");
