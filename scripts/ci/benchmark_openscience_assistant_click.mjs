@@ -3,6 +3,7 @@
 // Run again with a new --output for each round; the process fails on any missing sample.
 import assert from "node:assert/strict";
 import { waitForWave } from "./openscience_wave_gate.mjs";
+import { observeEntryTiming, readEntryTiming } from "./openscience_entry_timing.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -14,10 +15,10 @@ import { armNativeInput, observeLogin, synchronizeLogins, typeAsAnimationEnds, w
 const { values } = parseArgs({ options: {
   state: { type: "string" }, mode: { type: "string" }, output: { type: "string" },
   "gate-prefix": {type:"string"}, users: {type:"string"}, "loopback-ip": { type: "string" }, seed: { type: "boolean" }, "login-preload": {type:"boolean"},
-  "login-open-on-ready": {type:"boolean"}, "input-on-animation-end": {type:"boolean"}, help: { type: "boolean" },
+  "login-open-on-ready": {type:"boolean"}, "input-on-animation-end": {type:"boolean"}, "entry-timing": {type:"boolean"}, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed | --login-preload [--login-open-on-ready | --input-on-animation-end]] [--users N] [--loopback-ip 127.0.0.1|127.0.0.2]");
+  console.log("node scripts/ci/benchmark_openscience_assistant_click.mjs --state SITE --mode shared|isolated --output NEW.json [--seed | --login-preload [--entry-timing] [--login-open-on-ready | --input-on-animation-end]] [--users N] [--loopback-ip 127.0.0.1|127.0.0.2]");
   process.exit(0);
 }
 assert.ok(values.state && values.output && ["shared", "isolated"].includes(values.mode));
@@ -39,6 +40,8 @@ const testTitles = [...tags].map(tag => titlePrefix + tag);
 const timeout = 90000, frameSelector = 'iframe[title="智聚万物智能体工作台"]';
 const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]';
 const loginPreload = !!values["login-preload"];
+const entryTiming = !!values["entry-timing"];
+assert.ok(!entryTiming || loginPreload, "Entry timing requires the prepared private workspace");
 assert.ok(!loginPreload || (mode === "isolated" && !values.seed));
 const openOnReady = !!values["login-open-on-ready"];
 assert.ok(!openOnReady || loginPreload);
@@ -46,7 +49,7 @@ const inputAtEnd = !!values["input-on-animation-end"];
 assert.ok(!inputAtEnd || (loginPreload && !openOnReady));
 const loginBarrier = loginPreload ? synchronizeLogins(actors.length, timeout) : undefined;
 const report = { started: new Date().toISOString(), mode, loopback_ip: ip, seed: !!values.seed,
-  login_preload:loginPreload, open_on_ready:openOnReady, input_on_animation_end:inputAtEnd,
+  login_preload:loginPreload, open_on_ready:openOnReady, input_on_animation_end:inputAtEnd, entry_timing:entryTiming,
   planned_users: actors.length, parent, agent, rounds: {}, setup: {} };
 const output = await open(resolve(values.output), "wx", 0o600);
 let suite;
@@ -89,7 +92,11 @@ async function setup(a, beforeSubmit) {
     const e = pending.get(req);
     if (e) e.failed = true;
   });
-  if (loginPreload) await observeLogin(a.page, {parentOrigin:parent,agentOrigin:agent,frameSelector,editorSelector,title:titlePrefix+a.tag});
+  if (loginPreload) {
+    const origins = {parentOrigin:parent,agentOrigin:agent,frameSelector,editorSelector};
+    await observeLogin(a.page, {...origins,title:titlePrefix+a.tag});
+    if (entryTiming) await observeEntryTiming(a.page, {...origins,marker:"timing-"+a.tag});
+  }
   await a.page.goto(parent + "/research-tools", { waitUntil: "domcontentloaded" });
   const identity = await suite.login(a.page, a.member.username, a.tag, beforeSubmit);
   assert.equal(identity.user_id, a.member.user_id);
@@ -319,6 +326,7 @@ async function measure(a, phase, result) {
         if (loginPreload) {
           assert.ok(result.network.some(e => e.entry_check && e.start_ms >= 0 && e.status === 200 && e.server_timing_ms?.validate_call !== undefined),
             "Login-prepared entry did not perform live authorization");
+          if (entryTiming) result.entry_timing = await readEntryTiming(a.page, a.page.frameLocator(frameSelector).locator(editorSelector), t.click, t.animationEnd);
           if (phase === "first") Object.assign(result,{same_document:sameDocument, prepared_to_click_ms:ms(t.click-a.warm.ready)});
         }
       }

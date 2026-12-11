@@ -162,11 +162,15 @@ it("uses only the committed navigation's early check and invalidates it on conce
     const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     const entryRef: import("./PrivateAgentFrame").WorkspaceEntryRef = { current: null };
     const verified = vi.fn();
-    const pane = (homeRequest: number) => <PrivateAgentFrame url={origin} homeRequest={homeRequest}
-      entryRef={entryRef} onVerified={verified} />;
+    const pane = (homeRequest: number) => <><button>助手</button><button>账号菜单</button><main aria-busy="true">
+      <div data-module-content="home" data-module-phase="entering">
+        <PrivateAgentFrame url={origin} homeRequest={homeRequest} entryRef={entryRef} onVerified={verified} />
+      </div></main></>;
     const view = render(pane(0));
     await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
     const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const entryReceipt = vi.fn();
+    frame.addEventListener("nexpoly:workspace-entry-authorized", entryReceipt);
     const tell = (data: Record<string, unknown>) => fireEvent(window, new MessageEvent("message", {
       origin, source: frame.contentWindow, data: { page_context: "page", ...data },
     }));
@@ -181,13 +185,16 @@ it("uses only the committed navigation's early check and invalidates it on conce
     // An already-open older frame lacks the candidate protocol. It still enters on an ordinary recheck.
     tell({ type: "nexpoly:openscience:verified", nonce: last().nonce });
     expect(entryRef.current!()).toBeNull();
+    expect(entryReceipt).not.toHaveBeenCalled();
     view.rerender(pane(1));
     expect(last().type).toBe("nexpoly:openscience:recheck");
     ack(last().nonce);
     const stale = entryRef.current!()!;
     const first = last();
     expect(first.type).toBe("nexpoly:openscience:prepare-entry");
-    const live = entryRef.current!()!;
+    const trigger = screen.getByRole("button", {name:"助手"});
+    trigger.focus();
+    const live = entryRef.current!(trigger)!;
     const second = last();
     expect(second.nonce).not.toBe(first.nonce);
     stale.commit();
@@ -200,8 +207,14 @@ it("uses only the committed navigation's early check and invalidates it on conce
     expect(frame.hidden).toBe(true);
     ack(first.nonce);
     expect(frame.hidden).toBe(true);
+    expect(entryReceipt).toHaveBeenCalledOnce();
     ack(second.nonce);
     expect(frame.hidden).toBe(false);
+    expect(entryReceipt).toHaveBeenCalledTimes(2);
+    expect(messages.mock.calls.some(([m])=>m.type==="nexpoly:openscience:focus-editor")).toBe(false);
+    frame.closest("main")!.setAttribute("aria-busy","false");
+    frame.closest("[data-module-content]")!.setAttribute("data-module-phase","idle");
+    await waitFor(() => expect(last()).toMatchObject({type:"nexpoly:openscience:focus-editor", nonce:second.nonce}));
     expect(verified).toHaveBeenCalledTimes(3);
     const delayed = entryRef.current!()!;
     const delayedNonce = last().nonce;
@@ -209,6 +222,7 @@ it("uses only the committed navigation's early check and invalidates it on conce
     view.rerender(pane(3));
     ack(delayedNonce, Date.now() - 1);
     expect(frame.hidden).toBe(true);
+    expect(entryReceipt).toHaveBeenCalledTimes(2);
     expect(last().type).toBe("nexpoly:openscience:recheck");
     ack(last().nonce);
     const abandoned = entryRef.current!()!;
@@ -236,6 +250,23 @@ it("uses only the committed navigation's early check and invalidates it on conce
     expect(frame.hidden).toBe(true);
     ack(last().nonce);
     expect(frame.hidden).toBe(false);
+    const interruptions = [
+      () => screen.getByRole("button", {name:"账号菜单"}).focus(),
+      () => fireEvent(window, new Event("blur")),
+    ];
+    for (const [index, interrupt] of interruptions.entries()) {
+      trigger.focus();
+      frame.closest("main")!.setAttribute("aria-busy","true");
+      const interruptedFocus = entryRef.current!(trigger)!;
+      const focusNonce = last().nonce;
+      interruptedFocus.commit();
+      view.rerender(pane(6 + index));
+      interrupt();
+      ack(focusNonce);
+      frame.closest("main")!.setAttribute("aria-busy","false");
+      await act(async () => {});
+      expect(messages.mock.calls.filter(([m])=>m.type==="nexpoly:openscience:focus-editor")).toHaveLength(1);
+    }
     fireEvent.load(frame);
     const reloadNonce = last().nonce;
     expect(entryRef.current!()).toBeNull();

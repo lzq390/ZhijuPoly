@@ -11,6 +11,10 @@ export type ModuleNavigationRequest = {
   source?: "navigation" | "state" | "history";
   /** Start work once the leave guard approves. The disposer discards uncommitted work. */
   prepare?: () => (() => void) | void;
+  /** A destination already mounted during login can be revealed without a blank intermission. */
+  hasPreparedView?: () => boolean;
+  /** Preserve a newer focus choice made while this triggered navigation was fading. */
+  focusTrigger?: HTMLElement;
 };
 type ModuleTransitionSnapshot = {
   phase: ModulePhase;
@@ -131,6 +135,9 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   }
 
   function finish() {
+    const trigger = pending.current?.request.focusTrigger;
+    if (trigger && document.activeElement !== trigger && document.activeElement !== mainRef.current &&
+        document.activeElement !== document.body) focusOnFinish.current = false;
     stopVisual();
     writeOpacity(1);
     const element = contentRef.current;
@@ -190,9 +197,10 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     if (!element || skipMotion()) { settleWithoutMotion(); return; }
     const id = sequence.current;
     try {
+      const duration = motionDuration(element, pending.current?.request.hasPreparedView?.() ? "control" : token);
       const instance = element.animate([{ opacity: opacity() }, { opacity: to }], {
         id: to === 0 ? "np-module-exit" : "np-module-enter",
-        duration: motionDuration(element, token), easing: motionEasing(element, "module"), fill: "forwards"
+        duration, easing: motionEasing(element, "module"), fill: "forwards"
       });
       animation.current = instance;
       const complete = () => {
@@ -213,7 +221,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       const armFallback = () => {
         if (animation.current !== instance || sequence.current !== id) return;
         window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(complete, motionDuration(element, token) + 80);
+        timer.current = window.setTimeout(complete, duration + 80);
       };
       armFallback();
       // WAAPI can remain pending until the first paint. Its startup delay must
@@ -374,6 +382,12 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   const phase = snapshot.current.phase;
   useLayoutEffect(() => {
     if (phase !== "blank" || !pending.current?.committed) return;
+    if (pending.current.request.hasPreparedView?.()) {
+      // The resident document is mounted. Start the reveal at this route's
+      // layout commit while the normal per-entry gate still owns visibility.
+      enter();
+      return;
+    }
     const id = sequence.current;
     let gapFrame: number | undefined;
     let gapTimer: number | undefined;

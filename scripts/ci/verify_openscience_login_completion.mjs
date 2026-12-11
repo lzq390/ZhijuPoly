@@ -7,8 +7,11 @@ import {resolve} from "node:path";
 import {parseArgs} from "node:util";
 import {developmentBrowser, enrolledMembers} from "./openscience_dev_browser.mjs";
 import {synchronizeLogins} from "./openscience_login_preload_trial.mjs";
+import {observeEntryTiming, readEntryTiming} from "./openscience_entry_timing.mjs";
+import {readDurations} from "../../ops/openscience-per-user-dev/request-timing.mjs";
 
-const {values} = parseArgs({options:{"gate-prefix":{type:"string"},state:{type:"string"}, users:{type:"string"}, output:{type:"string"}, role:{type:"string"}}});
+const {values} = parseArgs({options:{"gate-prefix":{type:"string"},"entry-timing":{type:"boolean"},state:{type:"string"}, users:{type:"string"}, output:{type:"string"}, role:{type:"string"}}});
+const entryTiming=!!values["entry-timing"];
 const state = resolve(values.state), count = Number(values.users);
 const stack = JSON.parse(await readFile(resolve(state,"running.json")));
 assert.ok(stack.capacity_twenty && [1,20].includes(count));
@@ -18,7 +21,7 @@ assert.ok(first >= 0 && (!values.role || (count === 1 && values.role.length === 
 const members = enrolledMembers(stack).slice(first,first+count);
 const suite = await developmentBrowser(state,stack,[],{nativeCache:true});
 const output = await open(resolve(values.output),"wx",0o600);
-const report = {start:new Date().toISOString(), planned:count, accounts:[]};
+const report = {start:new Date().toISOString(), planned:count, entry_timing:entryTiming, accounts:[]};
 if (values["gate-prefix"]) assert.equal(count,20);
 const barrier = synchronizeLogins(count,120000);
 let wave;
@@ -30,8 +33,14 @@ async function visit(member,index) {
   const context=await suite.device();
   const p=await context.newPage();
   const responses={};
+  const liveChecks=[];
   p.on("response", res => {
     const url = new URL(res.url());
+    const req=res.request();
+    if (entryTiming && url.origin===stack.agent && url.pathname==="/_nexpoly/status" && req.headers()["x-nexpoly-entry-check"]==="1") {
+      const validate=readDurations(res.headers()["server-timing"]).validate_call;
+      liveChecks.push({req,status:res.status(),validate});
+    }
     if (url.origin===stack.parent && ["/api/v1/auth/login","/api/v1/openscience/workspace-ticket"].includes(url.pathname) ||
         url.origin===stack.agent && ["/_nexpoly/auth/exchange","/_nexpoly/status","/openscience-api/session"].includes(url.pathname)) {
       const key=url.pathname+" "+res.status();
@@ -40,6 +49,8 @@ async function visit(member,index) {
   });
   try {
     p.setDefaultTimeout(90000);
+    if (entryTiming) await observeEntryTiming(p,{parentOrigin:stack.parent,agentOrigin:stack.agent,frameSelector:frame,
+      editorSelector:editor,marker:"login-probe-"+tag});
     await p.addInitScript(({app,agent,frame,marker})=>{
       if (location.origin === agent && self !== top) {
         document.addEventListener("input", e => {
@@ -78,11 +89,12 @@ async function visit(member,index) {
         if(document.querySelector('[role=dialog] [data-workspace-login-status]')) t.preparing??=now();
         if (t.click && !t.animationEnd && location.pathname === "/") {
           const home=document.querySelector('main[aria-busy="false"] [data-module-content="home"][data-module-phase="idle"]');
-          if (home && !home.hasAttribute("inert")) t.animationEnd=now();
+          if (home && !home.closest('[hidden],[inert],[aria-hidden="true"]')) t.animationEnd=now();
         }
       }).observe(document,{subtree:true,childList:true,attributes:true});
       document.addEventListener("click",e=>{
-        if(e.isTrusted && e.target.closest('button')?.textContent.trim()==="智能助手") t.click=performance.timeOrigin+e.timeStamp;
+        if(e.isTrusted && location.pathname==="/research-tools" && e.target.closest('.np-sidebar-desktop button')?.textContent.trim()==="智能助手")
+          t.click??=performance.timeOrigin+e.timeStamp;
       },true);
     },{app:stack.parent,agent:stack.agent,frame,marker:"login-probe-"+tag});
     await p.goto(stack.parent+"/research-tools",{waitUntil:"domcontentloaded"});
@@ -107,12 +119,18 @@ async function visit(member,index) {
     await p.keyboard.insertText(marker);
     assert.equal(await box.innerText(),marker);
     await box.fill("");
-    const timing=await box.evaluate(async(el)=>{
+    const timing=await box.evaluate(async(el,entryTiming)=>{
       const listStarted=performance.timeOrigin+performance.now();
       const response=await fetch("/openscience-api/session?directory="+encodeURIComponent("/openscience/files/general"),{cache:"no-store"});
-      if(!response.ok || !Array.isArray(await response.json()) || !el.isContentEditable)throw Error("Current workspace is not interactive");
-      return {input:window.loginProbeInputTime,listStarted,complete:performance.timeOrigin+performance.now()};
-    });
+      const headersAt=entryTiming ? performance.timeOrigin+performance.now() : null;
+      if(!response.ok)throw Error("Current workspace is not interactive");
+      const list=await response.json();
+      const jsonAt=entryTiming ? performance.timeOrigin+performance.now() : null;
+      if(!Array.isArray(list) || !el.isContentEditable)throw Error("Current workspace is not interactive");
+      const complete=performance.timeOrigin+performance.now();
+      return {input:window.loginProbeInputTime,listStarted,complete,...(entryTiming && {headersAt,jsonAt,
+        serverTiming:response.headers.get("server-timing")?.slice(0,8192), timingId:response.headers.get("x-nexpoly-timing-id")})};
+    },entryTiming);
     const t=await p.evaluate(()=>window.loginCompletionProbe);
     assert.ok(t.click && t.released && t.submit && timing.input>=t.click && timing.input<=timing.listStarted);
     Object.assign(result,{submit_epoch_ms:Math.round(t.submit),click_epoch_ms:Math.round(t.click),submit_to_visible_ms:Math.round(t.released-t.submit),
@@ -124,6 +142,23 @@ async function visit(member,index) {
       prepared_before_visible:!!t.prepared&&t.prepared<=t.released,
       verified_before_visible:!!t.verified&&t.verified<=t.released,
       history_before_visible:!!t.history&&t.history<=t.released,preparation_dialog:!!t.preparing});
+    if (entryTiming) {
+      const ms=value=>Number(value.toFixed(2));
+      result.followup_list_timing={
+        fetch_start_ms:ms(timing.listStarted-t.click),headers_received_ms:ms(timing.headersAt-t.click),json_complete_ms:ms(timing.jsonAt-t.click),
+        fetch_to_headers_ms:ms(timing.headersAt-timing.listStarted),headers_to_json_ms:ms(timing.jsonAt-timing.headersAt),
+        server_timing_ms:readDurations(timing.serverTiming),timing_id:/^[0-9a-f]{16}$/.test(timing.timingId??"") ? timing.timingId : null,
+      };
+      result.entry_timing=await readEntryTiming(p,box,t.click,t.animationEnd);
+      result.entry_authority_requests=liveChecks.flatMap(({req,status,validate})=>{
+        const {startTime,responseEnd}=req.timing();
+        if(startTime<t.click-1 || startTime>timing.input+1) return [];
+        return [{request_start_ms:Math.round(startTime-t.click), response_end_ms:responseEnd>=0 ? Math.round(startTime+responseEnd-t.click) : null,
+          status, validate_call_ms:validate??null}];
+      });
+      assert.ok(result.entry_authority_requests.some(r=>r.status===200 && Number.isFinite(r.validate_call_ms)),
+        "Missing live authorization for the measured click");
+    }
     assert.ok(result.preparation_dialog && result.verified_before_visible && result.prepared_before_visible,
       "The portal released login before the workspace completed its authenticated preparation");
     result.ok=true;
@@ -134,11 +169,13 @@ async function visit(member,index) {
       const t=window.loginCompletionProbe??{};
       return {received:Object.keys(t),visibility:document.visibilityState,visibilityChanges:t.visibilityChanges??0,
         failure:t.workspaceFailure??null,failure_reason:t.workspaceFailureReason??null,
+        click_epoch_ms:Number.isFinite(t.click) ? Math.round(t.click) : null,
         submit_epoch_ms:t.submit ? Math.round(t.submit) : null,
         failure_after_submit_ms:t.workspaceFailureAt && t.submit ? Math.round(t.workspaceFailureAt-t.submit) : null,
         preparation:document.querySelector("[data-workspace-login-status]")?.textContent??null,
         dialog:document.querySelector("[role=dialog]")?.getAttribute("aria-label")??null};
     }).catch(()=>null);
+    if (Number.isFinite(result.portal?.click_epoch_ms)) result.click_epoch_ms=result.portal.click_epoch_ms;
     const workspace=p.frames().find(f=>f.url().startsWith(stack.agent+"/"));
     result.workspace=workspace ? await workspace.evaluate(selector=>{
       const input=document.querySelector(selector);

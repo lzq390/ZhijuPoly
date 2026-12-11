@@ -37,7 +37,11 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it.each([true,false])("keeps a new isolated login private through workspace preparation (ready=%s)", async ready => {
+it.each([[true,false],[false,false],[true,true]])("keeps a new isolated login private through preparation (ready=%s, layout=%s)", async (ready,layout) => {
+  if (layout) {
+    window.history.replaceState(null, "", "/research-tools");
+    vi.stubEnv("VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL","true");
+  }
   for (const key of ["VITE_OPENSCIENCE_PER_USER","VITE_OPENSCIENCE_REUSE_FRAME","VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL","VITE_OPENSCIENCE_WAIT_AT_LOGIN"])
     vi.stubEnv(key,"true");
   const member = {...account("member"), capabilities:{"openscience.use":true}};
@@ -55,6 +59,10 @@ it.each([true,false])("keeps a new isolated login private through workspace prep
   fireEvent.change(screen.getByLabelText("密码"),{target:{value:"private-password"}});
   fireEvent.click(screen.getByRole("button",{name:"登录"}));
   await screen.findByText("正在准备智能助手");
+  const portal = document.querySelector<HTMLElement>(".np-auth-workspace")!;
+  expect(portal.hidden).toBe(!layout);
+  expect(portal.hasAttribute("inert")).toBe(layout);
+  expect(portal.getAttribute("aria-hidden")).toBe(layout ? "true" : null);
   fireEvent.keyDown(document, {key:"Escape"});
   fireEvent.click(screen.getByRole("dialog").parentElement!);
   expect(screen.queryByRole("button",{name:"账号菜单：member"})).toBeNull();
@@ -65,6 +73,7 @@ it.each([true,false])("keeps a new isolated login private through workspace prep
     fireEvent.click(screen.getByRole("button",{name:"先使用其他功能"}));
   }
   await screen.findByRole("button",{name:"账号菜单：member"});
+  expect(portal.hasAttribute("inert")).toBe(false);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

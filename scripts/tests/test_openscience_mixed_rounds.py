@@ -14,6 +14,7 @@ from verify_openscience_mixed_rounds import (
     rf_coverage,
     summarize,
     verdict,
+    ENTRY_STAGES,
     PHASES,
     TAGS,
 )
@@ -35,12 +36,34 @@ class MixedRoundsTest(TestCase):
         self.assertTrue(report["measurement_complete"])
         self.assertTrue(report["strict_slo_met"])
         self.assertFalse(report["every_round_slo_met"])
+        self.assertFalse(report["all_three_entries_every_round_passed"])
         self.assertTrue(report["slo_met"])
         self.assertTrue(report["ok"])
         phases["return"]["all"]["p95_correct_all_ms"] = 2100
         self.assertFalse(verdict(phases, business, {n: 0 for n in range(7)})["overall_ok"])
         samples[0]["recorded"] = False
         self.assertFalse(verdict(phases, business, {})["measurement_complete"])
+
+    def test_login_acceptance_requires_nine_round_results_and_complete_entry_traces(self):
+        accounts = [{"recorded": True} for _ in TAGS]
+        phases = {
+            p: {"all": {"p95_correct_all_ms": 1500},
+                "rounds": [{"p95_correct_all_ms": 1500, "accounts": accounts,
+                            **{key: {"successful": 20} for key in ENTRY_STAGES}}
+                           for _ in range(3)]}
+            for p in PHASES
+        }
+        business = {"planned": 60, "all_steady": {"n": 60}, "browser_finished_observed": True}
+        steps = {n: 0 for n in range(7)}
+        self.assertTrue(verdict(phases, business, steps)["all_three_entries_every_round_passed"])
+        last = phases["strict"]["rounds"][-1]
+        last["p95_correct_all_ms"] = 2001
+        self.assertFalse(verdict(phases, business, steps)["all_three_entries_every_round_passed"])
+        self.assertFalse(verdict(phases, business, steps, entry_timing=True)["ok"])
+        self.assertTrue(verdict(phases, business, steps)["ok"])
+        last["p95_correct_all_ms"] = 2000
+        last["editor_focus_ms"]["successful"] = 19
+        self.assertFalse(verdict(phases, business, steps)["all_three_entries_every_round_passed"])
 
     def test_all_owners_finish_the_slot_in_progress_at_browser_completion(self):
         with TemporaryDirectory() as folder:

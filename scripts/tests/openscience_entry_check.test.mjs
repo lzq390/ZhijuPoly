@@ -32,11 +32,33 @@ async function workbench(enabled = true) {
   await finish(requests[0]);
   const send = (type,nonce,override={}) => listeners.get("message")({source:parent,origin,
     data:{type:"nexpoly:openscience:"+type,nonce,page_context:"opaque-page",returnHome:true},...override});
-  return {requests,messages,send,location,finish,focus:()=>listeners.get("focus")(),
+  return {requests,messages,send,location,document,finish,focus:()=>listeners.get("focus")(),
     advance:ms=>{wall+=ms;}, visibility:hidden=>{document.hidden=hidden;domListeners.get("visibilitychange")();}};
 }
 const checked = r => r.init.headers["X-Nexpoly-Entry-Check"] === "1";
 const verified = b => b.messages.filter(m=>m.type==="nexpoly:openscience:verified").map(m=>m.nonce);
+
+test("focus belongs to a visible editor in this committed, unexpired home entry", async () => {
+  const b=await workbench();
+  let focused=0, modal=false;
+  const editor={closest:()=>null, contains:el=>el===editor, focus:()=>{focused++;},
+    getBoundingClientRect:()=>({x:0,y:0,width:100,height:50})};
+  const body={};
+  Object.assign(b.document,{activeElement:body,body,querySelector:()=>editor,elementFromPoint:()=>editor,
+    querySelectorAll:()=>modal ? [{getClientRects:()=>[{}]}] : []});
+  b.send("prepare-entry","a"); await b.finish(b.requests.at(-1));
+  b.send("focus-editor","a"); assert.equal(focused,0);
+  b.send("commit-entry","a");
+  b.send("focus-editor","previous"); assert.equal(focused,0);
+  b.send("focus-editor","a"); b.send("focus-editor","a"); assert.equal(focused,1);
+  b.send("commit-entry","b"); await b.finish(b.requests.at(-1)); modal=true;
+  b.send("focus-editor","b"); assert.equal(focused,1); modal=false;
+  b.send("commit-entry","c"); await b.finish(b.requests.at(-1)); b.advance(30001);
+  b.send("focus-editor","c"); assert.equal(focused,1);
+  b.send("commit-entry","restored"); await b.finish(b.requests.at(-1));
+  b.visibility(true); b.visibility(false); await b.finish(b.requests.at(-1));
+  b.send("focus-editor","restored"); assert.equal(focused,1);
+});
 
 test("prepare validates only this click and commit alone reveals or navigates", async () => {
   const b = await workbench();

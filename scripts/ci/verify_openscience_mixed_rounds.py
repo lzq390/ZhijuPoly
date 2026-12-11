@@ -17,6 +17,7 @@ import time
 CI = Path(__file__).resolve().parent
 TAGS = "abcdefghijklmnopqrst"
 PHASES = ("first", "return", "strict")
+ENTRY_STAGES = ("authorization_receipt_ms", "animation_end_ms", "editor_focus_ms", "first_trusted_input_ms")
 PROFILE = json.loads((CI.parents[1] / "backend/app/auth/openscience_candidates.json").read_text())[
     "deploy-m6"
 ]["capacity_twenty"]
@@ -320,6 +321,9 @@ def summarize(output):
                     "latency_ms": latency if good else None,
                     "click_epoch_ms": r.get("click_epoch_ms"),
                 }
+                entry = r.get("entry_timing") or {}
+                for field in ENTRY_STAGES:
+                    sample[field] = entry.get(field)
                 if phase == "strict" and good:
                     sample.update(
                         input_ms=r["click_to_input_ms"],
@@ -343,15 +347,16 @@ def summarize(output):
                 }
             )
         result[phase] = {"all": metrics(all_samples), "rounds": runs}
-        if phase != "strict":
-            for field in ("click_to_latest_list_ms", "latest_list_request_ms"):
-                result[phase][field] = metrics(all_samples, field)
-                for run in runs:
-                    run[field] = metrics(run["accounts"], field)
+        fields = ENTRY_STAGES + (("input_ms", "click_after_visible_ms", "followup_read_ms") if phase == "strict"
+                                 else ("click_to_latest_list_ms", "latest_list_request_ms"))
+        for field in fields:
+            result[phase][field] = metrics(all_samples, field)
+            for run in runs:
+                run[field] = metrics(run["accounts"], field)
     return result
 
 
-def verdict(metrics_by_phase, business, steps):
+def verdict(metrics_by_phase, business, steps, *, entry_timing=False):
     def full(phase):
         return all(
             len(run["accounts"]) == len(TAGS) and all(x["recorded"] for x in run["accounts"])
@@ -375,6 +380,14 @@ def verdict(metrics_by_phase, business, steps):
     primary = bool(finished and pooled["first"] and pooled["return"])
     strict = bool(finished and pooled["strict"])
     success = len(steps) == 7 and not any(steps.values())
+    complete_timings = all(
+        len(metrics_by_phase[p]["rounds"]) == 3 and all(
+            row.get(field, {}).get("successful") == len(TAGS)
+            for row in metrics_by_phase[p]["rounds"] for field in ENTRY_STAGES
+        ) for p in PHASES
+    )
+    all_entries = bool(finished and success and complete_timings and all(per_round.values()))
+    ok = all_entries if entry_timing else primary
     return {
         "measurement_complete": bool(finished),
         "all_steps_succeeded": success,
@@ -384,9 +397,17 @@ def verdict(metrics_by_phase, business, steps):
         "strict_slo_met": strict,
         "every_round_slo_met": per_round["first"] and per_round["return"],
         "strict_every_round_slo_met": per_round["strict"],
-        "overall_ok": primary,
-        "ok": primary,
-        "ok_definition": "Complete measurement and pooled all-attempt P95 <= 2000 ms for each of first and return (60 per phase). Functional failures, individual round and strict P95 are reported separately.",
+        "entry_timings_complete": complete_timings,
+        "all_three_entries_every_round_passed": all_entries,
+        "overall_ok": ok,
+        "ok": ok,
+        "ok_definition": (
+            "Completed all scheduled browser and business steps, observed all four entry stages for every click, "
+            "and all nine all-attempt P95 values <= 2000 ms (20 users per phase per round)."
+            if entry_timing else
+            "Complete measurement and pooled all-attempt P95 <= 2000 ms for each of first and return (60 per phase). "
+            "Functional failures, individual round and strict P95 are reported separately."
+        ),
     }
 
 
@@ -401,6 +422,8 @@ def main():
     )
     p.add_argument("--node", default=shutil.which("node"))
     p.add_argument("--business-cap-seconds", type=int, default=900)
+    p.add_argument("--entry-timing", action="store_true",
+                   help="Require all four post-click timing stages and the two-second SLO in every phase of every round")
     p.add_argument(
         "--browser-ready-file",
         type=Path,
@@ -423,7 +446,8 @@ def main():
         summary_path = args.output / "mixed-summary.json"
         saved = read(summary_path)
         saved["metrics"] = summarize(args.output)
-        saved.update(verdict(saved["metrics"], read(args.output / "business/summary.json"), saved["steps"]))
+        saved.update(verdict(saved["metrics"], read(args.output / "business/summary.json"), saved["steps"],
+                             entry_timing=saved.get("entry_timing", False)))
         write(summary_path, saved)
         return 0
     if args.station is None:
@@ -455,8 +479,10 @@ def main():
         with (output / log).open("x") as stream:
             return subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT).returncode
 
-    report = {"started": datetime.now(timezone.utc).isoformat(), "steps": {}}
+    report = {"started": datetime.now(timezone.utc).isoformat(), "steps": {}, "entry_timing": args.entry_timing}
     browser_args = ["--state", str(site), "--users", "20"]
+    if args.entry_timing:
+        browser_args.append("--entry-timing")
     with ThreadPoolExecutor(max_workers=2) as pool:
         stop = threading.Event()
         observer = pool.submit(observe_workspaces, stack["registry"], output, stop, args.browser_ready_file)
@@ -522,7 +548,8 @@ def main():
     business_report = business / "summary.json"
     report.update(
         verdict(
-            report["metrics"], read(business_report) if business_report.is_file() else {}, report["steps"]
+            report["metrics"], read(business_report) if business_report.is_file() else {}, report["steps"],
+            entry_timing=args.entry_timing
         )
     )
     write(output / "mixed-summary.json", report)

@@ -214,6 +214,7 @@
   };
   function conceal() {
     ++counter;
+    if (entry?.state === "consumed") entry.focusUsed = true;
     if (entry && !["cancelled","consumed"].includes(entry.state)) discardEntry("stale");
     document.documentElement.style.visibility = "hidden";
   }
@@ -222,6 +223,20 @@
     if (expired || event.source !== parent || event.origin !== parentOrigin || data?.page_context !== page ||
         typeof data.nonce !== "string" || !data.nonce) return;
     if (phasedEntry) {
+      if (data.type === "nexpoly:openscience:focus-editor") {
+        if (document.hidden || location.pathname !== "/" || entry?.nonce !== data.nonce || entry.state !== "consumed" ||
+            !entry.home || entry.focusUsed || performance.now() >= entry.monoUntil || Date.now() >= entry.until) return;
+        entry.focusUsed = true;
+        const editor = document.querySelector('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');
+        if (!editor || (document.activeElement && document.activeElement !== document.body && document.activeElement !== editor) ||
+            editor.closest('[hidden],[inert],[aria-disabled="true"]') ||
+            Array.from(document.querySelectorAll('dialog[open],[role="dialog"]')).some(d => d.getClientRects().length)) return;
+        const rect = editor.getBoundingClientRect();
+        if (rect.width && rect.height && editor.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+          editor.focus({preventScroll:true});
+        }
+        return;
+      }
       if (data.type === "nexpoly:openscience:cancel-entry") {
         retireEntry(data.nonce);
         if (entry?.nonce === data.nonce) discardEntry("cancelled");

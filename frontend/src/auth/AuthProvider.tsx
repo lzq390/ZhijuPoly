@@ -8,7 +8,7 @@ import { AUTH_OWNER_KEY, AUTH_SHARED_OWNER_KEY, AUTH_SYNC_KEY, clearPrivateBrows
 import { randomId } from "./randomId";
 import { acceptGuestDraft } from "./guestDraft";
 import { isRegistrationEnabled, isSubscriptionEnabled } from "../accountFeatures";
-import { waitForWorkspaceAtLogin } from "../components/PrivateAgentFrame";
+import { earlyWorkspaceEntryEnabled, waitForWorkspaceAtLogin } from "../components/PrivateAgentFrame";
 import "./auth.css";
 
 type AuthState = { status: "loading" | "guest" | "authenticated" | "error"; session: AuthSession; error: string | null };
@@ -215,11 +215,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const timer = window.setTimeout(() => finishWorkspaceLogin(false), 90_000);
     return () => window.clearTimeout(timer);
   }, [preparing,workspaceLogin?.failed,finishWorkspaceLogin]);
+  // Compute the tools grid's actual sidebar-constrained layout while login is
+  // preparing the parked private document. The login dialog owns all interaction.
+  const prepareLayout = preparing && earlyWorkspaceEntryEnabled() && window.location.pathname === "/research-tools";
   const content = state.status === "loading" ? <main className="np-auth-center" role="status">正在确认登录状态…</main>
     : state.status === "error" ? <main className="np-auth-center"><h1>暂时无法确认登录状态</h1><p role="alert">{state.error}</p><button onClick={() => void refresh(true)}>重试</button></main>
     : state.status === "authenticated" && (state.session.user!.must_change_password || passwordOpen) ? <main className="np-auth-center"><CredentialsForm mode="password" submit={password} /><button type="button" onClick={() => void logout()}>退出登录</button>{!state.session.user!.must_change_password && <button type="button" onClick={() => setPasswordOpen(false)}>返回工作空间</button>}</main>
     : state.status === "authenticated" && importPending ? <main className="np-auth-center"><h1>导入本次游客画板</h1><p>是否将本次游客体验的结构带入工作空间？导入不会自动查询或计算。</p><button type="button" onClick={() => { acceptGuestDraft(guestDraft); setGuestDraft(""); setImportPending(false); }}>导入结构</button><button type="button" onClick={() => { setGuestDraft(""); setImportPending(false); }}>从空白开始</button></main>
-    : <div key={`${state.session.session_id ?? "guest"}:${getSessionEpoch()}`} className="np-auth-workspace" hidden={preparing}>{children}</div>;
+    : <div key={`${state.session.session_id ?? "guest"}:${getSessionEpoch()}`} className="np-auth-workspace" data-preparing-layout={prepareLayout || undefined}
+        hidden={preparing && !prepareLayout} aria-hidden={prepareLayout || undefined} inert={prepareLayout}>{children}</div>;
   return <AuthContext.Provider value={{ ...state, login: () => { setRegisterMode(false); setLoginOpen(true); }, register: () => { setRegisterMode(registrationEnabled); setLoginOpen(true); }, refreshSession, logout, changePassword: () => setPasswordOpen(true), guestDraft, registerGuestCapture: setGuestCapture, finishWorkspaceLogin: preparing && !workspaceLogin?.failed ? finishWorkspaceLogin : undefined }}>
     {content}
     {preparing && <LoginDialog label="登录工作空间">

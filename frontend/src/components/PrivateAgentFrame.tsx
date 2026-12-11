@@ -5,7 +5,40 @@ import { randomId } from "../auth/randomId";
 import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
 
 export type PreparedWorkspaceEntry = { commit: () => void; cancel: () => void };
-export type WorkspaceEntryRef = RefObject<(() => PreparedWorkspaceEntry | null) | null>;
+export type WorkspaceEntryRef = RefObject<((trigger?: HTMLElement) => PreparedWorkspaceEntry | null) | null>;
+
+// The portal owns the fade and selection, while the private renderer owns its
+// editor. A focus request can cross this boundary only once per user navigation.
+function focusAfterReveal(frame: HTMLIFrameElement, trigger: HTMLElement, send: () => void) {
+  const main = frame.closest("main");
+  if (!main || document.activeElement !== trigger) return null;
+  const controller = new AbortController();
+  let granted = false;
+  const check = () => {
+    if (!granted || controller.signal.aborted || document.hidden ||
+        !frame.closest('[data-module-content="home"][data-module-phase="idle"]') ||
+        main.getAttribute("aria-busy") !== "false" || frame.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+    if (document.activeElement === trigger || document.activeElement === main) send();
+    cancel();
+  };
+  const observer = new MutationObserver(check);
+  function cancel() {
+    observer.disconnect();
+    controller.abort();
+  }
+  const intentChanged = (event: Event) => { if (event.isTrusted) cancel(); };
+  const options = {capture: true, signal: controller.signal};
+  // Changing browser windows can leave the tab visible and its activeElement unchanged.
+  window.addEventListener("blur", cancel, {signal: controller.signal});
+  document.addEventListener("pointerdown", intentChanged, options);
+  document.addEventListener("keydown", intentChanged, options);
+  document.addEventListener("focusin", event => {
+    if (event.target !== trigger && event.target !== main) cancel();
+  }, options);
+  observer.observe(main, {subtree:true, attributes:true,
+    attributeFilter:["data-module-content","data-module-phase","aria-busy","hidden","inert","aria-hidden"]});
+  return {cancel, grant() { granted = true; check(); }};
+}
 
 type Props = {
   url: string;
@@ -93,21 +126,29 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
     let cleanupOnly = false;
     const epoch = getSessionEpoch();
     let supportsEarlyEntry = false;
+    let editorFocus: ReturnType<typeof focusAfterReveal> = null;
     let pendingEntry: { nonce: string; prior: number; committed: boolean; started: number } | null = null;
     const earlyEntry = reusable && entryRef && earlyWorkspaceEntryEnabled();
     const discardEntry = () => {
+      editorFocus?.cancel();
+      editorFocus = null;
       if (!pendingEntry) return;
       frame.current?.contentWindow?.postMessage({
         type: "nexpoly:openscience:cancel-entry", page_context: context, nonce: pendingEntry.nonce,
       }, origin);
       pendingEntry = null;
     };
-    const prepareEntry = (): PreparedWorkspaceEntry | null => {
+    const prepareEntry = (trigger?: HTMLElement): PreparedWorkspaceEntry | null => {
       if (!active || !supportsEarlyEntry || visibilityNonce || !context || cleanupOnly || document.hidden ||
           !frame.current?.contentWindow || getSessionEpoch() !== epoch) return null;
       discardEntry();
       const entry = { nonce: randomId(), prior: currentHomeRequest.current, committed: false, started: performance.now() };
       pendingEntry = entry;
+      if (trigger) editorFocus = focusAfterReveal(frame.current, trigger, () => {
+        if (active && !cleanupOnly && getSessionEpoch() === epoch && currentHomeRequest.current === entry.prior + 1) {
+          frame.current?.contentWindow?.postMessage({type:"nexpoly:openscience:focus-editor",page_context:context,nonce:entry.nonce},origin);
+        }
+      });
       frame.current.contentWindow.postMessage({
         type: "nexpoly:openscience:prepare-entry", page_context: context, nonce: entry.nonce,
       }, origin);
@@ -152,6 +193,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
             verify();
             return;
           }
+          editorFocus?.grant();
         }
         supportsEarlyEntry = data.phased_entry_check === true;
         if (!cleanupOnly && loginPreparation.current && !preparationNonce) {
@@ -161,6 +203,11 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
         visibilityNonce = "";
         clearTimeout(timeout);
         if (!cleanupOnly) {
+          if (reusable && checkingRequest !== lastHomeRequest) {
+            // Local timing boundary after this entry's nonce and validity checks.
+            // No capability or page identifier leaves the authorization handler.
+            frame.current.dispatchEvent(new Event("nexpoly:workspace-entry-authorized", { bubbles: true }));
+          }
           lastHomeRequest = checkingRequest;
           if (reusable) setConfirmedRequest(checkingRequest);
           verified.current?.();

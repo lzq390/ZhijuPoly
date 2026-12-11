@@ -69,6 +69,35 @@ function setup(check?: () => Promise<void | boolean>) {
 }
 
 describe("serial module transition", () => {
+  it("leaves a newly selected external control focused when the prepared navigation finishes", () => {
+    const h = setup();
+    render(<><button>assistant</button><button>account</button></>);
+    const trigger = screen.getByRole("button", {name:"assistant"});
+    const account = screen.getByRole("button", {name:"account"});
+    trigger.focus();
+    h.go("b", {hasPreparedView:() => true, focusTrigger:trigger});
+    end();
+    account.focus();
+    end();
+    expect(document.activeElement).toBe(account);
+  });
+
+  it("reveals a prepared view at route commit while keeping it inert through both fades", () => {
+    const h = setup();
+    const content = screen.getByTestId("content");
+    h.go("b", { hasPreparedView: () => true });
+    expect(h.control.phase).toBe("exiting");
+    expect(animations[0].options.duration).toBe(200);
+    end();
+    expect(content.dataset.module).toBe("b");
+    expect(h.control.phase).toBe("entering");
+    expect(content.hasAttribute("inert")).toBe(true);
+    expect(animations[1].options.duration).toBe(200);
+    end();
+    expect(h.control.phase).toBe("idle");
+    expect(content.hasAttribute("inert")).toBe(false);
+  });
+
   it("prepares only after guard approval and discards an abandoned preparation", async () => {
     let resolve!: (allowed: boolean) => void;
     const h = setup(() => new Promise<boolean>(done => { resolve = done; }));

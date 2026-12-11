@@ -179,7 +179,7 @@ function AppContent() {
   const agentWorkspaceIframeRef = useRef<HTMLIFrameElement | null>(null);
   const pendingWorkspaceTicket = useRef<PreparedWorkspaceTicket | null>(null);
   const hasOpenedPrivateFrame = useRef(false);
-  const workspaceEntry = useRef<(() => PreparedWorkspaceEntry | null) | null>(null);
+  const workspaceEntry = useRef<((trigger?: HTMLElement) => PreparedWorkspaceEntry | null) | null>(null);
   const takeWorkspaceTicket = useCallback(() => {
     hasOpenedPrivateFrame.current = true;
     const ticket = pendingWorkspaceTicket.current;
@@ -598,16 +598,18 @@ function AppContent() {
     }
   }
 
-  function openGeneralWorkspace() {
+  function openGeneralWorkspace(trigger?: HTMLElement) {
     let prepared: PreparedWorkspaceEntry | null = null;
     navigate({ module: "home", datasetKey: null }, {
       kind: "command",
+      hasPreparedView: () => prepared !== null,
+      focusTrigger: trigger,
       prepare: reusePrivateWorkspace() ? () => {
         if (!getSession().capabilities["openscience.use"] || !agentWorkspaceUrl()) return;
         if (hasOpenedPrivateFrame.current) {
           // The prepared check belongs to a parked frame. A click inside the assistant
           // already commits immediately and uses the ordinary visibility gate.
-          if (activeModuleRef.current !== "home") prepared = workspaceEntry.current?.() ?? null;
+          if (activeModuleRef.current !== "home") prepared = workspaceEntry.current?.(trigger) ?? null;
           return prepared?.cancel;
         }
         const ticket = prepareWorkspaceTicket();

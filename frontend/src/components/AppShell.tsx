@@ -31,7 +31,7 @@ type AppShellProps = {
   fullBleed?: boolean;
   standaloneModules: AppShellModuleItem[];
   moduleGroups: AppShellModuleGroup[];
-  onOpenHome: () => void;
+  onOpenHome: (trigger?: HTMLElement) => void;
   onOpenUsage?: () => void;
   onOpenGuide?: () => void;
   onOpenSubscription?: () => void;
@@ -391,7 +391,8 @@ export function AppShell({
       route: "/",
       icon: <MessagesSquare />,
       isActive: isHome,
-      onClick: onOpenHome
+      onClick: () => onOpenHome(),
+      onActivate: onOpenHome
     },
     onNavigate: handleNavigate,
     onOpenSubscription: onOpenSubscription ? () => handleNavigate(onOpenSubscription, { id: "subscription", label: "会员订阅" }) : undefined,

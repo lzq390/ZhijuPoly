@@ -16,6 +16,22 @@ import openscience_m2_dev as stack
 import openscience_per_user_dev as manager
 
 
+class PostgresCapacityTrialTest(TestCase):
+    def test_connection_limit_is_opt_in_and_scoped_to_the_complete_twenty_owner_station(self):
+        site = Path("/test/platform")
+        for value in ("", "0", "1"):
+            with self.subTest(value=value), patch.dict(stack.os.environ, {"OPENSCIENCE_M6_PG_CAPACITY_TRIAL": value}):
+                self.assertEqual(stack.capacity_trial_pg_connections("deploy-m6", True, site),
+                                 160 if value == "1" else None)
+                for environment, twenty, platform in (("deploy-m6", True, None), ("deploy-m6", False, site),
+                                                       ("local", True, site)):
+                    if value == "1":
+                        with self.assertRaisesRegex(ValueError, "complete twenty-workspace"):
+                            stack.capacity_trial_pg_connections(environment, twenty, platform)
+                    else:
+                        self.assertIsNone(stack.capacity_trial_pg_connections(environment, twenty, platform))
+
+
 class WorkspaceShutdownTest(TestCase):
     def test_temporary_busy_user_does_not_block_other_users(self):
         attempts = []

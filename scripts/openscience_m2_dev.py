@@ -457,6 +457,14 @@ def local_model_placement(cpu_list):
     return {"cpus": ",".join(map(str, cpus)), "threads": len(cpus), "numa": nodes.pop()}
 
 
+def capacity_trial_pg_connections(environment, capacity_twenty, platform):
+    if os.environ.get("OPENSCIENCE_M6_PG_CAPACITY_TRIAL") != "1":
+        return None
+    if environment != "deploy-m6" or not capacity_twenty or not platform:
+        raise ValueError("The PostgreSQL capacity trial requires the complete twenty-workspace deploy-m6 platform")
+    return 160
+
+
 def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
@@ -464,6 +472,7 @@ def run_stack(args, stack):
     capacity_twenty = getattr(args, "capacity_twenty", False)
     prepared_station = capacity_ten or capacity_twenty
     platform = getattr(args, "platform_dir", None)
+    pg_max_connections = capacity_trial_pg_connections(environment, capacity_twenty, platform)
     if platform is not None:
         if (not capacity_twenty or not platform.is_absolute() or platform.resolve(strict=True) != platform
                 or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(platform))
@@ -701,6 +710,7 @@ def run_stack(args, stack):
         "unix_socket_directories=/var/run/postgresql,/m2pg",
         "-c",
         "hba_file=/m2_hba.conf",
+        *(["-c", f"max_connections={pg_max_connections}"] if pg_max_connections is not None else []),
     )
 
     def pg_ready():
@@ -719,6 +729,10 @@ def run_stack(args, stack):
         "PGHOST": str(pg_socket),
         "PGUSER": "m2_admin",
     }
+    if pg_max_connections is not None and run(
+        "psql", "-XAt", "-d", "postgres", "-c", "SHOW max_connections", env=pg_env,
+    ) != str(pg_max_connections):
+        raise RuntimeError("The private PostgreSQL capacity trial did not start with the requested connection limit")
     if not run(
         "psql",
         "-XAt",
@@ -1302,6 +1316,8 @@ http {{
     if platform:
         ready["platform_dir"] = str(platform)
         ready["platform_server_tls"] = True
+    if pg_max_connections is not None:
+        ready["pg_capacity_trial_max_connections"] = pg_max_connections
     if authority:
         ready["api_engine"] = "recovery-authority-vm"
     if args.m5_quota_files:
