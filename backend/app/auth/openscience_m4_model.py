@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hmac
 import json
 import os
@@ -256,6 +257,41 @@ def provider_input(body, protocol):
     return prepare_model_request(body, protocol)[0]
 
 
+def guide_tg_explanation(messages, last_user):
+    """Guide only the current, matched single-property RF continuation."""
+    tg = "Glass transition temperature"
+    if last_user < 0 or len(messages) < last_user + 3 or messages[-1]["role"] != "tool":
+        return
+    calls = messages[-2].get("tool_calls", [])
+    if len(calls) != 1 or calls[0]["id"] != messages[-1]["tool_call_id"]:
+        return
+    func = calls[0]["function"]
+    if func["name"] != PREDICT or json.loads(func["arguments"]).get("properties") != [tg]:
+        return
+    try:
+        result = json.loads(messages[-1]["content"])
+        number = result["predictions"][tg]
+        if type(number) not in (float, int) or result["units"][tg] != "°C":
+            return
+        value = Decimal(str(number)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if not value.is_finite():
+            return
+    except (ValueError, KeyError, TypeError, InvalidOperation):
+        return
+    # No arbitrary tool output, structure or user text in the system message.
+    guidance = (
+        "For this successful RF result, write only the following two plain-text paragraphs. "
+        f"Copy this entire first line exactly, without quotes or markdown: Tg: {value} °C\n\n"
+        "After one blank line, explain in the user's language in two short sentences what "
+        "this predicted glass transition means for polymer segment mobility and stiffness. "
+        "Do not add any further numbers, units, structures, headings, tool details or extra properties."
+    )
+    if messages[0]["role"] == "system":
+        messages[0]["content"] += "\n\n" + guidance
+    else:
+        messages.insert(0, {"role": "system", "content": guidance})
+
+
 def prepare_model_request(body, protocol, model=MODEL):
     if not isinstance(body, dict) or body.get("model") != model:
         raise HTTPException(422, "Unknown development model")
@@ -312,6 +348,8 @@ def prepare_model_request(body, protocol, model=MODEL):
                     call["type"] = "function"
                     func = call["function"]
                     func["arguments"] = json.dumps(func["arguments"], ensure_ascii=False, separators=(",", ":"))
+        if answered_prediction and os.environ.get("M4_DEEPSEEK_CAPACITY_FILE"):
+            guide_tg_explanation(messages, last_user)
         return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}, scope
     if workspace_catalog or has_history or model == INSTRUCT_MODEL:
         # The pinned tokenizer knows Qwen's function signatures, assistant call and
@@ -642,6 +680,15 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
         # Tokenization and budget admission can both wait. Check the original
         # handoff and generation again before handing new work to the worker.
         try:
+            # No prompt or credential crosses the gateway during preparation.
+            # Wait here, before the last rights check, never retry /generate.
+            if capacity_file and os.environ.get("M4_DEEPSEEK_PREPARE") == "1":
+                try:
+                    prepared = await client.post("/prepare", json={"request_id": str(request_id)}, timeout=8)
+                    if prepared.status_code != 204:
+                        raise HTTPException(503, "Model connection preparation failed")
+                except httpx.HTTPError:
+                    raise HTTPException(503, "Model connection preparation unavailable") from None
             current = await anyio.to_thread.run_sync(principal, request)
             scope(current, "model.invoke")
             if (

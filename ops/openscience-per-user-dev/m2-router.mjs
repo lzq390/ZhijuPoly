@@ -188,7 +188,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m4) {
     const {knowledgeChunk, privateKnowledgeChunk} = await import("../openscience-m4-dev/workspace-ui.mjs")
-    developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot, c.m4.stream_answers === true))
+    developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot, c.m4.stream_answers === true,
+      c.m4.deepseek_capacity_file !== undefined))
     developmentAssets.set("/assets/m4/knowledge-ui.mjs", await readFile(resolve(HERE,"../openscience-m4-dev/knowledge-ui.mjs")))
     index = index.replace("</head>", '<script type="module" src="/assets/m4/knowledge-ui.mjs"></script></head>')
   }

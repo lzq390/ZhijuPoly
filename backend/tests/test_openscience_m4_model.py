@@ -1173,3 +1173,126 @@ def test_external_ambiguous_dispatch_cannot_retry_even_with_fresh_id(ledger, mon
             assert sorted(r["state"] for r in summary["records"]) == ["actual","actual","estimated"]
             assert len(opened) == 3 and summary["estimated_tokens"] == 138 and summary["used_tokens"] == 28
     asyncio.run(exercise())
+
+
+def test_deepseek_tg_explanation_uses_only_bound_result(monkeypatch):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+
+    tg = "Glass transition temperature"
+    call = {"type": "function_call", "name": PREDICT, "arguments": {"properties": [tg]}, "call_id": "one"}
+    tool = {"type": "function_call_output", "call_id": "one",
+            "output": json.dumps({"predictions": {tg: -10.125}, "units": {tg: "°C"}, "extra": "untrusted"})}
+    body = {"model": DEEPSEEK_MODEL, "input": [{"role": "user", "content": "Tg?"}, call, tool]}
+    def messages():
+        return prepare_model_request(body, "responses", DEEPSEEK_MODEL)[0]["messages"]
+
+    monkeypatch.delenv("M4_DEEPSEEK_CAPACITY_FILE", raising=False)
+    assert messages()[0]["role"] == "user"
+    monkeypatch.setenv("M4_DEEPSEEK_CAPACITY_FILE", "enabled")
+    system = messages()[0]
+    assert system["role"] == "system" and "Tg: -10.13 °C" in system["content"]
+    assert "untrusted" not in system["content"]
+    tool["call_id"] = "other"
+    assert messages()[0]["role"] == "user"
+    tool["call_id"] = "one"
+    tool["output"] = tool["output"].replace("C", "F")
+    assert messages()[0]["role"] == "user"
+
+
+@pytest.mark.parametrize("outcome", ["lost_response", "unavailable", "rate_limited"])
+def test_deepseek_private_probe_retries_only_before_inference(monkeypatch, tmp_path, outcome):
+    from app.auth.openscience_m4_provider_deepseek import create_app
+
+    key = tmp_path / "credential"
+    key.write_text("test-worker-only")
+    monkeypatch.setenv("M4_DEEPSEEK_KEY_FILE", str(key))
+    monkeypatch.setenv("M4_MODEL_RECEIPTS", str(tmp_path / "provider.sqlite"))
+    monkeypatch.setenv("M4_DEEPSEEK_PREPARE", "1")
+    calls = []
+
+    def upstream(req):
+        calls.append(req.method)
+        if req.method == "HEAD":
+            assert req.url.path == "/v1/models" and not req.content
+            assert "authorization" not in req.headers
+            if outcome == "rate_limited":
+                return httpx.Response(429)
+            if outcome == "unavailable" or len(calls) == 1:
+                raise httpx.ReadTimeout("gateway not ready")
+            return httpx.Response(405, headers={"Set-Cookie": "never=relay"})
+        assert req.url.path == "/v1/chat/completions" and req.headers["authorization"] == "Bearer test-worker-only"
+        assert "cookie" not in req.headers
+        raise httpx.RemoteProtocolError("lost response")
+
+    async def exercise():
+        app = create_app(transport=httpx.MockTransport(upstream))
+        rid = str(uuid4())
+        work = {"request_id": rid, "turn_expires_ms": time.time_ns() // 1_000_000 + 30000,
+                "messages": [{"role": "user", "content": "private"}], "tools": [], "force_function": False, "max_output": 20}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+            assert (await client.post("/generate", json=work)).status_code == 412
+            prepared = await client.post("/prepare", json={"request_id": rid})
+            if outcome == "lost_response":
+                assert prepared.status_code == 204
+                assert (await client.post("/generate", json={**work, "request_id": str(uuid4())})).status_code == 412
+                with pytest.raises(httpx.RemoteProtocolError):
+                    await client.post("/generate", json=work)
+                assert calls == ["HEAD", "HEAD", "POST"]
+            else:
+                assert prepared.status_code == 503
+                assert calls == ["HEAD"] * (1 if outcome == "rate_limited" else 2)
+            assert (await client.post("/generate", json=work)).status_code == 412
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", ["revoked", "unavailable"])
+def test_gateway_preparation_does_not_bypass_final_authorization_or_hold_budget(monkeypatch, tmp_path, failure):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+
+    capacity = tmp_path / "streams"
+    capacity.write_text("30")
+    capacity.chmod(0o600)
+    for k, v in {"M4_EXTERNAL_MODEL": DEEPSEEK_MODEL, "M4_DEEPSEEK_CAPACITY_FILE": str(capacity),
+                 "OPENSCIENCE_M6_CAPACITY_TWENTY": "1", "M4_DEEPSEEK_PREPARE": "1"}.items():
+        monkeypatch.setenv(k, v)
+    who = {**actor(), "environment": "deploy-m6"}
+    events = []
+
+    def principal(request: Request):
+        events.append(who["scope"])
+        if failure == "revoked" and "/prepare" in events and who["scope"] == "model.invoke":
+            raise HTTPException(401, "Revoked")
+        return who
+
+    def worker(req):
+        if req.url.path == "/receipts":
+            return httpx.Response(200, json={})
+        events.append(req.url.path)
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 500})
+        assert req.url.path == "/prepare" and json.loads(req.content) == {"request_id": who["request_id"]}
+        return httpx.Response(503 if failure == "unavailable" else 204)
+
+    app = FastAPI()
+    # The ephemeral SQL fixture admits dev-m1 only. Exercise this deploy-m6
+    # routing branch through the ledger interface without changing its schema.
+    app.state.auth = SimpleNamespace(connection=None)
+    def reserve(self, admitted, *_):
+        assert admitted["request_id"] == who["request_id"]
+        events.append("reserve")
+
+    def release(self, request_id, reason):
+        assert request_id == who["request_id"] and reason == "admission_cancelled"
+        events.append("release")
+
+    monkeypatch.setattr(ModelLedger, "reserve", reserve)
+    monkeypatch.setattr(ModelLedger, "release", release)
+    install_model(app, principal, request_key=b"test", environment="deploy-m6", transport=httpx.MockTransport(worker))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post(BASE + "/v1/responses", json={"model": DEEPSEEK_MODEL, "input": "Question?"})
+            assert res.status_code == (401 if failure == "revoked" else 503)
+            checks = ["model.invoke"] if failure == "revoked" else []
+            assert events == ["model.invoke", "/tokenize", "reserve", "/prepare", *checks, "release"]
+    asyncio.run(exercise())

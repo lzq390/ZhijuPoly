@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence, waveDrained } from "../ci/openscience_model_queue_status.mjs";
+import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified,
+  predictionWorkload, predictionEvidence, waveDrained, predictionPresentationSummary } from "../ci/openscience_model_queue_status.mjs";
+import {predictionPresentation} from "../ci/openscience_prediction_visibility.mjs";
 import { modelWorkload, expectedFact } from "../ci/openscience_model_workload.mjs";
 
 test("mixed owners must answer their own question while the uniform control uses the original prompt", () => {
@@ -198,4 +200,103 @@ test("RF predictions must match each actor's input and both answer representatio
   assert.equal(predictionEvidence(cases[1].smiles, tool, text, text, "stop"), null);
   assert.equal(predictionEvidence(smiles, tool, text, text.replace("22", "32"), "stop").matched, false);
   assert.equal(predictionEvidence(smiles, tool, text, text, "length").matched, false);
+});
+
+test("a card and independent Tg line cannot replace the verified post-tool model explanation", () => {
+  const {record,owner,read} = remoteModelTurn(true);
+  const card = {property:"Glass transition temperature", smiles:"*CC*", unit:"°C", value:"-22.70", first:120, confirmed:128};
+  const observation = {card, line_at:138, displayed_line:"Tg: -22.70 °C", explanation_at:143,
+    explanation_matches:true, partial:true};
+  const text = "Tg: -22.70 °C\n\nThe polymer softens around this temperature.";
+  const present = (sample = observation, source = text) =>
+    predictionPresentation(sample, {tg_c:-22.698,end:110}, "*CC*", source, record);
+  const summary = () => predictionPresentationSummary(read());
+  record.tool_end_epoch_ms = 110;
+  record.rf_presentation = present();
+  record.terminal_epoch_ms = 172;
+  const times = read().prediction_timings;
+  assert.equal(times.submit_to_card_ms.p95_ms, 20);
+  assert.equal(times.tool_to_card_ms.p95_ms, 10);
+  assert.equal(times.submit_to_first_line_ms.p95_ms, 38);
+  assert.equal(times.submit_to_explanation_ms.p95_ms, 43);
+  assert.equal(times.card_to_explanation_ms.p95_ms, 23);
+  assert.equal(times.submit_to_explanation_final_visible_ms.p95_ms, 66);
+  assert.equal(times.submit_to_explanation_complete_ms.p95_ms, 72);
+  assert.deepEqual(summary(), {verified_cards:1, cards_before_model_text:1, cards_before_explanation:1,
+    verified_first_lines:1, visible_explanations:1, streamed_explanations:1, verified_explained_answers:1});
+  for (const wrong of [{unit:"°F"}, {value:"-22.71"}, {value:"-22.7"}, {property:"Density"}, {smiles:"*CCC*"},
+    {first:90}, {confirmed:119}]) {
+    record.rf_presentation = present({...observation,card:{...card,...wrong}});
+    assert.equal(summary().verified_cards,0);
+    assert.equal(summary().verified_explained_answers,1);
+  }
+  record.rf_presentation = present({...observation,card:{...card,first:143,confirmed:147}});
+  assert.equal(summary().verified_cards,1);
+  assert.equal(summary().cards_before_explanation,0);
+  record.rf_presentation = present({...observation,explanation_at:null});
+  assert.equal(summary().verified_first_lines,1);
+  assert.equal(summary().verified_explained_answers,0);
+  assert.equal(read().verified_stop_confirmed_ms.observed,1);
+  record.rf_presentation = present({...observation,displayed_line:"Tg: -22.71 °C"});
+  assert.equal(summary().verified_first_lines,0);
+  assert.equal(summary().verified_explained_answers,0);
+  record.rf_presentation = present();
+  record.prediction_answer_verified = false;
+  assert.equal(summary().verified_first_lines,1);
+  assert.equal(summary().verified_explained_answers,0);
+  record.prediction_answer_verified = true;
+  record.prediction_recovery = true;
+  record.rf_presentation = present();
+  assert.equal(summary().verified_cards,1);
+  assert.equal(summary().verified_first_lines,0);
+  assert.equal(summary().visible_explanations,0);
+  assert.equal(read().verified_stop_confirmed_ms.observed,0);
+  owner.prediction_verified = false;
+  assert.equal(summary().verified_cards,0);
+});
+
+test("RF card acceptance requires a real partial explanation from every owner, independent of first text and stop", () => {
+  const {record,owner} = remoteModelTurn(true);
+  const tags = [..."abcdefghijklmnopqrst"];
+  const ledger = {provider:"deepseek-api", per_owner:Object.fromEntries(tags.map(tag => [tag,owner]))};
+  const accounts = tags.map(tag => ({...record,tag,rf_presentation:{
+    card_epoch_ms:110, card_confirmed_epoch_ms:111, first_line_epoch_ms:134,
+    explanation_epoch_ms:144, explanation_matches:true, explanation_streamed:true,
+  }}));
+  const read = () => modelDeliveryMetrics(tags,accounts,ledger);
+  const acceptance = delivery => modelWaveAcceptance(tags.length,true,{all_observed:true},predictionPresentationSummary(delivery));
+  const baseline = read();
+  assert.equal(acceptance(baseline).passed,true);
+  const last = accounts.at(-1).rf_presentation;
+  last.explanation_streamed = false; // This owner's live text ended after the temperature line.
+  last.explanation_epoch_ms = record.final_visible_epoch_ms;
+  const finalOnly = read();
+  assert.equal(predictionPresentationSummary(finalOnly).verified_explained_answers,20);
+  assert.equal(predictionPresentationSummary(finalOnly).streamed_explanations,19);
+  assert.equal(acceptance(finalOnly).rf_explanation_streaming_verified,false);
+  assert.equal(acceptance(finalOnly).rf_presentation_verified,false);
+  assert.equal(acceptance(finalOnly).passed,false);
+  assert.equal(acceptance(finalOnly).streaming_verified,true);
+  assert.deepEqual(finalOnly.first_visible_ms,baseline.first_visible_ms);
+  assert.deepEqual(finalOnly.verified_stop_confirmed_ms,baseline.verified_stop_confirmed_ms);
+  last.explanation_streamed = true;
+  assert.equal(acceptance(read()).passed,false); // A final-only timestamp cannot support a partial.
+  last.explanation_epoch_ms = 144;
+  last.explanation_matches = false;
+  assert.equal(acceptance(read()).rf_explanation_streaming_verified,false);
+});
+
+test("missing RF evidence stays in each 20-account denominator", () => {
+  const {record,owner} = remoteModelTurn(true);
+  const tags = [..."abcdefghijklmnopqrst"];
+  const ledger = {provider:"deepseek-api", per_owner:Object.fromEntries(tags.map(tag => [tag,owner]))};
+  const accounts = tags.map((tag,i) => ({...record,tag,rf_presentation:i<19 ? {
+    card_epoch_ms:110+i, card_confirmed_epoch_ms:111+i, first_line_epoch_ms:134,
+    explanation_epoch_ms:144, explanation_matches:true,
+  } : {}}));
+  const read = () => modelDeliveryMetrics(tags,accounts,ledger).prediction_timings;
+  assert.equal(read().submit_to_card_ms.p95_ms,28);
+  accounts[18].rf_presentation = {};
+  assert.equal(read().submit_to_card_ms.p95_ms,null);
+  assert.equal(read().submit_to_explanation_complete_ms.p95_ms,null);
 });

@@ -8,7 +8,9 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer,
-  modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence, waveDrained } from "./openscience_model_queue_status.mjs";
+  modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence, waveDrained,
+  predictionPresentationSummary } from "./openscience_model_queue_status.mjs";
+import { observePredictionCard, predictionPresentation } from "./openscience_prediction_visibility.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -25,12 +27,15 @@ const { values } = parseArgs({
     "gate-prefix": { type: "string" },
     preflight: { type: "boolean", default: false },
     deepseek: { type: "boolean", default: false },
+    "rf-card": { type: "boolean", default: false },
     workload: { type: "string", default: "short" },
     "cancel-check": { type: "boolean", default: false },
   },
 });
 const remote = values.deepseek;
 const rf = values.workload === "rf";
+const rfCard = values["rf-card"];
+assert.ok(!rfCard || (remote && rf), "--rf-card requires --deepseek --workload rf");
 assert.ok((remote ? ["short", "rf"] : ["short", "mixed"]).includes(values.workload));
 const state = resolve(values.state),
   output = values.output;
@@ -252,6 +257,7 @@ async function prepare(member, i) {
     await f.waitForFunction((s) => location.pathname === "/chat/" + s, session, { timeout: 20000 });
     const workload = rf ? predictionWorkload(tag) : modelWorkload(tag, values.workload);
     await f.evaluate(observeModelAnswer, {session, readablePattern: workload.readablePattern});
+    if (rfCard) await f.evaluate(observePredictionCard, session);
     const secret = await readFile(
       resolve(stack.registry, bindings[member.user_id].workspace_id, "secret/token"),
     );
@@ -336,7 +342,7 @@ async function submit(a, t0) {
 async function history(a) {
   return a.f
     .evaluate(
-      async ({ path, question, model, remote, rf }) => {
+      async ({ path, question, model, remote, rf, rfCard }) => {
         const r = await fetch(path, { signal: AbortSignal.timeout(45000) });
         if (!r.ok) return { history_http: r.status };
         const messages = await r.json(),
@@ -395,10 +401,13 @@ async function history(a) {
         const finalVisible = renderedMatches && matches.length === 1 ? matches[0].last_text_epoch_ms : null;
         const first = ownTurns.map(item => item.first).filter(Number.isFinite);
         const readable = ownTurns.map(item => item.readable).filter(Number.isFinite);
+        const render = matches.length === 1 ? matches[0].text : "";
         return {
           measured_text: text,
           measured_turn: turn,
-          measured_render: matches.length === 1 ? matches[0].text : "",
+          measured_render: render,
+          measured_presentation: rfCard && tools.length === 1 && tools[0].messageID === assistants[0]?.info.id
+            ? window.__npLocalModelObservation?.prediction?.snapshot(turn, last?.info.id, tools[0], text, render) : null,
           measured_tool: rf && tools.length === 1 ? tools[0] : null,
           ...(rf && {prediction_recovery: Boolean(last?.parts.some(p => p.metadata?.nexpolyPredictionRecovery))}),
           rendered_matches: renderedMatches,
@@ -432,9 +441,9 @@ async function history(a) {
           terminal_epoch_ms: finished ?? null,
         };
       },
-      { path: route(a), question: a.question, model: stack.model_id, remote, rf },
+      { path: route(a), question: a.question, model: stack.model_id, remote, rf, rfCard },
     )
-    .then(({measured_text, measured_turn, measured_render, measured_tool, ...evidence}) => {
+    .then(({measured_text, measured_turn, measured_render, measured_tool, measured_presentation, ...evidence}) => {
       if (typeof measured_text !== "string") return evidence;
       a.turn = measured_turn;
       if (rf) {
@@ -443,6 +452,8 @@ async function history(a) {
         evidence.prediction_answer_verified = Boolean(prediction?.matched);
         evidence.tool_start_epoch_ms = prediction?.start ?? null;
         evidence.tool_end_epoch_ms = prediction?.end ?? null;
+        if (rfCard) evidence.rf_presentation = predictionPresentation(measured_presentation, prediction,
+          a.smiles, measured_text, evidence);
         evidence.rendered_matches &&= evidence.prediction_answer_verified;
       }
       return {...evidence, valid_answer: evidence.valid_answer &&
@@ -643,6 +654,7 @@ try {
       const post = submissions.get(a.tag);
       const verdict = modelVerdict(r, post);
       return {
+        ...(rfCard && {workload_case: "rf", rf_presentation: {}}),
         ...post,
         ...r,
         verdict,
@@ -752,6 +764,7 @@ try {
     if (rf) {
       const owners = Object.values(capture.ledger.per_owner);
       capture.summary.prediction = {
+        ...(rfCard && predictionPresentationSummary(delivery)),
         verified_tools: owners.filter(o => o.prediction_verified).length,
         matching_visible_answers: verdicts.filter(r => r.prediction_answer_verified).length,
         recovered_answers: verdicts.filter(r => r.prediction_recovery).length,
@@ -774,7 +787,8 @@ try {
     (!remote || (delivery.foreground_queue_only_ms.observed === ownerCount &&
       delivery.foreground_recheck_ms.observed === ownerCount && delivery.foreground_worker_first_text_ms.observed === ownerCount &&
       !capture.ledger.states.reserved && !capture.ledger.states.estimated));
-  capture.acceptance = modelWaveAcceptance(ownerCount, capture.summary.all_verified, capture.summary.streaming);
+  capture.acceptance = modelWaveAcceptance(ownerCount, capture.summary.all_verified, capture.summary.streaming,
+    rfCard ? capture.summary.prediction : undefined);
   if (values["cancel-check"]) {
     const tag = capture.cancel.tag;
     const stopped = capture.ledger.per_owner[tag]?.rows.find(

@@ -11,7 +11,7 @@ import sqlite3
 import time
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import StreamingResponse
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -57,6 +57,11 @@ class ExternalGenerate(ExternalPrompt):
     turn_expires_ms: int = Field(gt=0, le=2**53 - 1, strict=True)
 
 
+class PrepareConnection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+
+
 def payload_and_reservation(body):
     payload = {"model": DEEPSEEK_MODEL, "messages": body.messages, "max_tokens": body.max_output,
                "stream": True, "stream_options": {"include_usage": True}}
@@ -76,6 +81,7 @@ def payload_and_reservation(body):
 
 def create_app(*, transport=None):
     timed = os.environ.get("M4_DEEPSEEK_TIMING") == "1"
+    prepare = os.environ.get("M4_DEEPSEEK_PREPARE") == "1"
     key = Path(os.environ["M4_DEEPSEEK_KEY_FILE"]).read_text().strip()
     if not key or any(not 33 <= ord(ch) <= 126 for ch in key):
         raise ValueError("Invalid DeepSeek worker credential")
@@ -92,6 +98,58 @@ def create_app(*, transport=None):
             request_id TEXT PRIMARY KEY REFERENCES receipts(request_id),
             upstream_request_id TEXT NOT NULL UNIQUE, model TEXT NOT NULL)""")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def connection():
+        return httpx.AsyncClient(
+            base_url=ORIGIN, transport=transport or httpx.AsyncHTTPTransport(uds=SOCKET, retries=0),
+            timeout=httpx.Timeout(265, connect=5), trust_env=False, follow_redirects=False,
+        )
+
+    # One short-lived connection per admission. No shared cookies or credentials.
+    pending = {}
+
+    def expire(rid):
+        item = pending.pop(rid, None)
+        if item:
+            asyncio.create_task(item[0].aclose())
+
+    if prepare:
+        @app.post("/prepare")
+        async def prepare_connection(body: PrepareConnection):
+            rid = body.request_id
+            if rid in pending or len(pending) >= 64:
+                raise HTTPException(503, "Busy preparing a connection")
+            for attempt in (1, 2):
+                started = time.monotonic_ns()
+                client = connection()
+                keep = False
+                status = error = None
+                try:
+                    # The pinned gateway returns 405 to HEAD /models and keeps
+                    # HTTP/1.1 open. This tests the far side of CONNECT without
+                    # an API key, inference body or chargeable operation.
+                    async with asyncio.timeout(2.5):
+                        response = await client.head("models")
+                    status = response.status_code
+                    if status not in (200, 401, 403, 405) or response.headers.get("connection", "").lower() == "close":
+                        raise HTTPException(503, "Gateway unavailable before submission")
+                    if rid in pending or len(pending) >= 64:
+                        raise HTTPException(503, "Admission no longer available")
+                    client.cookies.clear()
+                    timer = asyncio.get_running_loop().call_later(4, expire, rid)
+                    pending[rid] = (client, timer)
+                    keep = True
+                    return Response(status_code=204)
+                except (TimeoutError, httpx.TransportError) as exc:
+                    error = type(exc).__name__
+                finally:
+                    if not keep:
+                        await client.aclose()
+                    if timed:
+                        LOG.info("%s", json.dumps(dict(event="deepseek_prepare", request=fingerprint(str(rid)),
+                            attempt=attempt, status=status, error=error, ready=keep,
+                            elapsed_ms=(time.monotonic_ns()-started)//1_000_000), separators=(",", ":")))
+            raise HTTPException(503, "No gateway connection before submission")
 
     @app.post("/receipts")
     def receipts(query: ReceiptQuery):
@@ -110,11 +168,14 @@ def create_app(*, transport=None):
         payload, ceiling = payload_and_reservation(body)
         if body.turn_expires_ms <= time.time_ns() // 1_000_000:
             raise HTTPException(412, "Model turn expired before worker admission")
-        client = httpx.AsyncClient(
-            base_url=ORIGIN, headers={"Authorization": "Bearer " + key},
-            transport=transport or httpx.AsyncHTTPTransport(uds=SOCKET, retries=0),
-            timeout=httpx.Timeout(265, connect=5), trust_env=False, follow_redirects=False,
-        )
+        if prepare:
+            item = pending.pop(body.request_id, None)
+            if item is None:
+                raise HTTPException(412, "Connection preparation expired")
+            client, timer = item
+            timer.cancel()
+        else:
+            client = connection()
         started = time.monotonic_ns()
         request = fingerprint(str(body.request_id))
         status = first_text_ms = rid = finish = None
@@ -130,15 +191,27 @@ def create_app(*, transport=None):
                     "at_ms": time.time_ns() // 1_000_000, "elapsed_ms": elapsed(), **fields,
                 }, separators=(",", ":")))
 
+        phases = {}
+
+        async def trace(phase, _info):
+            if phase in {"connection.connect_unix_socket.started", "http11.send_request_headers.started",
+                         "http11.send_request_body.complete", "http11.receive_response_headers.complete"}:
+                phases[phase] = elapsed()
+
         def end(error):
             record("end", status=status, first_text_ms=first_text_ms,
                    finish=finish if finish in ("stop", "length", "tool_calls") else None,
                    done=done, receipt=receipt, error=error,
+                   **({"phases_ms": phases} if prepare else {}),
                    upstream_fingerprint=fingerprint(rid) if rid is not None else None)
 
         record("start")
         try:
-            upstream = await client.send(client.build_request("POST", "chat/completions", json=payload), stream=True)
+            post = client.build_request("POST", "chat/completions", json=payload,
+                                        headers={"Authorization": "Bearer " + key})
+            if prepare and timed:
+                post.extensions["trace"] = trace
+            upstream = await client.send(post, stream=True)
             status = upstream.status_code
             if upstream.status_code != 200:
                 await upstream.aclose()
@@ -146,6 +219,8 @@ def create_app(*, transport=None):
                     raise HTTPException(429, "DeepSeek upstream rate limit reached")
                 raise HTTPException(502, "DeepSeek upstream rejected inference")
         except BaseException as exc:
+            if prepare:
+                phases["failed"] = elapsed()
             end(error_kind(exc))
             await client.aclose()
             if isinstance(exc, httpx.ConnectError):

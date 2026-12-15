@@ -132,7 +132,7 @@ export function createPredictionRecovery() {
   return recover;
 }
 
-export async function toolsForTurn(input, jsonSchema) {
+export async function toolsForTurn(input, jsonSchema, predictionCard = false) {
   const session = input.session.id,
     turn = input.processor.message.parentID;
   const entry = turns.get(session + "/" + turn);
@@ -165,6 +165,17 @@ export async function toolsForTurn(input, jsonSchema) {
         if (name === predict && ["m4local", "m4local-responses"].includes(input.processor.message.providerID)) {
           const reply = predictionReply(args, result);
           if (reply) predictionReplies.set(input.processor, { ...reply, call: opts.toolCallId, args });
+          // The native tool wrapper persists metadata separately from output
+          // and model content. Only an authenticated, successful Tg call can
+          // mark a completed part for display while the next step streams.
+          const tg = "Glass transition temperature";
+          if (predictionCard && reply && args.properties.length === 1 && args.properties[0] === tg &&
+              reply.data.units[tg] === "°C" && typeof args.smiles === "string" && args.smiles.trim()) {
+            result.metadata = { ...result.metadata, nexpolyTg: {
+              session, turn, message: input.processor.message.id, call: opts.toolCallId,
+              smiles: args.smiles, celsius: reply.data.predictions[tg],
+            } };
+          }
         }
         return result;
       },

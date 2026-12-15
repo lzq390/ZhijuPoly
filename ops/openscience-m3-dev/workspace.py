@@ -274,10 +274,11 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
                     "    await Session.touch(input.sessionID)\n\n    // this is backwards",
                     "    rememberTurn(input.sessionID, message.info.id)\n    await Session.touch(input.sessionID)\n\n    // this is backwards",
                 )
+                prediction_card = ", true" if m4 and queued_model and model_id == "deepseek-v4-flash-agent" else ""
                 source = anchor(
                     source,
                     "const mcp = await MCP.tools(input.session.id)",
-                    "const mcp = { ...await MCP.tools(input.session.id), ...await toolsForTurn(input, jsonSchema) }",
+                    "const mcp = { ...await MCP.tools(input.session.id), ...await toolsForTurn(input, jsonSchema" + prediction_card + ") }",
                 )
                 source = anchor(
                     source,

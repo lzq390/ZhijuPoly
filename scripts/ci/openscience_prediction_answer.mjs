@@ -95,6 +95,11 @@ function withoutMaterial(text, expectedSmiles) {
 
 export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles) {
   assert.equal(finish, "stop", "Prediction answer did not finish normally");
+  return readPredictionReading(source, nativeValue, expectedSmiles);
+}
+
+// An independently visible reading does not certify a completed model answer.
+export function readPredictionReading(source, nativeValue, expectedSmiles) {
   assert.ok(Number.isFinite(nativeValue), "Missing numeric native prediction");
   let text = source.normalize("NFKC").replaceAll("−", "-");
   assert.doesNotMatch(text, /[{}]|```|<\/?tool[\s_>]|capability_gateway_|query_time_ms/i, "Prediction answer echoed the tool protocol");

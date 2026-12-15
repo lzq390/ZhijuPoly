@@ -56,9 +56,18 @@ export function cancellationTimingVerified(slots, releaseMs, nextStartMs) {
     (slots > 1 || nextStartMs >= 0);
 }
 
-export function modelWaveAcceptance(planned, deliveryVerified, streaming) {
-  return {passed: deliveryVerified && (!streaming || streaming.all_observed),
+export function modelWaveAcceptance(planned, deliveryVerified, streaming, rfPresentation) {
+  const result = {passed: deliveryVerified && (!streaming || streaming.all_observed),
     required_owners: planned, delivery_verified: deliveryVerified, streaming_verified: streaming?.all_observed ?? null};
+  if (rfPresentation !== undefined) {
+    // A streaming temperature line alone does not show that the explanation streamed.
+    result.rf_explanation_streaming_verified = rfPresentation.streamed_explanations === planned;
+    result.rf_presentation_verified = rfPresentation.verified_cards === planned &&
+      rfPresentation.cards_before_explanation === planned && rfPresentation.verified_explained_answers === planned &&
+      result.rf_explanation_streaming_verified;
+    result.passed &&= result.rf_presentation_verified;
+  }
+  return result;
 }
 
 // A waiting title may not have a PG reservation yet. Require a quiet interval
@@ -119,6 +128,7 @@ export function observeModelAnswer(target) {
         turn.readable ??= time;
       }
       if (element.matches(final)) {
+        seen.prediction?.sample(id, text, time, false);
         presentation.visible_final_text = true;
         turn.summaryFirst ??= time;
         if (turn.text !== text) {
@@ -126,6 +136,7 @@ export function observeModelAnswer(target) {
           turn.last_text_epoch_ms = time;
         }
       } else if (element.matches(live)) {
+        seen.prediction?.sample(id, text, time, true);
         presentation.visible_streaming_text = true;
         if (turn.liveFirst == null) {
           turn.liveFirst = time;
@@ -186,14 +197,47 @@ function deepseekEvidence(owner, prediction) {
   }};
 }
 
-function predictionTimings(owner, record) {
+function predictionTimings(owner, record, confirmed) {
   const elapsed = (end, start) => Number.isFinite(end) && Number.isFinite(start) && end >= start ? end - start : null;
+  const presentation = owner?.prediction_verified ? record.rf_presentation : null;
+  const card = presentation?.card_epoch_ms;
+  const explanation = presentation?.explanation_epoch_ms;
+  const verified = presentation?.explanation_matches && Number.isFinite(presentation.first_line_epoch_ms) &&
+    explanation >= presentation.first_line_epoch_ms && record.final_visible_epoch_ms >= explanation;
   return {
     submit_to_tool_ms: elapsed(record.tool_start_epoch_ms, record.start_ms),
     tool_ms: elapsed(record.tool_end_epoch_ms, record.tool_start_epoch_ms),
     tool_to_answer_ms: elapsed(record.final_visible_epoch_ms, record.tool_end_epoch_ms),
     native_queue_ms: owner?.prediction_timings?.queue_wait_ms ?? null,
     native_execution_ms: owner?.prediction_timings?.execution_ms ?? null,
+    ...(record.rf_presentation && {
+      submit_to_card_ms: elapsed(card, record.start_ms),
+      submit_to_card_confirmation_ms: elapsed(presentation?.card_confirmed_epoch_ms, record.start_ms),
+      tool_to_card_ms: elapsed(card, record.tool_end_epoch_ms),
+      submit_to_first_line_ms: elapsed(presentation?.first_line_epoch_ms, record.start_ms),
+      submit_to_explanation_ms: elapsed(explanation, record.start_ms),
+      card_to_explanation_ms: elapsed(explanation, card),
+      submit_to_streamed_explanation_ms: presentation?.explanation_streamed && presentation.explanation_matches &&
+        !record.prediction_recovery && explanation < record.final_visible_epoch_ms
+        ? elapsed(explanation, record.start_ms) : null,
+      submit_to_explanation_final_visible_ms: presentation?.explanation_matches
+        ? elapsed(record.final_visible_epoch_ms, record.start_ms) : null,
+      submit_to_explanation_complete_ms: verified ? confirmed : null,
+    }),
+  };
+}
+
+export function predictionPresentationSummary(delivery) {
+  const {prediction_timings: times, accounts} = delivery;
+  return {
+    verified_cards: times.submit_to_card_ms.observed,
+    cards_before_model_text: accounts.filter(r => r.prediction_timings?.submit_to_card_ms != null &&
+      r.prediction_timings.submit_to_card_ms < r.first_visible_ms).length,
+    cards_before_explanation: accounts.filter(r => r.prediction_timings?.card_to_explanation_ms > 0).length,
+    verified_first_lines: times.submit_to_first_line_ms.observed,
+    visible_explanations: times.submit_to_explanation_ms.observed,
+    streamed_explanations: times.submit_to_streamed_explanation_ms.observed,
+    verified_explained_answers: times.submit_to_explanation_complete_ms.observed,
   };
 }
 
@@ -217,7 +261,8 @@ export function modelDeliveryMetrics(tags, accounts, ledger) {
     const correct = r.http === 200 && r.history_http === 200 && r.user_messages === 1 &&
       r.assistant_messages === (prediction ? 2 : 1) && r.finish === "stop" && r.valid_answer === true &&
       (prediction ? Boolean(remote && r.prediction_answer_verified) : r.plain_answer_format === true);
-    const verified = correct && (remote?.verified ?? (actual && physical.worker_eos === true && physical.worker_cancelled === false));
+    const verified = correct && !(r.rf_presentation && r.prediction_recovery) &&
+      (remote?.verified ?? (actual && physical.worker_eos === true && physical.worker_cancelled === false));
     const confirmed = verified && visible !== null && visible >= 0 &&
       Number.isFinite(r.terminal_epoch_ms) && r.terminal_epoch_ms >= r.start_ms
       ? Math.max(visible, r.terminal_epoch_ms - r.start_ms) : null;
@@ -230,7 +275,7 @@ export function modelDeliveryMetrics(tags, accounts, ledger) {
       foreground_worker_first_text_ms: physical?.worker_first_text_ms ?? null,
       foreground_worker_ms: timed ? physical.worker_elapsed_ms ?? null : null,
       ...remote?.metrics,
-      ...(remote && prediction && {prediction_timings: predictionTimings(owner, r)})};
+      ...(remote && prediction && {prediction_timings: predictionTimings(owner, r, confirmed)})};
   });
   const remote = ledger.provider === "deepseek-api";
   const prediction = rows.find(row => row.prediction_timings)?.prediction_timings;

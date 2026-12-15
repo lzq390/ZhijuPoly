@@ -92,3 +92,68 @@ test("a collapsed turn records its first visible partial separately from the fin
     await browser.close();
   }
 });
+
+test("an RF card must expose its own turn's value and unit before explanation streaming", async () => {
+  const {observePredictionCard, predictionPresentation} = await import("../ci/openscience_prediction_visibility.mjs");
+  const {predictionCard} = await import("../../ops/openscience-m4-dev/workspace-ui.mjs");
+  const browser = await chromium.launch({headless:true});
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.fulfill({contentType:"text/html",body:'<main data-message-id="turn"></main>'}));
+    await page.goto("http://fixture.test/chat/measured");
+    await page.addScriptTag({content: "window.makeCard = " + predictionCard.toString()});
+    await page.evaluate(observeModelAnswer, "measured");
+    await page.evaluate(observePredictionCard, "measured");
+    const text = "Tg: -22.70 °C\n\nThe polymer softens around this temperature.";
+    await page.evaluate(text => {
+      const seen = window.__npLocalModelObservation;
+      seen.armed = true;
+      const tool = {callID:"call",messageID:"tool",sessionID:"measured"};
+      window.read = (overrides = {}) => seen.prediction.snapshot("turn", "last", {...tool,...overrides},
+        text, document.querySelector('[data-slot="session-turn-markdown"]')?.innerText ?? "");
+      const card = window.makeCard({turn:"turn", message:"tool", call:"call", smiles:"*CC*",
+        property:"Glass transition temperature", value:"-22.70", unit:"°C"}, "en");
+      window.unit = card.querySelector('[data-slot="prediction-unit"]');
+      window.unit.style.opacity = "0";
+      document.querySelector("main").append(card);
+    }, text);
+    const settled = () => page.evaluate(() => new Promise(done =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done(window.read().card)))));
+    assert.equal(await settled(), null);
+    await page.evaluate(() => {window.unit.style.opacity = "1"; window.unit.style.position = "fixed"; window.unit.style.left = "-300px";});
+    assert.equal(await settled(), null);
+    await page.evaluate(() => {window.unit.style.position = ""; window.unit.style.left = "";});
+    const reading = await settled();
+    assert.ok(reading.confirmed >= reading.first);
+    assert.equal(await page.evaluate(() => window.__npLocalModelObservation.first), null);
+    for (const other of [{callID:"other"}, {messageID:"other"}, {sessionID:"other"}])
+      assert.equal(await page.evaluate(other => window.read(other).card, other), null);
+    await page.evaluate(() => {
+      const node = document.createElement("div");
+      node.dataset.slot = "session-turn-streaming-answer";
+      node.textContent = "Tg: -22.70 °C";
+      document.querySelector("main").append(node);
+    });
+    const line = await page.evaluate(() => window.read());
+    assert.ok(line.line_at >= reading.confirmed);
+    assert.equal(line.explanation_at, undefined);
+    await page.evaluate(() => {document.querySelector("main > div").textContent += "\n\nThe polymer";});
+    const partial = await page.evaluate(() => window.read());
+    assert.ok(partial.partial && partial.explanation_at >= line.line_at);
+    await page.waitForFunction(time => Date.now() > time, partial.explanation_at);
+    await page.evaluate(text => {
+      const node = document.querySelector("main > div");
+      node.dataset.slot = "session-turn-markdown";
+      node.textContent = text.replace("\n\n"," ");
+    }, text);
+    const {observation,final} = await page.evaluate(() => ({observation:window.read(),
+      final:window.__npLocalModelObservation.turns.get("turn").last_text_epoch_ms}));
+    const proof = predictionPresentation(observation, {tg_c:-22.698,end:reading.first-1},
+      "*CC*", text, {final_visible_epoch_ms:final});
+    assert.deepEqual(proof, {card_epoch_ms:reading.first, card_confirmed_epoch_ms:reading.confirmed,
+      first_line_epoch_ms:line.line_at, explanation_epoch_ms:partial.explanation_at,
+      explanation_matches:true, explanation_streamed:true});
+  } finally {
+    await browser.close();
+  }
+});

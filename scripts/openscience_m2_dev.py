@@ -1003,6 +1003,9 @@ def run_stack(args, stack):
                     env["M4_DEEPSEEK_DAILY_BUDGET"] = str(args.m4_deepseek_daily_budget)
                 m4_config.update(deepseek_capacity_file=str(capacity_file), stream_answers=True)
                 worker_args += ["-e", "M4_DEEPSEEK_TIMING=1"]
+                if os.environ.get("OPENSCIENCE_M4_DEEPSEEK_PROXY"):
+                    env["M4_DEEPSEEK_PREPARE"] = "1"
+                    worker_args += ["-e", "M4_DEEPSEEK_PREPARE=1"]
         else:
             worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
             worker_module = "app.auth.openscience_m4_provider:create_app"
