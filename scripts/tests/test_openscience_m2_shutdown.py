@@ -17,6 +17,21 @@ import openscience_per_user_dev as manager
 
 
 class PostgresCapacityTrialTest(TestCase):
+    def test_rf_pool_is_opt_in_and_limited_to_the_twenty_owner_gateway(self):
+        with patch.dict(stack.os.environ, {}, clear=True):
+            self.assertIsNone(stack.capacity_rf_slots("deploy-m6", True, "gateway"))
+            for raw in ("", "1", "9", "8.0", " 8", "08", "-1"):
+                stack.os.environ["OPENSCIENCE_M6_RF_SLOTS"] = raw
+                with self.assertRaises(ValueError):
+                    stack.capacity_rf_slots("deploy-m6", True, "gateway")
+            for slots in range(2, 9):
+                stack.os.environ["OPENSCIENCE_M6_RF_SLOTS"] = str(slots)
+                self.assertEqual(stack.capacity_rf_slots("deploy-m6", True, "gateway"), slots)
+            for args in (("dev", True, "gateway"), ("deploy-m6", False, "gateway"),
+                         ("deploy-m6", True, None)):
+                with self.assertRaises(ValueError):
+                    stack.capacity_rf_slots(*args)
+
     def test_authority_pool_is_pinned_and_scoped_to_the_deepseek_station(self):
         with TemporaryDirectory() as tmp:
             wheel = Path(tmp).resolve() / "pool.whl"

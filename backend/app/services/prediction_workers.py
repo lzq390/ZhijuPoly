@@ -1,4 +1,4 @@
-"""Optional process isolation for RF arithmetic on the portal's two CPU slots."""
+"""Bounded, preloaded RF processes. Each API owns its local CPU budget."""
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
@@ -7,6 +7,18 @@ from multiprocessing import get_context
 from os import environ, getpid
 from pathlib import Path
 from threading import Lock
+
+
+def numeric_processes() -> int:
+    count = int(environ.get("RF_PREDICTION_NUMERIC_PROCESSES", "0"))
+    if not 0 <= count <= 8:
+        raise ValueError("RF_PREDICTION_NUMERIC_PROCESSES must be between 0 and 8")
+    return count
+
+
+def execution_slots() -> int:
+    # With no process pool, keep the legacy in-process admission limit.
+    return numeric_processes() or 2
 
 
 def _initialize(model_dir: Path, barrier) -> None:
@@ -70,9 +82,7 @@ workers: NumericWorkers | None = None
 
 def start(model_dir: Path) -> None:
     global workers
-    count = int(environ.get("RF_PREDICTION_NUMERIC_PROCESSES", "0"))
-    if count not in (0, 1, 2):
-        raise ValueError("RF_PREDICTION_NUMERIC_PROCESSES must be 0, 1 or 2")
+    count = numeric_processes()
     if count:
         pool = NumericWorkers(count, model_dir)
         pool.start()

@@ -27,8 +27,8 @@ const ordered = (value) =>
       : value;
 const deny = (status, message) => Object.assign(Error(message), { status });
 
-// Capacity candidates share two native CPU slots and admit one request per owner.
-function candidatePredictionQueue(maxOwners) {
+// A slot covers the full dispatch, including final delivery authorization.
+function candidatePredictionQueue(maxOwners, slots) {
   const owners = new Set(), waiting = [];
   let active = 0;
   return async (owner, signal, dispatch) => {
@@ -55,7 +55,7 @@ function candidatePredictionQueue(maxOwners) {
           reject(error);
         }
         const cancelled = () => remove(deny(409, "prediction_cancelled"));
-        if (active < 2) return enter();
+        if (active < slots) return enter();
         waiting.push(enter);
         signal.addEventListener("abort", cancelled, { once: true });
         timer = setTimeout(() => remove(deny(429, "prediction_queue_timeout")), 20_000);
@@ -96,14 +96,20 @@ async function unix(socketPath, method, path, headers, payload) {
     throw deny(r.statusCode >= 400 && r.statusCode < 500 ? r.statusCode : 503, "tool_upstream_refused");
   return JSON.parse(raw);
 }
-export async function toolRouter(config, auth, validate, services = null, { capacityFive = false, predictionOwners = capacityFive ? 5 : 0 } = {}) {
+export async function toolRouter(config, auth, validate, services = null, {
+  capacityFive = false, predictionOwners = capacityFive ? 5 : 0, predictionSlots,
+} = {}) {
+  if (![0, 5, 10, 20].includes(predictionOwners)) throw Error("Invalid prediction capacity");
+  if (predictionSlots !== undefined && (predictionOwners !== 20 || !config.gateway_socket ||
+      !Number.isInteger(predictionSlots) || predictionSlots < 2 || predictionSlots > 8))
+    throw Error("Invalid twenty-owner RF slots");
+  const slots = predictionSlots ?? 2;
   const ingress = config.gateway_socket ? (await readFile(config.ingress_file, "utf8")).trim() : null;
   const adapters = config.adapters ? await connectAdapters(config.adapters, unix) : null;
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
-  if (![0, 5, 10, 20].includes(predictionOwners)) throw Error("Invalid prediction capacity");
-  const schedulePrediction = predictionOwners ? candidatePredictionQueue(predictionOwners) : null;
+  const schedulePrediction = predictionOwners ? candidatePredictionQueue(predictionOwners, slots) : null;
   const gc = () => {
     for (const [k, t] of turns)
       if (t.until <= Date.now()) {
@@ -252,23 +258,46 @@ export async function toolRouter(config, auth, validate, services = null, { capa
       function connected() {
         if (signal.aborted || res.destroyed || t.page.clientClosed) throw deny(409, "prediction_cancelled");
       }
+      // Match the native operation by fingerprint, without logging the identity,
+      // workspace, material, model output or any delegation credentials.
+      const timing = predictionOwners === 20 ? {arrived: performance.now()} : null;
+      let status = 200;
       try {
         connected();
         return await schedulePrediction(user, signal, async () => {
+          if (timing) timing.acquired = performance.now();
           await original(t);
           connected();
           if (op.dispatched) throw deny(409, "prediction_already_dispatched");
           op.dispatched = true;
-          return nativeCall(t, op, data, hash, connected);
+          return nativeCall(t, op, data, hash, connected, timing);
         });
+      } catch (error) {
+        status = error.status || 503;
+        throw error;
       } finally {
         t.page.active.delete(controller);
         res.removeListener("close", cancel);
+        if (timing) {
+          const end = performance.now();
+          const ms = (a, b) => a === undefined || b === undefined ? null : Math.round((b - a) * 1000) / 1000;
+          console.info(JSON.stringify({
+            event: "rf_prediction", request: sha(op.id).slice(0, 16), at_ms: Date.now(), slots, status,
+            queue_wait_ms: ms(timing.arrived, timing.acquired ?? end),
+            dispatch_ms: ms(timing.acquired, end),
+            recheck_ms: ms(timing.acquired, timing.issue),
+            delegation_ms: ms(timing.issue, timing.granted),
+            pre_send_check_ms: ms(timing.granted, timing.send),
+            mcp_ms: ms(timing.send, timing.received),
+            delivery_check_ms: ms(timing.received, end),
+          }));
+        }
       }
     }
     return nativeCall(t, op, data, hash);
   }
-  async function nativeCall(t, op, data, hash, connected) {
+  async function nativeCall(t, op, data, hash, connected, timing) {
+    if (timing) timing.issue = performance.now();
     const grant = await auth("delegations", {
       agent_session: t.page.grant,
       operation_id: op.id,
@@ -283,17 +312,20 @@ export async function toolRouter(config, auth, validate, services = null, { capa
       ...(["dft_job_status", "dft_job_result"].includes(data.tool) ? { job_id: data.arguments.job_id } : {}),
     });
     if (connected) {
+      if (timing) timing.granted = performance.now();
       // Delegation is asynchronous. Recheck the original login, workspace
       // generation, cancellation and transport immediately before delivery.
       await original(t);
       connected();
       if (Date.now() >= grant.valid_until * 1000) throw deny(401, "tool_lease_expired");
     }
+    if (timing) timing.send = performance.now();
     const result = await mcp(
       "tools/call",
       { name: data.tool, arguments: data.arguments },
       grant.operation_token,
     );
+    if (timing) timing.received = performance.now();
     await original(t);
     if (Date.now() >= grant.valid_until * 1000) throw deny(401, "tool_lease_expired");
     return result;

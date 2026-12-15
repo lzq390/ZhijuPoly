@@ -12,6 +12,8 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 
+from app.services.prediction_workers import execution_slots
+
 
 @dataclass(eq=False)
 class Ticket:
@@ -121,7 +123,7 @@ def configured_queue() -> PredictionQueue | None:
     timeout = float(getenv("RF_PREDICTION_QUEUE_TIMEOUT_SECONDS", "30"))
     if not 0 <= capacity <= 64 or not 0 < timeout <= 300:
         raise ValueError("Invalid RF prediction queue capacity or timeout")
-    return PredictionQueue(capacity, timeout) if capacity else None
+    return PredictionQueue(capacity, timeout, workers=execution_slots()) if capacity else None
 
 
 prediction_queue = configured_queue()

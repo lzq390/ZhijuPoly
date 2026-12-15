@@ -158,6 +158,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
     throw Error("DeepSeek queuing requires the dedicated twenty-owner station")
   if (c.independent_entry_check && !c.m4?.deepseek_capacity_file)
     throw Error("Independent entry checks require the dedicated DeepSeek station")
+  if (c.rf_slots !== undefined && (c.capacity_twenty !== true || !c.m3?.gateway_socket))
+    throw Error("RF slots require the dedicated twenty-owner native gateway")
   const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
   let predictionOwners = 0
   if (c.environment !== "dev-m1") {
@@ -380,7 +382,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m3 || m4) {
     const { toolRouter } = await import("../openscience-m3-dev/tool-router.mjs")
-    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {predictionOwners})
+    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {predictionOwners, predictionSlots:c.rf_slots})
     if (c.m3?.adapters) ({formAdapter} = await import("../openscience-m3-dev/adapter-router.mjs"))
   }
   async function forward(req, res, url, path, page) {

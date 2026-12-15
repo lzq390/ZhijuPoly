@@ -4,13 +4,16 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from fastapi import HTTPException
 
 from app.auth.context import Identity, user_context
 from app.services import prediction_queue as rf
+from app.services import prediction_workers
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +105,86 @@ def test_predict_supports_tensile_stress_strength_model() -> None:
     assert isinstance(result["Tensile stress strength at break"], float)
 
 
+@pytest.mark.parametrize("count", [None, *range(9)])
+def test_prediction_slots_match_worker_configuration(monkeypatch, count):
+    if count is None:
+        monkeypatch.delenv("RF_PREDICTION_NUMERIC_PROCESSES", raising=False)
+    else:
+        monkeypatch.setenv("RF_PREDICTION_NUMERIC_PROCESSES", str(count))
+    slots = count or 2
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", str(20 - slots))
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_TIMEOUT_SECONDS", "30")
+    assert prediction_workers.numeric_processes() == (count or 0)
+    assert prediction_workers.execution_slots() == slots
+    queue = rf.configured_queue()
+    assert queue.workers == slots and queue.capacity == 20 - slots
+    tickets = [queue.register(str(i)) for i in range(20)]
+    assert all(t.state == "running" for t in tickets[:slots])
+    assert all(t.state == "queued" for t in tickets[slots:])
+    with pytest.raises(HTTPException, match="channel_capacity"):
+        queue.register("overflow")
+    queue.release(tickets[0])
+    assert tickets[slots].state == "running"
+    for ticket in tickets[1:]:
+        queue.release(ticket)
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", "0")
+    assert rf.configured_queue() is None
+    assert prediction_workers.execution_slots() == slots
+
+
+@pytest.mark.parametrize("invalid", ["-1", "9", "1.5"])
+def test_prediction_slots_reject_invalid_process_counts(monkeypatch, invalid):
+    monkeypatch.setenv("RF_PREDICTION_NUMERIC_PROCESSES", invalid)
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", "18")
+    for configure in (prediction_workers.numeric_processes, prediction_workers.execution_slots, rf.configured_queue):
+        with pytest.raises(ValueError):
+            configure()
+
+
+@pytest.mark.parametrize("capacity,timeout", [(-1, 30), (65, 30), (18, 0), (18, 301)])
+def test_prediction_queue_rejects_invalid_bounds(monkeypatch, capacity, timeout):
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", str(capacity))
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_TIMEOUT_SECONDS", str(timeout))
+    with pytest.raises(ValueError, match="capacity or timeout"):
+        rf.configured_queue()
+
+
+def test_single_row_matches_all_nine_serial_forests_bit_for_bit(monkeypatch):
+    assert len(predictor.PROPERTY_MODELS) == 9
+    rows = [predictor.smiles_to_features("*CC*"), predictor.smiles_to_features("CCOC"),
+            predictor._normalize_feature_vector([np.nan, np.inf, -np.inf, 1e9, -1e9] * 42)]
+    assert all(x.shape == (1, 210) and np.isfinite(x).all() for x in rows)
+    for name in predictor.PROPERTY_MODELS:
+        forest = predictor.load_model(name)
+        monkeypatch.setattr(forest, "n_jobs", 1)
+        references = [float(forest.predict(x)[0]) for x in rows]
+        # A fallback for every input would trivially match the reference.
+        monkeypatch.setattr(forest, "predict", lambda x: pytest.fail("single-row path not used"))
+        for features, expected in zip(rows, references, strict=True):
+            value = predictor._predict_single_row(forest, features)
+            assert type(value) is float and value.hex() == expected.hex(), name
+
+
+@pytest.mark.parametrize("forest,shape,fill", [
+    (False, (1, 210), 0.0), (True, (2, 210), 0.0), (True, (1, 209), 0.0), (True, (210,), 0.0),
+    (True, (1, 210), np.inf), (True, (1, 210), np.nan), (True, (1, 210), predictor.FEATURE_CLIP_ABS + 1),
+])
+def test_single_row_fallback_passes_original_input_once(monkeypatch, forest, shape, fill):
+    model = predictor.load_model("Glass transition temperature") if forest else SimpleNamespace()
+    if forest:
+        monkeypatch.setattr(model, "n_jobs", 1)
+    features = np.full(shape, fill)
+    seen = []
+
+    def ordinary_predict(x):
+        seen.append(x)
+        return np.array([12.5, -1.0])
+
+    monkeypatch.setattr(model, "predict", ordinary_predict, raising=False)
+    assert predictor._predict_single_row(model, features) == 12.5
+    assert len(seen) == 1 and seen[0] is features
+
+
 def test_fifo_per_owner_cancel_and_overflow():
     queue = rf.PredictionQueue(capacity=2, timeout=1, workers=1)
     a, b, c = [queue.register(owner) for owner in "abc"]
@@ -168,7 +251,6 @@ def test_timeout_disconnect_and_start_recheck(monkeypatch):
 
 def test_concurrent_cold_loads_share_one_model_instance(tmp_path, monkeypatch):
     from threading import Barrier
-    from types import SimpleNamespace
     path = tmp_path / predictor.PROPERTY_MODELS["Glass transition temperature"]
     path.touch()
     reached_path = Barrier(6)
@@ -194,7 +276,6 @@ def test_numeric_processes_preserve_usage_order_and_isolate_requests(monkeypatch
     from os import getpid
 
     from app.auth.context import current_identity
-    from app.services import prediction_workers
 
     pool = prediction_workers.NumericWorkers(2, predictor._get_model_dir(None))
     original_call = pool.call

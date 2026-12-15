@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from app.usage_context import usage_span
 
+import json
+import logging
+import os
 import warnings
 from pathlib import Path
 from threading import Lock
@@ -162,10 +165,32 @@ def smiles_to_features(smiles: str) -> np.ndarray:
     return _normalize_feature_vector(descriptor_values)
 
 
+def _predict_single_row(model, features: np.ndarray) -> float:
+    """Avoid building a joblib batch per property on the resident numeric process."""
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.tree import DecisionTreeRegressor
+
+    if (type(model) is not RandomForestRegressor or model.n_outputs_ != 1 or model.n_jobs != 1
+            or features.shape != (1, DESCRIPTOR_COUNT) or model.n_features_in_ != DESCRIPTOR_COUNT
+            or not model.estimators_ or not np.isfinite(features).all()
+            or np.max(np.abs(features)) > FEATURE_CLIP_ABS
+            or not all(type(t) is DecisionTreeRegressor and t.n_features_in_ == DESCRIPTOR_COUNT
+                       and t.n_outputs_ == 1 for t in model.estimators_)):
+        return float(model.predict(features)[0])
+    # The public forest predictor also validates once and passes float32 to
+    # every tree. Preserve serial float64 accumulation order, including ties.
+    row = np.ascontiguousarray(features, dtype=np.float32)
+    total = 0.0
+    for tree in model.estimators_:
+        total += float(tree.predict(row, check_input=False)[0])
+    return total / len(model.estimators_)
+
+
 def _predict_property(property_name: str, features: np.ndarray, model_dir: Path) -> tuple[float, int]:
     model = load_model(property_name, model_dir)
     started = monotonic_ns()
-    value = float(model.predict(features)[0])
+    value = (_predict_single_row(model, features) if os.getenv("RF_PREDICTION_SINGLE_ROW") == "1"
+             else float(model.predict(features)[0]))
     return value, (monotonic_ns() - started) // 1_000_000
 
 
@@ -177,7 +202,13 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
     pool = prediction_workers.workers
     if pool is not None and pool.model_dir != directory:
         pool = None
+    timed = pool is not None and os.getenv("RF_PREDICTION_TIMING") == "1"
+    if timed:
+        started = monotonic_ns()
+        model_ms = worker_ns = 0
     features = pool.call(smiles_to_features, smiles) if pool is not None else smiles_to_features(smiles)
+    if timed:
+        feature_ns = monotonic_ns() - started
     available_properties = set(get_available_properties(model_dir))
     predictions: dict[str, float] = {}
     for property_name in properties:
@@ -192,10 +223,24 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
         else:
             # Commit this property's admission before its actual numerical call; finish in the same owner context.
             with usage_span("predict") as span:
+                if timed:
+                    before_call = monotonic_ns()
                 value, elapsed_ms = pool.call(_predict_property, property_name, features, directory)
+                if timed:
+                    worker_ns += monotonic_ns() - before_call
+                    model_ms += elapsed_ms
                 span.set_metrics({"execution_ms": elapsed_ms})
                 predictions[property_name] = value
 
+    if timed:
+        # Worker wall time includes IPC and process scheduling. Never log
+        # structures, feature vectors, predictions or owner identifiers.
+        total_ns = monotonic_ns() - started
+        logging.getLogger("uvicorn.error").info(json.dumps(dict(
+            event="rf_compute", slots=pool.count, properties=len(properties),
+            feature_wall_ms=round(feature_ns / 1e6, 3), forest_wall_ms=round(worker_ns / 1e6, 3),
+            forest_compute_ms=model_ms, parent_ms=round((total_ns - feature_ns - worker_ns) / 1e6, 3),
+        ), separators=(",", ":")))
     return predictions
 
 

@@ -469,6 +469,18 @@ def capacity_trial_pg_connections(environment, capacity_twenty, platform):
     return 160
 
 
+def capacity_rf_slots(environment, capacity_twenty, gateway):
+    """One startup value for the isolated assistant FIFO and its native RF pool."""
+    raw = os.environ.get("OPENSCIENCE_M6_RF_SLOTS")
+    if raw is None:
+        return None
+    if environment != "deploy-m6" or not capacity_twenty or not gateway:
+        raise ValueError("RF slots require the twenty-workspace deploy-m6 native gateway")
+    if not re.fullmatch(r"[2-8]", raw):
+        raise ValueError("OPENSCIENCE_M6_RF_SLOTS must be an integer from 2 to 8")
+    return int(raw)
+
+
 def instruct_gpu_options(gpu, placement, weights):
     if not placement or not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gpu):
         raise ValueError("The Instruct worker requires the dedicated local queue and one full NVIDIA GPU UUID")
@@ -542,6 +554,7 @@ def run_stack(args, stack):
     capacity_five = getattr(args, "capacity_five", False)
     capacity_ten = getattr(args, "capacity_ten", False)
     capacity_twenty = getattr(args, "capacity_twenty", False)
+    rf_slots = capacity_rf_slots(environment, capacity_twenty, getattr(args, "m3_gateway_image", None))
     prepared_station = capacity_ten or capacity_twenty
     platform = getattr(args, "platform_dir", None)
     pg_max_connections = capacity_trial_pg_connections(environment, capacity_twenty, platform)
@@ -924,6 +937,12 @@ def run_stack(args, stack):
             USAGE_METERING_ENABLED="true",
         )
         policy_data = m3_entitlement_policy(platform if capacity_file else None)
+        if rf_slots is not None:
+            # Queue in the router before granting delegation. The portal's
+            # cookie-based HTTP queue is not applicable to delegated requests.
+            env.update(RF_PREDICTION_NUMERIC_PROCESSES=str(rf_slots), RF_PREDICTION_SINGLE_ROW="1",
+                       RF_PREDICTION_PARALLEL_METERING="1", RF_PREDICTION_TIMING="1",
+                       OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
         policy = transport / "m3-policy.json"
         file(policy, json.dumps(policy_data), 0o444)
         common += mount(policy, "/m3policy.json")
@@ -1208,7 +1227,7 @@ def run_stack(args, stack):
         "--no-proxy-headers",
     ]
     api = authority.start_api(api_args) if authority else container(stack, *api_args)
-    wait(lambda: (api_socket / "auth.sock").is_socket(), "M2 authority")
+    wait(lambda: (api_socket / "auth.sock").is_socket(), "M2 authority", 120 if rf_slots else 45)
     if environment == "deploy-m6":
         before = deployment_workspaces(args.registry, expected_identity["registry_deployment"], members,
                                        attest_storage=attest_storage)
@@ -1304,6 +1323,8 @@ def run_stack(args, stack):
         config["m4"] = m4_config
     if args.m3_gateway_image:
         config["m3"] = tool_config
+    if rf_slots is not None:
+        config["rf_slots"] = rf_slots
     config_file = transport / "router.json"
     file(config_file, json.dumps(config))
     launch(stack, logs, "router", [node, str(OPS / "m2-router.mjs"), "--config", str(config_file)])
@@ -1417,6 +1438,8 @@ http {{
         ready["members"] = members
     if capacity_flag:
         ready[capacity_flag] = True
+    if rf_slots is not None:
+        ready["rf_slots"] = rf_slots
     if platform:
         ready["platform_dir"] = str(platform)
         ready["platform_server_tls"] = True

@@ -70,6 +70,8 @@ test("the deployment router requires its pinned authority and the quota file pro
     {parent_origins:["https://app.m6.test:18780"]}]) {
     await assert.rejects(startRouter({...site,...change}), /Wrong origins, services or authority/)
   }
+  for (const change of [{}, {capacity_ten:true,m3:{gateway_socket:"unused"}}, {capacity_twenty:true}])
+    await assert.rejects(startRouter({...site,...change,rf_slots:4}), /RF slots require/)
 })
 
 test("scoped reads, late handoffs, two logins and live revocation", {timeout:20000}, async t => {

@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from app.entitlement_middleware import EntitlementAccessMiddleware
 from app.routers import monomer_dft, monomer_polymerization, predict
+from app.services import prediction_workers
 from app.services.entitlement_service import entitlement_exception_handler
 from app.services.monomer_dft_download_proxy import MonomerDftDownloadProxy
 from app.services.monomer_dft_reconciler import MonomerDftReconciler
@@ -57,11 +58,17 @@ def install_native(app: FastAPI, *, admission_timer=None) -> None:
     @asynccontextmanager
     async def lifespan(application):
         async with original_lifespan(application), worker_lifespan():
+            # M3's FIFO is in the tool router. Delegated calls do not have
+            # the browser session cookie required by the portal's HTTP FIFO.
+            await anyio.to_thread.run_sync(prediction_workers.start, application.state.settings.model_dir_path)
             try:
                 reconciler.start()
                 yield
             finally:
-                await reconciler.stop()
+                try:
+                    await reconciler.stop()
+                finally:
+                    await anyio.to_thread.run_sync(prediction_workers.stop)
 
     app.router.lifespan_context = lifespan
     app.add_exception_handler(EntitlementError, entitlement_exception_handler)

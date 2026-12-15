@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import http from "node:http";
@@ -16,7 +17,7 @@ async function waitFor(check) {
   }
 }
 
-async function candidate(t, beforeGrant = async () => {}, predictionOwners = 5) {
+async function candidate(t, beforeGrant = async () => {}, predictionOwners = 5, predictionSlots) {
   const root = await mkdtemp(join(tmpdir(), "np-pq-"));
   const peers = {}, pages = {}, turns = {}, grants = [], native = [], held = new Map();
   const gateway = http.createServer(async (req, res) => {
@@ -50,7 +51,7 @@ async function candidate(t, beforeGrant = async () => {}, predictionOwners = 5) 
       return {operation_token: grant.agent_session, valid_until: Date.now()/1000 + 30};
     },
     async page => { if (page.revoked) throw Object.assign(Error("login revoked"), {status:401}); },
-    null, predictionOwners === 5 ? {capacityFive:true} : {predictionOwners},
+    null, predictionOwners === 5 ? {capacityFive:true} : {predictionOwners, predictionSlots},
   );
   for (const owner of keys) turns[owner] = router.begin(pages[owner], owner, "generation-1");
   t.after(async () => {
@@ -129,6 +130,58 @@ for (const limit of [10, 20]) test(`${limit} owners keep two native slots and re
   assert.deepEqual(results.map(r => [r.status, JSON.parse(r.body).owner]), owners.map(owner => [200, owner]));
   assert.deepEqual(c.grants.map(g => g.agent_session), owners);
   assert.deepEqual(c.native, owners);
+});
+
+test("explicit native slots require the twenty-owner profile, a gateway and a bounded integer", async () => {
+  for (const predictionSlots of [null, "4", 0, 1, 3.5, 9, NaN, Infinity]) {
+    await assert.rejects(toolRouter({gateway_socket:"unused"}, null, null, null,
+      {predictionOwners:20, predictionSlots}), /Invalid twenty-owner RF slots/);
+  }
+  for (const predictionOwners of [0, 5, 10, 20]) {
+    const config = predictionOwners === 20 ? {} : {gateway_socket:"unused"};
+    await assert.rejects(toolRouter(config, null, null, null, {predictionOwners, predictionSlots:4}),
+      /Invalid twenty-owner RF slots/);
+  }
+});
+
+for (const slots of [4, 8]) test(`twenty-owner RF uses ${slots} slots, rechecks waiters and traces each RPC privately`, async t => {
+  const events = [];
+  t.mock.method(console, "info", line => events.push(JSON.parse(line)));
+  const c = await candidate(t, undefined, 20, slots);
+  const running = [];
+  const labels = "abcdefghijklmnopqrst";
+  for (const owner of labels.slice(0,slots)) running.push(await c.active(owner));
+  const expired = await c.waiting(labels[slots]);
+  const next = await c.waiting(labels[slots + 1]);
+  c.pages[labels[slots]].revoked = true;
+  assert.equal((await c.call("a","duplicate").done).status,429);
+  assert.equal(c.grants.length,slots);
+  assert.equal(c.held.size,slots);
+  await delay(10);
+  c.held.get("a")();
+  assert.equal((await expired.done).status,401);
+  await waitFor(() => c.held.has(labels[slots + 1]));
+  assert.equal(c.held.size,slots);
+  for (const release of [...c.held.values()]) release();
+  for (const req of [...running,next]) assert.equal((await req.done).status,200);
+  assert.equal(c.grants.length,slots+1);
+  assert.equal(c.native.includes(labels[slots]),false);
+  assert.equal(events.length,slots+3);
+  assert.equal(events.find(e => e.status === 429).dispatch_ms,null);
+  assert.equal(events.find(e => e.status === 401).mcp_ms,null);
+  for (const event of events) {
+    assert.equal(event.slots,slots);
+    assert.equal(event.event,"rf_prediction");
+    assert.deepEqual(Object.keys(event).sort(), ["event","request","at_ms","slots","status","queue_wait_ms",
+      "dispatch_ms","recheck_ms","delegation_ms","pre_send_check_ms","mcp_ms","delivery_check_ms"].sort());
+    assert.match(event.request,/^[0-9a-f]{16}$/);
+    if (event.status !== 200) continue;
+    const parts = ["recheck_ms","delegation_ms","pre_send_check_ms","mcp_ms","delivery_check_ms"];
+    assert.ok(parts.every(name => Number.isFinite(event[name]) && event[name] >= 0));
+    assert.ok(Math.abs(parts.reduce((n,k) => n+event[k],0)-event.dispatch_ms)<0.01);
+  }
+  const last = createHash("sha256").update(c.grants.at(-1).operation_id).digest("hex").slice(0,16);
+  assert.ok(events.find(e => e.request === last).queue_wait_ms >= 5);
 });
 
 test("disconnected, revoked, cancelled and rotated waiters never obtain a grant or native call", async t => {

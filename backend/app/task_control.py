@@ -10,6 +10,7 @@ from typing import Callable
 from fastapi import HTTPException
 
 from app.auth.context import SYSTEM_USER_ID, current_identity, current_owner_id, database_settings
+from app.services.prediction_workers import execution_slots
 from app.task_observability import TaskExecutionContext, log_task_event
 
 _lock = Lock()
@@ -17,7 +18,7 @@ _users: Counter[tuple[str, str]] = Counter()
 _global: Counter[str] = Counter()
 _start_checker: Callable[[str], bool] | None = None
 # GPU physical/global admission is still owned by GpuRuntimeRegistry/Broker.
-_limits = {"online": 2, "ai": 2, "preflight": 2, "cpu": 2, "reverse": 2, "backend_gpu": 9}
+_limits = {"online": 2, "ai": 2, "preflight": 2, "cpu": execution_slots(), "reverse": 2, "backend_gpu": 9}
 
 
 def configure_task_control(start_checker: Callable[[str], bool]) -> None:
