@@ -156,6 +156,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (c.m4?.deepseek_capacity_file !== undefined &&
       (c.capacity_twenty !== true || c.m4.stream_answers !== true || c.m4.local_queue_owners !== undefined))
     throw Error("DeepSeek queuing requires the dedicated twenty-owner station")
+  if (c.independent_entry_check && !c.m4?.deepseek_capacity_file)
+    throw Error("Independent entry checks require the dedicated DeepSeek station")
   const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
   let predictionOwners = 0
   if (c.environment !== "dev-m1") {
@@ -203,11 +205,12 @@ export async function startRouter(c, loadUi = pinnedUi) {
     for (const cancel of page.active) cancel.abort()
     page.active.clear()
   }
-  async function auth(path, data, timing) {
+  async function auth(path, data, timing, entry = false) {
     let r
     try {
       r = await fetch(c.authority_url + "/internal/openscience/" + path, {method:"POST", redirect:"error",
         headers:{"Authorization":"Bearer " + authorityKey, "Content-Type":"application/json",
+          ...(entry ? {"X-Nexpoly-Entry-Check":"1"} : {}),
           ...(timing ? {"X-Nexpoly-Timing-Id":timing.id} : {})},
         body:JSON.stringify({...data, agent_origin:c.public_origin}), signal:AbortSignal.timeout(2500)})
     } catch { throw new Refusal(503, "authority_unavailable") }
@@ -226,10 +229,34 @@ export async function startRouter(c, loadUi = pinnedUi) {
       throw new Refusal(401, "session_expired")
     }
   }
+  async function checkGrant(page, timing, entry = false) {
+    const sequence = page.checkSequence = (page.checkSequence ?? 0) + 1
+    try {
+      const r = await timeOperation(timing, "validate_call",
+        () => auth("sessions/validate", {agent_session:page.grant}, timing, entry))
+      // Retired pages cannot be revived by a concurrent successful response.
+      gate(page, false)
+      if (r.user_id !== page.user || r.workspace_user_id !== page.owner || r.session_id !== page.login || r.environment !== c.environment)
+        throw new Refusal(401, "session_expired")
+      const until = expires(r)
+      if (until <= Date.now()) throw new Refusal(401, "session_expired")
+      if (sequence > (page.acceptedCheck ?? 0)) {
+        page.acceptedCheck = sequence
+        page.checked = Date.now()
+        page.until = until
+      }
+      gate(page)
+    } catch (e) {
+      if (e.status === 401) retire(page)
+      throw e
+    }
+  }
   async function validate(page, timing, forceEntryCheck = false) {
     gate(page, false)
     // A login-prepared page must obtain a new authorization for this entry.
     // A heartbeat or validation started before the click cannot acknowledge it.
+    if (forceEntryCheck && c.independent_entry_check)
+      return timeOperation(timing, "validate_wait", () => checkGrant(page, timing, true))
     while (forceEntryCheck && page.check) await page.check
     if (!forceEntryCheck && Date.now() - page.checked < 2000 && Date.now() < page.until) {
       addDuration(timing, "validate_cached", 0)
@@ -237,20 +264,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
     }
     if (page.check) addDuration(timing, "validate_join", 0)
     if (!page.check) {
-      page.check = (async () => {
-        try {
-          const r = await timeOperation(timing, "validate_call", () => auth("sessions/validate", {agent_session:page.grant}, timing))
-          gate(page, false)
-          if (r.user_id !== page.user || r.workspace_user_id !== page.owner || r.session_id !== page.login || r.environment !== c.environment)
-            throw new Refusal(401, "session_expired")
-          page.checked = Date.now()
-          page.until = expires(r)
-          gate(page)
-        } catch (e) {
-          if (e.status === 401) retire(page)
-          throw e
-        }
-      })().finally(() => { page.check = null })
+      page.check = checkGrant(page, timing).finally(() => { page.check = null })
     }
     return timeOperation(timing, "validate_wait", () => page.check)
   }

@@ -40,6 +40,36 @@ PROMPT = """export async function prompt(input) {
 """
 
 
+class MessageTitleOverlayTest(unittest.TestCase):
+    def test_only_the_title_generation_is_shared_and_its_template_is_preserved(self):
+        before = """    await Session.updateMessage(userMsg)
+    if (textPart && !userMsg.summary?.title) {
+"""
+        task = '''      const agent = await Agent.get("title")
+      if (!agent) return
+      const stream = await LLM.stream({
+        messages: [{role:"user",content:`
+            ${textPart.text}
+        `}]
+      })
+'''
+        after = """      userMsg.summary.title = result
+      await Session.updateMessage(userMsg)
+    }
+"""
+        original = before + task + '''      const result = await stream.text
+      log.info("title", { title: result })
+''' + after
+        wire = WORKSPACE["wire_message_title"]
+        source = wire(original)
+        self.assertIn(before + '      const result = await messageTitle(userMsg.sessionID, userMsg.id, async () => {\n' + task, source)
+        self.assertTrue(source.endswith(after))
+        self.assertNotIn('log.info("title"', source)
+        for invalid in (original.replace("stream.text", "stream.other"), original + original, source):
+            with self.assertRaises(ValueError):
+                wire(invalid)
+
+
 def reviewed_server():
     """The server as the image build's install_patch.mjs wires it (run by Node)."""
     source = INSTALL_PATCH.read_text()

@@ -20,6 +20,7 @@ SESSION_LIST_SOURCES = {
     "records": ("storage/records.ts", "59aa62d76634da184a1c6210bd99f8ff2e033fa9f4bb3f162c0f515696f9e085"),
 }
 ACTION_MESSAGE = ("session/message-v2.ts", "602a187c2214c61d504b47d77d8ba2980594959926c997c61f18a5bd33f5e5ee")
+MESSAGE_SUMMARY = ("session/summary.ts", "43958339067b3c6007c302020d275709468bc7f051ea55b416e7c844eee71714")
 
 
 # The reviewed image's server.ts wires the per-user activity middleware as
@@ -67,6 +68,21 @@ def wire_activity(source):
     for old, new in (ACTIVITY_IMPORT, ACTIVITY_WIRING):
         source = anchor(source, old, new)
     return source
+
+
+def wire_message_title(source):
+    # Keep the session diff and each message's updated diffs. Share only the
+    # expensive title computation started both before and after a model step.
+    first = '      const agent = await Agent.get("title")'
+    last = '      const result = await stream.text\n      log.info("title", { title: result })'
+    start, end = source.index(first), source.index(last)
+    # Preserve the indentation of the embedded prompt template byte for byte.
+    task = source[start:end] + "        return stream.text"
+    source = anchor(source, source[start:end] + last, (
+        "      const result = await messageTitle(userMsg.sessionID, userMsg.id, async () => {\n"
+        + task + "\n      })\n      if (result === undefined) return"
+    ))
+    return 'import { messageTitle } from "/m3-code/instance.mjs"\n' + source
 
 
 def wire_session_list(name, source):
@@ -179,6 +195,8 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             patch_action_trace = runpy.run_path(str(HERE / "action_trace.py"))["patch_source"]
             shutil.copyfile(HERE / "action-trace.mjs", root / "action-trace.mjs")
         if m4:
+            if queued_model and model_id == "deepseek-v4-flash-agent":
+                sources["summary"] = MESSAGE_SUMMARY
             sources.update(
                 processor=(
                     "session/processor.ts",
@@ -204,6 +222,8 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             source = file.read_text()
             if name in SESSION_LIST_SOURCES:
                 source = wire_session_list(name, source)
+            elif name == "summary":
+                source = wire_message_title(source)
             elif name == "server":
                 source = wire_activity(source)
                 source = 'import { withToolTurn } from "/m3-code/instance.mjs"\n' + anchor(

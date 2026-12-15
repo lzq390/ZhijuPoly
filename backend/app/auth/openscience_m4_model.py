@@ -515,6 +515,10 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             raise ValueError("Invalid dedicated DeepSeek capacity trial")
         ledger = ModelLedger(app.state.auth.connection, capacity_file=capacity_file, budget=int(budget or 131072))
     ledger = ledger or ModelLedger(app.state.auth.connection)
+    # Admission is globally serialized by PostgreSQL. In the pooled station,
+    # keep the waiters off worker threads and out of the auth connection pool.
+    # The advisory lock remains authoritative across processes.
+    reservation_slot = anyio.CapacityLimiter(1) if capacity_file else None
     socket_path = os.environ.get("M4_MODEL_SOCKET", "/m4provider/model.sock")
 
     def scope(actor, expected):
@@ -626,7 +630,8 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                 separators=(",", ":"), ensure_ascii=False,
             )
             tag = hmac.digest(request_key, message.encode("utf-8"), "sha256")
-            await anyio.to_thread.run_sync(ledger.reserve, actor, protocol, inputs, work["max_output"], tag)
+            await anyio.to_thread.run_sync(ledger.reserve, actor, protocol, inputs, work["max_output"], tag,
+                                         limiter=reservation_slot)
         except HTTPException:
             await client.aclose()
             raise

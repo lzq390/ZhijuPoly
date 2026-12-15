@@ -501,6 +501,24 @@ def deepseek_capacity(args):
     return path
 
 
+AUTH_POOL_SHA256 = "2e44329155c410b5e8666372db44276a8b1ebd8c90f1c3026ebba40d4bc81063"
+
+
+def authority_pool_wheel(capacity_file, pg_max_connections):
+    source = os.environ.get("OPENSCIENCE_M6_AUTH_POOL_WHEEL")
+    if not source:
+        return None
+    if not capacity_file or pg_max_connections != 160:
+        raise ValueError("Authority pooling requires the twenty-owner DeepSeek station with PG160")
+    path = Path(source)
+    if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("Expected the pinned psycopg-pool wheel")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != AUTH_POOL_SHA256:
+        raise ValueError("Expected the pinned psycopg-pool 3.3.0 wheel")
+    return data
+
+
 def m3_entitlement_policy(capacity_platform=None):
     policy = json.loads((ROOT / "config/examples/entitlements-example-v1.json").read_bytes())
     policy["version"] = "dev-m1-adapters-v1"
@@ -536,6 +554,7 @@ def run_stack(args, stack):
         if not (platform / "www/index.html").is_file():
             raise ValueError("Build the isolated NexPoly frontend in the platform directory before launch")
     capacity_file = deepseek_capacity(args)
+    pool_wheel = authority_pool_wheel(capacity_file, pg_max_connections)
     placement = None
     if getattr(args, "m4_local_cpus", None):
         if not platform or not args.m4 or args.m4_deepseek_config or args.verify_retries:
@@ -1157,6 +1176,18 @@ def run_stack(args, stack):
             )
             wait(replay.is_socket, "private M3 retry verifier")
             tool_config["gateway_socket"] = str(replay)
+    if pool_wheel:
+        # Only this API borrows pooled connections. Use the bytes checked before
+        # startup, never load an arbitrary directory in the authority's path.
+        wheel = transport / "authority-pool.whl"
+        write_atomic(wheel, pool_wheel, 0o600)
+        m3_api += mount(wheel, "/authority-pool.whl")
+        # 48 authority + 40 portal + 40 per-ticket sessions leaves 29 of
+        # PG160's 157 application slots for native jobs and catalog checks.
+        env.update(PYTHONPATH="/authority-pool.whl:" + env["PYTHONPATH"],
+                   OPENSCIENCE_M6_AUTH_POOL="1", NEXPOLY_DB_POOL_ENABLED="1",
+                   NEXPOLY_DB_POOL_AUTH_MAX="26", NEXPOLY_DB_POOL_APP_MAX="18",
+                   NEXPOLY_DB_POOL_SERVICE_MAX="4", NEXPOLY_DB_POOL_TIMEOUT_SECONDS="2")
     api_args = [
         *common,
         *m3_api,
@@ -1264,6 +1295,8 @@ def run_stack(args, stack):
         config["chat_action_timing"] = True
     if capacity_twenty and os.environ.get("OPENSCIENCE_M6_EARLY_ENTRY_CHECK") == "1":
         config["phased_entry_check"] = True
+    if pool_wheel:
+        config["independent_entry_check"] = True
     if args.m4:
         config["m4"] = m4_config
     if args.m3_gateway_image:
@@ -1386,6 +1419,8 @@ http {{
         ready["platform_server_tls"] = True
     if pg_max_connections is not None:
         ready["pg_capacity_trial_max_connections"] = pg_max_connections
+    if pool_wheel:
+        ready["authority_pool"] = {"auth": 26, "app": 18, "service": 4, "entry_workers": 12}
     if authority:
         ready["api_engine"] = "recovery-authority-vm"
     if args.m5_quota_files:
@@ -1424,6 +1459,7 @@ http {{
             if capacity_file:
                 ready["deepseek_model_queue"] = {
                     "owners": len(members) - 1, "per_owner_streams": 2, "stream_answers": True,
+                    "foreground_priority": True,
                     "capacity_file": str(capacity_file), "daily_budget": args.m4_deepseek_daily_budget or 131072,
                 }
             route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}

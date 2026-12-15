@@ -1,6 +1,7 @@
 // Only the trusted router supplies the handle. It never enters message parts, model input or MCP arguments.
 import { rememberPreparation } from "./draft-history.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 const requests = new AsyncLocalStorage();
@@ -190,9 +191,35 @@ export async function formTool(name, args) {
   return r.json();
 }
 
-export function modelHeaders(session, message, background = false) {
+function currentTurn(session, message) {
   const entry = turns.get(session + "/" + message);
   if (!entry || entry.until <= Date.now()) throw Error("A current workspace turn is required");
+  return entry;
+}
+
+// Only the pinned message-summary hook calls this. The session title and
+// foreground/tool steps have different inputs and must keep independent calls.
+export async function messageTitle(session, message, generate) {
+  const entry = currentTurn(session, message);
+  const handle = requests.getStore();
+  if (handle && handle !== entry.handle) throw Error("Workspace turn changed");
+  if (!entry.summaryTitle) {
+    // Remember failures too. A later processor step must not resubmit a
+    // potentially paid request. The provider handles its own safe retries.
+    entry.summaryTitle = Promise.resolve().then(generate);
+  } else {
+    console.info(JSON.stringify({
+      event: "m4_message_title_join",
+      session: createHash("sha256").update(session).digest("hex").slice(0, 16),
+    }));
+  }
+  const title = await entry.summaryTitle;
+  if (entry !== currentTurn(session, message)) throw Error("Workspace turn changed");
+  return title;
+}
+
+export function modelHeaders(session, message, background = false) {
+  const entry = currentTurn(session, message);
   return {
     "x-m4-handle": entry.handle,
     "x-m4-session": session,

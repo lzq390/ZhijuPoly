@@ -216,6 +216,44 @@ def test_real_role_connections_reread_changed_entitlement_and_rollback():
     assert api.closed and auth.closed
 
 
+@pytest.mark.skipif(os.environ.get("OPENSCIENCE_TEST_TICKET_ROLE_DB") != "1",
+                    reason="requires a disposable private socket database with the test roles")
+def test_real_validation_pool_keeps_roles_transactions_and_rls_separate(monkeypatch):
+    from app.postgres_pool import close_runtime_pools
+
+    prefix = "host=/m2pg dbname=nexpoly_deploy_m6 user="
+    settings = SimpleNamespace(auth_dsn=prefix+"m2_auth", application_dsn=prefix+"m2_api")
+    for key in ("OPENSCIENCE_M6_AUTH_POOL", "NEXPOLY_DB_POOL_ENABLED", "NEXPOLY_DB_POOL_APP_MAX", "NEXPOLY_DB_POOL_AUTH_MAX"):
+        monkeypatch.setenv(key, "1")
+    service = timing.MeasuredAuthService(settings)
+    one, other = identity(), identity()
+
+    def read(actor):
+        with user_context(actor, settings), timing.owner_connection(settings.application_dsn) as conn:
+            rows = conn.execute("SELECT owner::text AS owner, active, pg_backend_pid() AS pid, txid_current() AS tx FROM test_access").fetchall()
+            assert len(rows) == 1 and rows[0]["owner"] == actor.user_id
+            return rows[0]
+
+    close_runtime_pools()
+    with psycopg.connect(prefix+"postgres", autocommit=True) as admin:
+        admin.execute("INSERT INTO test_access(owner,active) VALUES (%s,true),(%s,true)", (one.user_id, other.user_id))
+        try:
+            original = read(one)
+            with service.connection() as auth:
+                auth_pid = auth.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+            admin.execute("UPDATE test_access SET active=false WHERE owner=%s", (one.user_id,))
+            with pytest.raises(psycopg.errors.DivisionByZero):
+                with user_context(one, settings), timing.owner_connection(settings.application_dsn) as conn:
+                    conn.execute("SELECT 1/0")
+            second, final = read(other), read(one)
+            assert original["active"] and second["active"] and not final["active"]
+            assert original["pid"] == second["pid"] == final["pid"] != auth_pid
+            assert len({original["tx"], second["tx"], final["tx"]}) == 3
+        finally:
+            close_runtime_pools()
+            admin.execute("DELETE FROM test_access WHERE owner IN (%s,%s)", (one.user_id, other.user_id))
+
+
 @pytest.mark.parametrize("owners", [10, 20])
 def test_overlapping_requests_never_share_handles_and_other_routes_stay_outside(db, owners):
     app = SimpleNamespace(state=SimpleNamespace(auth=SimpleNamespace(settings=SETTINGS), ticket_connection_slots=BoundedSemaphore(owners)))

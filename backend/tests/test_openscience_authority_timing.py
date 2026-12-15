@@ -6,6 +6,7 @@ import threading
 from unittest.mock import Mock
 from uuid import uuid4
 
+import anyio
 import httpx
 import pytest
 
@@ -49,9 +50,8 @@ def test_ten_private_requests_keep_live_authorization(ten_authority, monkeypatch
     session = {"user_id": owner, "session_id": login, "must_change_password": False}
     live_session = Mock(return_value=session)
     monkeypatch.setattr(AuthService, "resolve", live_session)
-    # Force all ten diagnostic callers through the unchanged, concurrent lazy preflight.
-    barrier = threading.Barrier(10, timeout=10)
-    ready = Mock(side_effect=None if mode in ("startup", "batch") else lambda: barrier.wait())
+    # The middleware shares a single lazy schema check. Login and rights remain per request.
+    ready = Mock()
     monkeypatch.setattr(AuthService, "assert_application_ready", ready)
     revoked = Mock()
     revoked.execute.return_value.fetchone.return_value = None
@@ -82,7 +82,7 @@ def test_ten_private_requests_keep_live_authorization(ten_authority, monkeypatch
                 return await asyncio.gather(*(client.post(path, headers=headers) for _ in range(10)))
 
     responses = asyncio.run(run())
-    assert ready.call_count == (1 if mode in ("startup", "batch") else 10)
+    assert ready.call_count == 1
     assert live_session.call_count == revoked.execute.call_count == len(rollbacks) == 10
     assert not app.state.ten_authority_ready
     assert all(r.status_code == 401 and r.json()["detail"] == "Login is no longer active" for r in responses)
@@ -97,10 +97,33 @@ def test_ten_private_requests_keep_live_authorization(ten_authority, monkeypatch
         durations = response.headers["server-timing"]
         assert all(name + ";dur=" in durations for name in
                    ("session_lookup", "auth_connect", "grant_login", "auth_commit", "authority_total"))
-        assert ("schema_ready;dur=" in durations) == (mode == "diagnostic")
         assert response.headers["x-nexpoly-timing-id"] != incoming_id
+    assert sum("schema_ready;dur=" in r.headers["server-timing"] for r in responses) == int(mode == "diagnostic")
     logged = json.dumps(records)
     assert all(secret not in logged for secret in (str(owner), str(login), cookie, incoming_id, csrf_token(cookie)))
+
+
+def test_reserved_entry_worker_rechecks_while_default_workers_are_busy():
+    async def run():
+        default = anyio.to_thread.current_default_thread_limiter()
+        previous = default.total_tokens
+        default.total_tokens = 1
+        entry = anyio.CapacityLimiter(1)
+        check = Mock(side_effect=[True, False])
+        stages = {}
+        token = timing._stages.set(stages)
+        try:
+            async with default:
+                for expected in (True, False):
+                    stages.clear()
+                    assert await asyncio.wait_for(timing.run_validation(check, "login", entry), 2) is expected
+                    assert stages["worker_wait"] >= 0
+            assert check.call_count == 2
+        finally:
+            default.total_tokens = previous
+            timing._stages.reset(token)
+
+    asyncio.run(run())
 
 
 def test_startup_failure_keeps_authority_closed_and_preserves_existing_lifespan(ten_authority, monkeypatch):

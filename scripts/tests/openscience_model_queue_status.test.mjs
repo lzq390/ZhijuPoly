@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence } from "../ci/openscience_model_queue_status.mjs";
+import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence, waveDrained } from "../ci/openscience_model_queue_status.mjs";
 import { modelWorkload, expectedFact } from "../ci/openscience_model_workload.mjs";
 
 test("mixed owners must answer their own question while the uniform control uses the original prompt", () => {
@@ -135,6 +135,22 @@ test("DeepSeek completion requires both final visible text and the native termin
   record.terminal_epoch_ms = 210;
   record.rendered_matches = false;
   assert.equal(read().verified_stop_confirmed_ms.p95_ms, null);
+});
+
+test("a quiet PG snapshot cannot hide a waiting or just-completed DeepSeek title", () => {
+  const snapshot = changes => ({states: {actual: 20}, queue_activity: {
+    router_active: 0, upstream_active: 0, attempts: 20, upstream_attempts: 20,
+    worker_receipts: 20, receipts_match: true, ...changes,
+  }});
+  const idle = snapshot();
+  assert.equal(waveDrained(idle, idle), true);
+  assert.equal(waveDrained(idle, {states: {}}), false);
+  assert.equal(waveDrained(idle, {...idle, states: {reserved: 1}}), false);
+  for (const difference of [{router_active: 1}, {upstream_active: 1}, {receipts_match: false},
+    {worker_receipts: 19}, {attempts: 21}, {upstream_attempts: 21}]) {
+    assert.equal(waveDrained(idle, snapshot(difference)), false);
+    assert.equal(waveDrained(snapshot(difference), idle), false);
+  }
 });
 
 test("DeepSeek accepts actual usage below reservation only with upstream completion and authorization evidence", () => {

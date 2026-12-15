@@ -17,6 +17,21 @@ import openscience_per_user_dev as manager
 
 
 class PostgresCapacityTrialTest(TestCase):
+    def test_authority_pool_is_pinned_and_scoped_to_the_deepseek_station(self):
+        with TemporaryDirectory() as tmp:
+            wheel = Path(tmp).resolve() / "pool.whl"
+            wheel.write_bytes(b"package")
+            with patch.dict(stack.os.environ, {"OPENSCIENCE_M6_AUTH_POOL_WHEEL": str(wheel)}):
+                for site, size in ((None, 160), (True, None)):
+                    with self.assertRaisesRegex(ValueError, "DeepSeek station"):
+                        stack.authority_pool_wheel(site, size)
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    stack.authority_pool_wheel(True, 160)
+                with patch.object(stack, "AUTH_POOL_SHA256", hashlib.sha256(b"package").hexdigest()):
+                    self.assertEqual(stack.authority_pool_wheel(True, 160), b"package")
+            with patch.dict(stack.os.environ, {"OPENSCIENCE_M6_AUTH_POOL_WHEEL": ""}):
+                self.assertIsNone(stack.authority_pool_wheel(None, None))
+
     def test_assistant_rf_shares_only_the_dedicated_station_chemistry_limit(self):
         with TemporaryDirectory() as tmp:
             platform = Path(tmp)

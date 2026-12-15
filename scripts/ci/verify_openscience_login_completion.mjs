@@ -111,14 +111,30 @@ async function visit(member,index) {
     }
     await form.getByRole("button",{name:"登录",exact:true}).click();
     await sidebar.getByRole("button",{name:"账号菜单："+member.username,exact:true}).waitFor();
-    await sidebar.getByRole("button",{name:"智能助手",exact:true}).click();
+    const assistant = sidebar.getByRole("button",{name:"智能助手",exact:true});
+    const clicks = [assistant.click()];
+    if (entryTiming) {
+      // Starting a locator click on the hidden frame invokes Playwright's
+      // escalating actionability retries. Arm the real reveal while clicking
+      // the sidebar, then issue the same trusted editor click on the shown UI.
+      clicks.push(p.waitForFunction(() => {
+        const t = window.loginCompletionProbe;
+        return t?.click && t.animationEnd && window.__npEntryReceipts?.some(at => at >= t.click);
+      }).then(handle => handle.dispose()));
+    }
+    await Promise.all(clicks);
     const f=p.frameLocator(frame);
     const marker="login-probe-"+tag;
     const box=f.locator(editor);
+    const commands = {};
+    if (entryTiming) commands.editor_click_started = Date.now();
     await box.click();
+    if (entryTiming) commands.input_sent = Date.now();
     await p.keyboard.insertText(marker);
+    if (entryTiming) commands.input_acknowledged = Date.now();
     assert.equal(await box.innerText(),marker);
     await box.fill("");
+    if (entryTiming) commands.followup_requested = Date.now();
     const timing=await box.evaluate(async(el,entryTiming)=>{
       const listStarted=performance.timeOrigin+performance.now();
       const response=await fetch("/openscience-api/session?directory="+encodeURIComponent("/openscience/files/general"),{cache:"no-store"});
@@ -144,6 +160,7 @@ async function visit(member,index) {
       history_before_visible:!!t.history&&t.history<=t.released,preparation_dialog:!!t.preparing});
     if (entryTiming) {
       const ms=value=>Number(value.toFixed(2));
+      result.driver_commands_ms = Object.fromEntries(Object.entries(commands).map(([k,at]) => [k,ms(at-t.click)]));
       result.followup_list_timing={
         fetch_start_ms:ms(timing.listStarted-t.click),headers_received_ms:ms(timing.headersAt-t.click),json_complete_ms:ms(timing.jsonAt-t.click),
         fetch_to_headers_ms:ms(timing.headersAt-timing.listStarted),headers_to_json_ms:ms(timing.jsonAt-timing.headersAt),

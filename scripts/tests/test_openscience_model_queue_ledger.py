@@ -127,6 +127,52 @@ class ModelWaveLedgerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "worker receipt"):
                 read_report()
 
+    def test_priority_wave_tracks_waiting_titles_retries_and_physical_peaks_by_session(self):
+        members = {"session": {"owner": "owner", "tag": "a"}}
+
+        def route(action, key, **extra):
+            record = dict(event="local_model_" + action, session=ledger.fingerprint("session"),
+                          owner=ledger.fingerprint("owner"), request=key, background=key != "answer")
+            if action != "queue_enter":
+                record["streams"] = 3
+            return json.dumps({**record, **extra}, separators=(",", ":")) + "\n"
+
+        def worker(action, key, **extra):
+            return json.dumps(dict(event="deepseek_upstream_" + action, request=key, **extra))
+
+        router = [
+            route("queue_enter", "ignored", session="other"),
+            route("queue_enter", "title"), route("queue_enter", "answer"), route("dispatch", "answer"),
+        ]
+        upstream = [worker("start", "ignored"), worker("start", "answer")]
+
+        def activity(*receipts):
+            return ledger.deepseek_trace(members, 3, router, upstream, actual_ids=set(receipts))[-1]
+
+        self.assertEqual(activity()["router_active"], 2)
+        self.assertEqual(activity()["upstream_active"], 1)
+        self.assertEqual(activity()["upstream_peak"], 1)
+        router.extend([route("dispatch", "title"), route("queue_leave", "answer"), route("queue_leave", "title"),
+                       route("queue_enter", "title"), route("response", "title", status=422),
+                       route("queue_leave", "title")])
+        upstream.extend([worker("start", "title"), worker("end", "answer", receipt=True),
+                         worker("end", "title", receipt=True)])
+        self.assertFalse(activity("answer")["receipts_match"])
+        self.assertFalse(activity("answer", "wrong")["receipts_match"])
+        self.assertEqual(activity("answer", "title"), {
+            "attempts": 3, "foreground_attempts": 1, "background_attempts": 2, "extra_background_attempts": 1,
+            "background_http_422": 1, "router_active": 0, "upstream_attempts": 2, "upstream_active": 0,
+            "upstream_peak": 2, "foreground_upstream_peak": 1, "background_upstream_peak": 1,
+            "worker_receipts": 2, "receipts_match": True,
+        })
+        router.append(route("queue_leave", "title"))
+        with self.assertRaisesRegex(ValueError, "matching entry"):
+            activity()
+        router.pop()
+        router.append(route("queue_enter", "new", owner="other"))
+        with self.assertRaisesRegex(ValueError, "another owner"):
+            activity()
+
     def test_prediction_requires_the_original_turn_and_exactly_one_entitlement_settlement(self):
         member = {"owner": "owner", "login": "login", "turn": "turn", "prediction": {"call": "call"}}
         receipt = dict(status=200, native_status=200, native_received=True, qualified=True, has_result=True,

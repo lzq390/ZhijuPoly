@@ -85,9 +85,12 @@ test("remote streams reload owner-only limits and trace the authority 429 withou
   result.resume();
   await once(result, "end");
   assert.equal(result.statusCode, 429);
-  assert.deepEqual(traces.map(t => t.event), ["local_model_dispatch", "local_model_response"]);
-  assert.equal(traces[1].status, 429);
-  assert.ok(traces.every(t => t.streams === 30 && t.session === createHash("sha256").update(turn.session).digest("hex").slice(0,16)));
+  assert.deepEqual(traces.map(t => t.event), [
+    "local_model_queue_enter", "local_model_dispatch", "local_model_response", "local_model_queue_leave",
+  ]);
+  assert.equal(traces[2].status, 429);
+  assert.ok(traces.slice(1).every(t => t.streams === 30));
+  assert.ok(traces.every(t => t.session === createHash("sha256").update(turn.session).digest("hex").slice(0,16)));
   assert.ok(!JSON.stringify(traces).includes(id));
   await chmod(path, 0o644);
   await assert.rejects(open(randomUUID()));
@@ -98,7 +101,15 @@ test("remote streams reload owner-only limits and trace the authority 429 withou
   await rename(path, path + ".old");
   await symlink(path + ".old", path);
   await assert.rejects(open(randomUUID()));
-  assert.ok(traces.slice(2).every(t => t.event === "local_model_rejected" && t.status === 503));
+  assert.equal(traces.length, 13);
+  for (let i = 4; i < traces.length; i += 3) {
+    const group = traces.slice(i, i + 3);
+    assert.deepEqual(group.map(t => t.event), [
+      "local_model_queue_enter", "local_model_rejected", "local_model_queue_leave",
+    ]);
+    assert.equal(group[1].status, 503);
+    assert.equal(new Set(group.map(t => t.request)).size, 1);
+  }
 });
 
 test("the model stream closes when its workspace generation changes", { timeout: 12000 }, async (t) => {

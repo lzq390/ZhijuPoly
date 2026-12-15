@@ -69,24 +69,78 @@ def prediction_ledger(pg, sessions, since):
     return results
 
 
-def deepseek_trace(sessions, streams, router, worker_lines):
+def wave_activity(router_events, upstream_events, actual_ids):
+    """Count attempts, including retries of one request ID, only within this wave."""
+    pending, upstream, titles = Counter(), Counter(), Counter()
+    peak, foreground_peak, background_peak = 0, 0, 0
+    attempts = foreground = foreground_active = background_active = 0
+    background_422 = starts = 0
+    receipted = set()
+    for event, tag in router_events:
+        name, key, background = event["event"], event["request"], event["background"]
+        if name == "local_model_queue_enter":
+            pending[key] += 1
+            attempts += 1
+            if background:
+                titles[tag] += 1
+            else:
+                foreground += 1
+        elif name == "local_model_queue_leave":
+            require(pending[key] > 0, "Model queue exit without a matching entry")
+            pending[key] -= 1
+        elif name == "local_model_response" and background and event["status"] == 422:
+            background_422 += 1
+    for event, background in upstream_events:
+        key = event["request"]
+        if event["event"] == "deepseek_upstream_start":
+            starts += 1
+            change = 1
+        else:
+            require(upstream[key] > 0, "DeepSeek completion without a matching start")
+            if event.get("receipt"):
+                receipted.add(key)
+            change = -1
+        upstream[key] += change
+        if background:
+            background_active += change
+        else:
+            foreground_active += change
+        peak = max(peak, foreground_active + background_active)
+        foreground_peak = max(foreground_peak, foreground_active)
+        background_peak = max(background_peak, background_active)
+    return {
+        "attempts": attempts, "foreground_attempts": foreground, "background_attempts": attempts - foreground,
+        "extra_background_attempts": sum(titles.values()) - len(titles), "background_http_422": background_422,
+        "router_active": sum(pending.values()), "upstream_attempts": starts, "upstream_active": sum(upstream.values()),
+        "upstream_peak": peak, "foreground_upstream_peak": foreground_peak, "background_upstream_peak": background_peak,
+        "worker_receipts": len(receipted), "receipts_match": receipted == actual_ids,
+    }
+
+
+def deepseek_trace(sessions, streams, router, worker_lines, *, actual_ids=None):
     # A rejected attempt might have no PG reservation. Scope those events to
     # this wave's new sessions, and retain retries under the same request ID.
     selected = {fingerprint(s): member for s, member in sessions.items()}
     require(len(selected) == len(sessions), "Ambiguous session fingerprint")
     by_owner = {member["tag"]: [] for member in sessions.values()}
     dispatched, finished, owners = {}, {}, {}
+    router_events, upstream_events = [], []
+    selected_events = {"local_model_dispatch", "local_model_rejected", "local_model_response"}
+    if actual_ids is not None:
+        selected_events.update(("local_model_queue_enter", "local_model_queue_leave"))
     for line in router:
         if not line.endswith("\n") or not line.startswith('{"event":"local_model_'):
             continue
         event = json.loads(line)
         member = selected.get(event.get("session"))
-        if member is None or event["event"] not in {"local_model_dispatch", "local_model_rejected", "local_model_response"}:
+        if member is None or event["event"] not in selected_events:
             continue
         key, tag = event["request"], member["tag"]
         require(event["owner"] == fingerprint(member["owner"]) and owners.setdefault(key, tag) == tag,
                 "Model router session or request belongs to another owner")
-        require(event["streams"] == streams, "DeepSeek stream limit changed during measurement")
+        if event["event"] != "local_model_queue_enter":
+            require(event["streams"] == streams, "DeepSeek stream limit changed during measurement")
+        router_events.append((event, tag))
         by_owner[tag].append({k: event[k] for k in (
             "event", "request", "at_ms", "background", "status", "wait_ms", "queue_only_ms", "recheck_ms"
         ) if k in event})
@@ -94,18 +148,24 @@ def deepseek_trace(sessions, streams, router, worker_lines):
             dispatched[key] = event
     for line in worker_lines:
         start = line.find("{")
-        if start < 0 or "deepseek_upstream_end" not in line:
+        if start < 0 or ("deepseek_upstream_end" not in line and "deepseek_upstream_start" not in line):
             continue
         event = json.loads(line[start:])
         key = event["request"]
-        if key not in owners or event["event"] != "deepseek_upstream_end":
+        if key not in owners or event["event"] not in ("deepseek_upstream_start", "deepseek_upstream_end"):
+            continue
+        if actual_ids is not None:
+            require(key in dispatched, "DeepSeek worker attempt without model dispatch")
+            upstream_events.append((event, dispatched[key]["background"]))
+        if event["event"] == "deepseek_upstream_start":
             continue
         require(not finished.get(key, {}).get("receipt"), "DeepSeek retried an already receipted request")
         finished[key] = event
         by_owner[owners[key]].append({k: event.get(k) for k in (
             "event", "request", "at_ms", "status", "elapsed_ms", "first_text_ms", "finish", "done", "receipt", "error"
         )})
-    return dispatched, finished, by_owner
+    activity = wave_activity(router_events, upstream_events, actual_ids) if actual_ids is not None else None
+    return dispatched, finished, by_owner, activity
 
 
 def main():
@@ -113,6 +173,7 @@ def main():
     state = Path(spec["state"])
     stack = json.loads((state / "running.json").read_bytes())
     remote = spec.get("deepseek", False)
+    priority = remote and stack.get("deepseek_model_queue", {}).get("foreground_priority") is True
     models = {DEEPSEEK} if remote else {"qwen2.5-7b","qwen2.5-7b-instruct"}
     require(stack.get("capacity_twenty") and stack.get("model_id") in models and
             spec["pg"] == stack["pg"] and spec["deployment"] == stack["deployment"], "Wrong model station")
@@ -143,7 +204,8 @@ def main():
                                 unconfirmed=[r for r in rows if spec.get("final") and r["state"] == "estimated"])
         if spec.get("final") and spec.get("workload") == "rf":
             predictions = prediction_ledger(pg, sessions, spec["start"])
-    if spec.get("final") and (rows or remote):
+    activity = None
+    if (spec.get("final") or (priority and spec.get("drain"))) and (rows or remote):
         wave_start = datetime.fromisoformat(spec["start"].replace("Z","+00:00"))
         require(all(datetime.fromisoformat(r["created_at"]) >= wave_start for r in rows),
                 "Measured session already has a model request from before this wave")
@@ -155,7 +217,10 @@ def main():
                                 stderr=subprocess.STDOUT, check=True, timeout=15)
         with (state / "logs/router.log").open() as router:
             if remote:
-                waits, upstream, events = deepseek_trace(sessions, spec["streams"], router, result.stdout.splitlines())
+                waits, upstream, events, activity = deepseek_trace(
+                    sessions, spec["streams"], router, result.stdout.splitlines(),
+                    actual_ids={fingerprint(row["request_id"]) for row in actual} if priority else None,
+                )
             else:
                 for line in router:
                     if line.endswith("\n") and line.startswith('{"event":"local_model_dispatch",'):
@@ -236,6 +301,8 @@ def main():
                 state, [r for r in own if r["state"] == "actual"]), "rows":public}
     if remote:
         output["provider"] = "deepseek-api"
+        if activity is not None:
+            output["queue_activity"] = activity
         output["actual_provider_receipts"] = len(upstream_ids)
         output["token_usage"] = {k: sum(r[k] for r in actual) for k in ("input_tokens", "output_tokens")}
         output["estimated_tokens"] = sum(r["estimated_tokens"] for r in rows if r["state"] == "estimated")

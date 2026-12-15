@@ -1,0 +1,3425 @@
+{
+  "baseline": "66182ce",
+  "baseline_sha256": "cbe8584b8884f6acb5da7b123691bd7f1e4990801b0db50788e0cfb798a39a43",
+  "date_local": "2026-12-15",
+  "trial_order": [
+    "r1-20",
+    "r1-30",
+    "r2-30",
+    "r2-20",
+    "r3-20",
+    "r3-30",
+    "mix-1",
+    "mix-2",
+    "mix-3"
+  ],
+  "waves": [
+    {
+      "name": "r1-20",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:22:25.418Z",
+      "status": "measured",
+      "charge": {
+        "streams": 20,
+        "states": {
+          "actual": 39,
+          "estimated": 1
+        },
+        "owners": 20,
+        "matched": 39,
+        "input": 194480,
+        "output": 261,
+        "estimated": 45960,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5128,
+        "ms": 1797304974004
+      },
+      "peak_all": 20,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 12051,
+      "upstream_http": {
+        "200": 39,
+        "null": 1
+      },
+      "upstream_finish": {
+        "stop": 39,
+        "null": 1
+      },
+      "upstream_errors": {
+        "transport": 1
+      },
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 39,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797304946548,
+        1797304966229
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 19,
+          "assistant_error": 1
+        },
+        "reply_ms_p95_success": 13243,
+        "neighbor_samples": 3,
+        "business": {
+          "success": 0,
+          "p95_ms": 3019,
+          "max_ms": 3019
+        },
+        "health": {
+          "success": 0,
+          "p95_ms": 3016,
+          "max_ms": 3016
+        },
+        "complete_visible_p95_ms": 13809,
+        "complete_confirmed_p95_ms": 13809,
+        "first_visible_p95_ms": 9645,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 20,
+        "queue_only_p95_ms": 1,
+        "recheck_p95_ms": 5,
+        "upstream_first_text_p95_ms": 7994,
+        "verified_answers": 19,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 39,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 194480,
+          "output_tokens": 261
+        },
+        "estimated_tokens": 45960,
+        "visible_partial_before_final": 19,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 20,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 5,
+          "worker_receipts": 39,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 19,
+        "all_verified": false
+      },
+      "delivery": {
+        "actual_foreground_receipts": 19,
+        "valid_persisted_stops": 19,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 7591,
+          "p95_ms": 9645,
+          "max_observed_ms": 9645,
+          "within_5_min": 19
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 8457,
+          "p95_ms": 13809,
+          "max_observed_ms": 13809,
+          "within_5_min": 19
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 8457,
+          "p95_ms": 13809,
+          "max_observed_ms": 13809,
+          "within_5_min": 19
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 8457,
+          "p95_ms": 13809,
+          "max_observed_ms": 13809,
+          "within_5_min": 19
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 8457,
+          "p95_ms": 13809,
+          "max_observed_ms": 13809,
+          "within_5_min": 19
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 6,
+          "max_observed_ms": 7,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 6020,
+          "p95_ms": 7994,
+          "max_observed_ms": 7994,
+          "within_5_min": 19
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 7023,
+          "p95_ms": 12099,
+          "max_observed_ms": 12099,
+          "within_5_min": 19
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 1,
+          "max_observed_ms": 4,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 5,
+          "max_observed_ms": 5,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "503": 3
+        },
+        "health": {
+          "503": 3
+        }
+      },
+      "pg": {
+        "samples": 117,
+        "peaks": {
+          "connections": 44,
+          "active": 3,
+          "idle_in_tx": 13,
+          "lock_waiters": 0,
+          "idle": 43,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [
+        {
+          "background": false,
+          "state": "estimated",
+          "reason": "upstream_unavailable",
+          "estimated_tokens": 45960,
+          "router_queue_only_ms": 0,
+          "router_recheck_ms": 0,
+          "worker_elapsed_ms": 19361,
+          "worker_first_text_ms": null,
+          "upstream_status": null,
+          "upstream_error": "transport",
+          "upstream_receipt": false
+        }
+      ],
+      "evidence_sha256": {
+        "result.json": "1171288c28eb32229f3d1ecab888aea394604dc8c61852daf02e3e49b9ac41b0",
+        "audit.json": "d91a21eaa166318e8ec75049ee6d57d70af1baa7a6f9965756165a466f5e8edd",
+        "charged.json": "8ffda4122b95aad035fb6665a36a0febb21a3c8aa7040fa1c97f1f997a2a3c49",
+        "upstream-spans.json": "9ed89c2e37be231dd5391e8535d4d295a43b79755355bfcdfb51002db7e81a54",
+        "pg.jsonl": "00ac777449ad295be3d6ce46179fdc27d7f30155dbe2663f2fdac301b0f111bf"
+      },
+      "log_markers": {
+        "message_title_join": 16,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 1,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "r1-30",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:23:20.817Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 40
+        },
+        "owners": 20,
+        "matched": 40,
+        "input": 203840,
+        "output": 304,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5168,
+        "ms": 1797305019619
+      },
+      "peak_all": 30,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 5786,
+      "upstream_http": {
+        "200": 40
+      },
+      "upstream_finish": {
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 40,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305001494,
+        1797305010814
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 20
+        },
+        "reply_ms_p95_success": 8788,
+        "neighbor_samples": 2,
+        "business": {
+          "success": 1,
+          "p95_ms": 3012,
+          "max_ms": 3012
+        },
+        "health": {
+          "success": 1,
+          "p95_ms": 3012,
+          "max_ms": 3012
+        },
+        "complete_visible_p95_ms": 9341,
+        "complete_confirmed_p95_ms": 9341,
+        "first_visible_p95_ms": 4949,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 12,
+        "upstream_first_text_p95_ms": 3296,
+        "verified_answers": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 40,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 203840,
+          "output_tokens": 304
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 19,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 30,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 40,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 20,
+        "all_verified": true
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3178,
+          "p95_ms": 4949,
+          "max_observed_ms": 6389,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4058,
+          "p95_ms": 9341,
+          "max_observed_ms": 10093,
+          "within_5_min": 20
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4058,
+          "p95_ms": 9341,
+          "max_observed_ms": 10093,
+          "within_5_min": 20
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4058,
+          "p95_ms": 9341,
+          "max_observed_ms": 10093,
+          "within_5_min": 20
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4058,
+          "p95_ms": 9341,
+          "max_observed_ms": 10093,
+          "within_5_min": 20
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 6,
+          "p95_ms": 13,
+          "max_observed_ms": 13,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1823,
+          "p95_ms": 3296,
+          "max_observed_ms": 4749,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2464,
+          "p95_ms": 7633,
+          "max_observed_ms": 8439,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 5,
+          "p95_ms": 12,
+          "max_observed_ms": 13,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "503": 1,
+          "200": 1
+        },
+        "health": {
+          "503": 1,
+          "200": 1
+        }
+      },
+      "pg": {
+        "samples": 90,
+        "peaks": {
+          "connections": 59,
+          "active": 3,
+          "idle_in_tx": 7,
+          "lock_waiters": 0,
+          "idle": 57,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "54a6820c991f7b62011f55681d0cf780977ed6225d4a1d238c20fbf9bfa54824",
+        "audit.json": "afdd4a355237672caaaabeae7bd4af02918b08a5a87a17fcf1c107c81d9178fd",
+        "charged.json": "0ee6233b5c39d88e81acd158423c20b55caec0a6df3046bedee33545bebb92e6",
+        "upstream-spans.json": "751eeaf8b8d67eaac4da94233063258d654962ea5bac649bf86777a1e1e6fa7d",
+        "pg.jsonl": "cf2a149fe4d596f2bb814caedc9f016331530c094d1277b656a747a32ea9c4a0"
+      },
+      "log_markers": {
+        "message_title_join": 18,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "r2-30",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:24:05.857Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 40
+        },
+        "owners": 20,
+        "matched": 40,
+        "input": 203840,
+        "output": 308,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5208,
+        "ms": 1797305065914
+      },
+      "peak_all": 30,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 6418,
+      "upstream_http": {
+        "200": 40
+      },
+      "upstream_finish": {
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 40,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305046390,
+        1797305055144
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 20
+        },
+        "reply_ms_p95_success": 7199,
+        "neighbor_samples": 3,
+        "business": {
+          "success": 3,
+          "p95_ms": 196,
+          "max_ms": 196
+        },
+        "health": {
+          "success": 3,
+          "p95_ms": 102,
+          "max_ms": 102
+        },
+        "complete_visible_p95_ms": 7707,
+        "complete_confirmed_p95_ms": 7707,
+        "first_visible_p95_ms": 6572,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 5,
+        "upstream_first_text_p95_ms": 5091,
+        "verified_answers": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 40,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 203840,
+          "output_tokens": 308
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 20,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 30,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 40,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 20,
+        "all_verified": true
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3092,
+          "p95_ms": 6572,
+          "max_observed_ms": 7000,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3385,
+          "p95_ms": 7707,
+          "max_observed_ms": 9400,
+          "within_5_min": 20
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3385,
+          "p95_ms": 7707,
+          "max_observed_ms": 9400,
+          "within_5_min": 20
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3385,
+          "p95_ms": 7707,
+          "max_observed_ms": 9400,
+          "within_5_min": 20
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3385,
+          "p95_ms": 7707,
+          "max_observed_ms": 9400,
+          "within_5_min": 20
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3,
+          "p95_ms": 5,
+          "max_observed_ms": 5,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1862,
+          "p95_ms": 5091,
+          "max_observed_ms": 5483,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2081,
+          "p95_ms": 6418,
+          "max_observed_ms": 7815,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2,
+          "p95_ms": 5,
+          "max_observed_ms": 5,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 3
+        },
+        "health": {
+          "200": 3
+        }
+      },
+      "pg": {
+        "samples": 91,
+        "peaks": {
+          "connections": 67,
+          "active": 2,
+          "idle_in_tx": 5,
+          "lock_waiters": 0,
+          "idle": 60,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "eabc4837cb06ed79b06f732fc5ba2aec12516d77928991568e52a50d4830a3bc",
+        "audit.json": "bee4304a4eb006d48ab30e31c8ec238703f43c67faab83621dd27d41385c0a4a",
+        "charged.json": "4d59cd34b7977c96703a3f040cec9d1aac5f2637e4652b83542ce6578a6603c3",
+        "upstream-spans.json": "2c0eeb15b6aac79c9e8f61f3b614e3854e6375dd1383d081c8ae180c6a33083c",
+        "pg.jsonl": "82c542dceed5bd94fdfc0a1405d065463b09ae657e0f17b5242a80a68296ae81"
+      },
+      "log_markers": {
+        "message_title_join": 17,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "r2-20",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:24:52.385Z",
+      "status": "measured",
+      "charge": {
+        "streams": 20,
+        "states": {
+          "actual": 40
+        },
+        "owners": 20,
+        "matched": 40,
+        "input": 203840,
+        "output": 191,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5248,
+        "ms": 1797305110118
+      },
+      "peak_all": 20,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 3261,
+      "upstream_http": {
+        "200": 40
+      },
+      "upstream_finish": {
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 40,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305093371,
+        1797305101096
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 20
+        },
+        "reply_ms_p95_success": 4995,
+        "neighbor_samples": 2,
+        "business": {
+          "success": 2,
+          "p95_ms": 184,
+          "max_ms": 184
+        },
+        "health": {
+          "success": 2,
+          "p95_ms": 177,
+          "max_ms": 177
+        },
+        "complete_visible_p95_ms": 5502,
+        "complete_confirmed_p95_ms": 5502,
+        "first_visible_p95_ms": 4282,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 20,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 3,
+        "upstream_first_text_p95_ms": 3132,
+        "verified_answers": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 40,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 203840,
+          "output_tokens": 191
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 20,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 20,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 5,
+          "worker_receipts": 40,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 20,
+        "all_verified": true
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3274,
+          "p95_ms": 4282,
+          "max_observed_ms": 5235,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3519,
+          "p95_ms": 5502,
+          "max_observed_ms": 5641,
+          "within_5_min": 20
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3519,
+          "p95_ms": 5502,
+          "max_observed_ms": 5641,
+          "within_5_min": 20
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3519,
+          "p95_ms": 5502,
+          "max_observed_ms": 5641,
+          "within_5_min": 20
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3519,
+          "p95_ms": 5502,
+          "max_observed_ms": 5641,
+          "within_5_min": 20
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 4,
+          "max_observed_ms": 5,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1833,
+          "p95_ms": 3132,
+          "max_observed_ms": 3850,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2061,
+          "p95_ms": 4039,
+          "max_observed_ms": 4546,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 3,
+          "max_observed_ms": 5,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 2
+        },
+        "health": {
+          "200": 2
+        }
+      },
+      "pg": {
+        "samples": 87,
+        "peaks": {
+          "connections": 66,
+          "active": 2,
+          "idle_in_tx": 19,
+          "lock_waiters": 0,
+          "idle": 63,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "40bc4bf65fd99653674754508ecb5a5f9b44b287919ac6a3db6f1d0bb1c4d204",
+        "audit.json": "025eb78cc6ad652231331b6dfba1ac40992b0111ddee634eacf45f40c62b4680",
+        "charged.json": "a169bf8c014bf1fd5b801de1c26d1f9d664bdbb6a3f827cebfe30a49028e9bb7",
+        "upstream-spans.json": "d5d28e89ad31e99210058c84281f6b34bf2ac79fc6558a6d8eb9e1489e40dee5",
+        "pg.jsonl": "d7d0c7db51d4e4e7abf315143ce6c78ef516e1b62d2349d896de4b1f69829c68"
+      },
+      "log_markers": {
+        "message_title_join": 19,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "r3-20",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:25:36.041Z",
+      "status": "measured",
+      "charge": {
+        "streams": 20,
+        "states": {
+          "actual": 40
+        },
+        "owners": 20,
+        "matched": 40,
+        "input": 203840,
+        "output": 358,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5288,
+        "ms": 1797305175743
+      },
+      "peak_all": 20,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 26914,
+      "upstream_http": {
+        "200": 40
+      },
+      "upstream_finish": {
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 40,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305136570,
+        1797305167665
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 20
+        },
+        "reply_ms_p95_success": 28764,
+        "neighbor_samples": 7,
+        "business": {
+          "success": 7,
+          "p95_ms": 191,
+          "max_ms": 191
+        },
+        "health": {
+          "success": 7,
+          "p95_ms": 191,
+          "max_ms": 191
+        },
+        "complete_visible_p95_ms": 29279,
+        "complete_confirmed_p95_ms": 29279,
+        "first_visible_p95_ms": 26343,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 20,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 9,
+        "upstream_first_text_p95_ms": 25122,
+        "verified_answers": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 40,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 203840,
+          "output_tokens": 358
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 20,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 20,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 5,
+          "worker_receipts": 40,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 20,
+        "all_verified": true
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 22741,
+          "p95_ms": 26343,
+          "max_observed_ms": 26343,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 24943,
+          "p95_ms": 29279,
+          "max_observed_ms": 29290,
+          "within_5_min": 20
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 24943,
+          "p95_ms": 29279,
+          "max_observed_ms": 29290,
+          "within_5_min": 20
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 24943,
+          "p95_ms": 29279,
+          "max_observed_ms": 29290,
+          "within_5_min": 20
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 24943,
+          "p95_ms": 29279,
+          "max_observed_ms": 29290,
+          "within_5_min": 20
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 9,
+          "max_observed_ms": 10,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 21572,
+          "p95_ms": 25122,
+          "max_observed_ms": 25430,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 23678,
+          "p95_ms": 27945,
+          "max_observed_ms": 27984,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 1,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 9,
+          "max_observed_ms": 10,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 7
+        },
+        "health": {
+          "200": 7
+        }
+      },
+      "pg": {
+        "samples": 130,
+        "peaks": {
+          "connections": 73,
+          "active": 3,
+          "idle_in_tx": 5,
+          "lock_waiters": 0,
+          "idle": 67,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "04c7ff9169a7bfaf3e826caa67658343551b7f8daade8115ce820244efc42388",
+        "audit.json": "e8ce88199c5b0b42b2cc4d363cac774265586cc492a2d86928e0889c59c03bd5",
+        "charged.json": "1f43ce7251ddb885fdc90f29ea95c90ae1be97997a0323cf3cdf088d74cad836",
+        "upstream-spans.json": "dfd3a096041237e7000ec7e6774b8e6c26b4b4ad8ef4d76fcdbacbd555b2ff56",
+        "pg.jsonl": "ae45c4252b93ec3a43adb670c98f3a339ecb310e185110195086dea47b056b1e"
+      },
+      "log_markers": {
+        "message_title_join": 18,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "r3-30",
+      "workload": "short",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:26:41.519Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 40
+        },
+        "owners": 20,
+        "matched": 40,
+        "input": 203840,
+        "output": 299,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5328,
+        "ms": 1797305221582
+      },
+      "peak_all": 30,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 6881,
+      "upstream_http": {
+        "200": 40
+      },
+      "upstream_finish": {
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 40,
+      "worker_receipts": 40,
+      "matched_final_ledger": 40,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305201974,
+        1797305210973
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 1,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 20
+        },
+        "reply_ms_p95_success": 7526,
+        "neighbor_samples": 3,
+        "business": {
+          "success": 3,
+          "p95_ms": 184,
+          "max_ms": 184
+        },
+        "health": {
+          "success": 3,
+          "p95_ms": 171,
+          "max_ms": 171
+        },
+        "complete_visible_p95_ms": 8014,
+        "complete_confirmed_p95_ms": 8014,
+        "first_visible_p95_ms": 5532,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 10,
+        "upstream_first_text_p95_ms": 4190,
+        "verified_answers": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 40,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 203840,
+          "output_tokens": 299
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 20,
+        "queue_activity": {
+          "attempts": 40,
+          "foreground_attempts": 20,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 40,
+          "upstream_active": 0,
+          "upstream_peak": 30,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 40,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "seen_rendered_answer": 20,
+        "all_verified": true
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 20,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2791,
+          "p95_ms": 5532,
+          "max_observed_ms": 7687,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4617,
+          "p95_ms": 8014,
+          "max_observed_ms": 8717,
+          "within_5_min": 20
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4617,
+          "p95_ms": 8014,
+          "max_observed_ms": 8717,
+          "within_5_min": 20
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4617,
+          "p95_ms": 8014,
+          "max_observed_ms": 8717,
+          "within_5_min": 20
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 4617,
+          "p95_ms": 8014,
+          "max_observed_ms": 8717,
+          "within_5_min": 20
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 10,
+          "max_observed_ms": 11,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1666,
+          "p95_ms": 4190,
+          "max_observed_ms": 6441,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3365,
+          "p95_ms": 6744,
+          "max_observed_ms": 7521,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 10,
+          "max_observed_ms": 10,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 3
+        },
+        "health": {
+          "200": 3
+        }
+      },
+      "pg": {
+        "samples": 91,
+        "peaks": {
+          "connections": 70,
+          "active": 2,
+          "idle_in_tx": 5,
+          "lock_waiters": 0,
+          "idle": 65,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "0716d7e8e2cd2032860a00c926b117dfe7bb4e6dd6f9ff6b9c5edba63d0ffeb7",
+        "audit.json": "d3a1890738e61d933ed1a72da0fdcf652b376e45233b6a018b4f1c9987331798",
+        "charged.json": "e924ae27127d2380134f2f90f075a432abace1d102618b960c17d5462d2e1c77",
+        "upstream-spans.json": "d794f9dab217d29c45d514e26c1b49e3c3d372e4c0cbd94959352496729e5ee0",
+        "pg.jsonl": "ada66116ce9e1dcbf53f2cdfc92c345d1fb5f88b0d30589e0a35dd1e4814ac32"
+      },
+      "log_markers": {
+        "message_title_join": 18,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "mix-1",
+      "workload": "rf",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:28:03.871Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 58,
+          "estimated": 1
+        },
+        "owners": 20,
+        "matched": 58,
+        "input": 385932,
+        "output": 2535,
+        "estimated": 47342,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5387,
+        "ms": 1797305322284
+      },
+      "peak_all": 28,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 12118,
+      "upstream_http": {
+        "200": 58,
+        "null": 1
+      },
+      "upstream_finish": {
+        "tool_calls": 19,
+        "stop": 39,
+        "null": 1
+      },
+      "upstream_errors": {
+        "transport": 1
+      },
+      "unpaired_starts": 0,
+      "provider_ends": 59,
+      "worker_receipts": 58,
+      "matched_final_ledger": 59,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305284503,
+        1797305313522
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 14,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 17,
+          "unexpected_answer": 2,
+          "assistant_error": 1
+        },
+        "reply_ms_p95_success": 29218,
+        "neighbor_samples": 7,
+        "business": {
+          "success": 7,
+          "p95_ms": 397,
+          "max_ms": 397
+        },
+        "health": {
+          "success": 7,
+          "p95_ms": 306,
+          "max_ms": 306
+        },
+        "complete_visible_p95_ms": null,
+        "complete_confirmed_p95_ms": null,
+        "first_visible_p95_ms": 27653,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 1,
+        "recheck_p95_ms": 7,
+        "upstream_first_text_p95_ms": 9098,
+        "verified_answers": 17,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 58,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 385932,
+          "output_tokens": 2535
+        },
+        "estimated_tokens": 47342,
+        "visible_partial_before_final": 19,
+        "queue_activity": {
+          "attempts": 59,
+          "foreground_attempts": 39,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 59,
+          "upstream_active": 0,
+          "upstream_peak": 28,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 58,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "prediction": {
+          "verified_tools": 19,
+          "matching_visible_answers": 17,
+          "recovered_answers": 0,
+          "native_http_429": 0,
+          "timings": {
+            "submit_to_tool_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 8342,
+              "p95_ms": 14256,
+              "max_observed_ms": 14256,
+              "within_5_min": 19
+            },
+            "tool_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 5450,
+              "p95_ms": 7388,
+              "max_observed_ms": 7388,
+              "within_5_min": 19
+            },
+            "tool_to_answer_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 10706,
+              "p95_ms": 13009,
+              "max_observed_ms": 13009,
+              "within_5_min": 19
+            },
+            "native_queue_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            },
+            "native_execution_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            }
+          }
+        },
+        "seen_rendered_answer": 17,
+        "all_verified": false
+      },
+      "delivery": {
+        "actual_foreground_receipts": 19,
+        "valid_persisted_stops": 17,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "prediction_timings": {
+          "submit_to_tool_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 8342,
+            "p95_ms": 14256,
+            "max_observed_ms": 14256,
+            "within_5_min": 19
+          },
+          "tool_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 5450,
+            "p95_ms": 7388,
+            "max_observed_ms": 7388,
+            "within_5_min": 19
+          },
+          "tool_to_answer_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 10706,
+            "p95_ms": 13009,
+            "max_observed_ms": 13009,
+            "within_5_min": 19
+          },
+          "native_queue_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          },
+          "native_execution_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          }
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 21002,
+          "p95_ms": 27653,
+          "max_observed_ms": 27653,
+          "within_5_min": 19
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 27183,
+          "p95_ms": null,
+          "max_observed_ms": 29748,
+          "within_5_min": 17
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 27183,
+          "p95_ms": null,
+          "max_observed_ms": 29748,
+          "within_5_min": 17
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 27183,
+          "p95_ms": null,
+          "max_observed_ms": 29748,
+          "within_5_min": 17
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 27183,
+          "p95_ms": null,
+          "max_observed_ms": 29748,
+          "within_5_min": 17
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2,
+          "p95_ms": 7,
+          "max_observed_ms": 8,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 6965,
+          "p95_ms": 9098,
+          "max_observed_ms": 9098,
+          "within_5_min": 19
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 17165,
+          "p95_ms": 22455,
+          "max_observed_ms": 22455,
+          "within_5_min": 19
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 1,
+          "max_observed_ms": 1,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 1,
+          "p95_ms": 7,
+          "max_observed_ms": 7,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 7
+        },
+        "health": {
+          "200": 7
+        }
+      },
+      "pg": {
+        "samples": 213,
+        "peaks": {
+          "connections": 129,
+          "active": 8,
+          "idle_in_tx": 61,
+          "lock_waiters": 1,
+          "idle": 85,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [
+        {
+          "background": false,
+          "state": "estimated",
+          "reason": "upstream_unavailable",
+          "estimated_tokens": 47342,
+          "router_queue_only_ms": 0,
+          "router_recheck_ms": 3,
+          "worker_elapsed_ms": 19223,
+          "worker_first_text_ms": null,
+          "upstream_status": null,
+          "upstream_error": "transport",
+          "upstream_receipt": false
+        }
+      ],
+      "evidence_sha256": {
+        "result.json": "90d27c656e87c90e0c89cc99cbab2691760f9895becfced0593617dd5a2d0368",
+        "audit.json": "c22e6b6ff42007b680a0c487bd4c1fd0bb7d41e80f6f78e8187ba89719c7a1d5",
+        "charged.json": "42db382c054a6129ac66f18712dc33493a9f7add45f84671070ea9c0a63b446d",
+        "upstream-spans.json": "b46a98cd410be082fbefb84cb420e6f9238dedfdd7dc71fd40db69b31e81cc08",
+        "pg.jsonl": "b9d02a4ab6044b8120cdf5f65a4497dc3e71307e79b9dcbad5f239a4e5ee7bdf",
+        "browser.json": "3aadbef17d7b0e9d9869497126167592d187860a4e66c34611c83d682e0dacf7",
+        "instant.json": "960b36aa42df407e8dcd4b9d8054578d5a60fc381c0693629a18d98667dba0c2",
+        "old.json": "4457503a8865e7b81cf7397663b6c74fd542f88432532dc510e903cba9597e16",
+        "business/requests.ndjson": "841ddd6f28ecd8b4111da39a255a182bdd4e89ce66af75efd2a3e3ecfbe0601a",
+        "business/summary.json": "02fac755c575ccd17b4da43e0edda58ac4b5a1eb06b302fdcaf1c02567b435ba",
+        "exits.json": "6f78cbd5798b49d6f9aed52aff67c0ecd26f3cc7a66eb65c75c5a335201056cb"
+      },
+      "assistant": {
+        "instant": {
+          "n": 20,
+          "p50": 965,
+          "p95": 1127,
+          "max": 1131,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305291799,
+            1797305294095
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 391.4,
+            "animation_end_ms": 680.3,
+            "editor_focus_ms": 686.6,
+            "first_trusted_input_ms": 953.8
+          },
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "validate_call": 294.33
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "click_after_visible_ms": {
+            "n": 20,
+            "p50": 572,
+            "p95": 700,
+            "max": 708,
+            "within_2s": 20
+          },
+          "submit_span_ms": 2386
+        },
+        "login_ms": {
+          "n": 20,
+          "p50": 6742,
+          "p95": 7321,
+          "max": 7516,
+          "within_2s": 0
+        },
+        "first": {
+          "n": 20,
+          "p50": 1215.6,
+          "p95": 1273.6,
+          "max": 1278.3,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305285060.1,
+            1797305285068.1
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 708,
+            "animation_end_ms": 825.6,
+            "editor_focus_ms": 832.4,
+            "first_trusted_input_ms": 1272.9
+          },
+          "list_verified_p95_ms": 900.9,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 598.69,
+            "validate_auth_commit": 14.98,
+            "validate_auth_connect": 7.34,
+            "validate_authority_total": 338.13,
+            "validate_call": 598.63,
+            "validate_grant_binding": 18.23,
+            "validate_grant_login": 14.4,
+            "validate_handoff_lookup": 26.76,
+            "validate_handoff_recheck": 15.2,
+            "validate_member_commit": 13.54,
+            "validate_member_connect": 32.38,
+            "validate_member_expiry": 11.55,
+            "validate_member_tier": 47.84,
+            "validate_wait": 598.64,
+            "validate_worker_wait": 152.61
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "return": {
+          "n": 20,
+          "p50": 989.6,
+          "p95": 1193.8,
+          "max": 1202,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305288663.3,
+            1797305288688
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 840.8,
+            "animation_end_ms": 791.7,
+            "editor_focus_ms": 855.9,
+            "first_trusted_input_ms": 1193.3
+          },
+          "list_verified_p95_ms": 939,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 805.59,
+            "validate_auth_commit": 51.88,
+            "validate_auth_connect": 31.01,
+            "validate_authority_total": 515.29,
+            "validate_call": 805.51,
+            "validate_grant_binding": 46.34,
+            "validate_grant_login": 34.64,
+            "validate_handoff_lookup": 69.61,
+            "validate_handoff_recheck": 46.55,
+            "validate_member_commit": 41.4,
+            "validate_member_connect": 72.77,
+            "validate_member_expiry": 36.48,
+            "validate_member_tier": 137.2,
+            "validate_wait": 805.53,
+            "validate_worker_wait": 184.85
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "old": {
+          "n": 20,
+          "p50": 588,
+          "p95": 693,
+          "max": 740,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305286422.8,
+            1797305286438
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "pre_open_reads": 0
+        }
+      },
+      "business_load": {
+        "total": {
+          "n": 260,
+          "ok": 260,
+          "errors": {},
+          "p50_ms": 114.55,
+          "p95_ms": 1717.2,
+          "max_ms": 1766.77,
+          "p95_correct_all_ms": 1717.2,
+          "ok_p95_ms": 1717.2,
+          "wire_ok_p95_ms": 1714.24,
+          "ok_within_2s": 260,
+          "queue_p95_ms": 3.73
+        },
+        "during_model": {
+          "n": 204,
+          "ok": 204,
+          "p95_ms": 1744.87,
+          "max_ms": 1766.77,
+          "routes": {
+            "overview": 33,
+            "library_list": 31,
+            "rename": 20,
+            "allowances": 10,
+            "operations": 10,
+            "usage_records": 10,
+            "knowledge_sources": 12,
+            "detail": 14,
+            "foreign": 15,
+            "standardize": 14,
+            "subscription": 12,
+            "orders": 10,
+            "session": 13
+          }
+        },
+        "failures": 0
+      },
+      "exits": {
+        "model": 2,
+        "business": 0,
+        "browser": 0,
+        "old": 0,
+        "instant": 0
+      },
+      "offline_rf": {
+        "original": 17,
+        "verified_tool": 19,
+        "stored_hash": 19,
+        "page_hash": 19,
+        "primary_matches": 19,
+        "strict": 17,
+        "qualified": 17,
+        "extra_text_flags": {
+          "Each temperature must be explicitly in degrees Celsius": 1,
+          "The answer names a different polymer": 1
+        }
+      },
+      "log_markers": {
+        "message_title_join": 13,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 1,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "mix-2",
+      "workload": "rf",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:29:49.932Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 60
+        },
+        "owners": 20,
+        "matched": 60,
+        "input": 405345,
+        "output": 2750,
+        "estimated": 0,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5447,
+        "ms": 1797305432588
+      },
+      "peak_all": 30,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 13613,
+      "upstream_http": {
+        "200": 60
+      },
+      "upstream_finish": {
+        "tool_calls": 20,
+        "stop": 40
+      },
+      "upstream_errors": {},
+      "unpaired_starts": 0,
+      "provider_ends": 60,
+      "worker_receipts": 60,
+      "matched_final_ledger": 60,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305390821,
+        1797305421938
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 16,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "unexpected_answer": 3,
+          "verified_answer": 17
+        },
+        "reply_ms_p95_success": 31109,
+        "neighbor_samples": 8,
+        "business": {
+          "success": 8,
+          "p95_ms": 366,
+          "max_ms": 366
+        },
+        "health": {
+          "success": 8,
+          "p95_ms": 367,
+          "max_ms": 367
+        },
+        "complete_visible_p95_ms": null,
+        "complete_confirmed_p95_ms": null,
+        "first_visible_p95_ms": 28366,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 15,
+        "upstream_first_text_p95_ms": 10263,
+        "verified_answers": 17,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 60,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 405345,
+          "output_tokens": 2750
+        },
+        "estimated_tokens": 0,
+        "visible_partial_before_final": 20,
+        "queue_activity": {
+          "attempts": 60,
+          "foreground_attempts": 40,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 60,
+          "upstream_active": 0,
+          "upstream_peak": 30,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 60,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "prediction": {
+          "verified_tools": 20,
+          "matching_visible_answers": 17,
+          "recovered_answers": 0,
+          "native_http_429": 0,
+          "timings": {
+            "submit_to_tool_ms": {
+              "planned": 20,
+              "observed": 20,
+              "p50_ms": 8504,
+              "p95_ms": 13797,
+              "max_observed_ms": 16874,
+              "within_5_min": 20
+            },
+            "tool_ms": {
+              "planned": 20,
+              "observed": 20,
+              "p50_ms": 4482,
+              "p95_ms": 6071,
+              "max_observed_ms": 6518,
+              "within_5_min": 20
+            },
+            "tool_to_answer_ms": {
+              "planned": 20,
+              "observed": 20,
+              "p50_ms": 11674,
+              "p95_ms": 14182,
+              "max_observed_ms": 17929,
+              "within_5_min": 20
+            },
+            "native_queue_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            },
+            "native_execution_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            }
+          }
+        },
+        "seen_rendered_answer": 17,
+        "all_verified": false
+      },
+      "delivery": {
+        "actual_foreground_receipts": 20,
+        "valid_persisted_stops": 17,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "prediction_timings": {
+          "submit_to_tool_ms": {
+            "planned": 20,
+            "observed": 20,
+            "p50_ms": 8504,
+            "p95_ms": 13797,
+            "max_observed_ms": 16874,
+            "within_5_min": 20
+          },
+          "tool_ms": {
+            "planned": 20,
+            "observed": 20,
+            "p50_ms": 4482,
+            "p95_ms": 6071,
+            "max_observed_ms": 6518,
+            "within_5_min": 20
+          },
+          "tool_to_answer_ms": {
+            "planned": 20,
+            "observed": 20,
+            "p50_ms": 11674,
+            "p95_ms": 14182,
+            "max_observed_ms": 17929,
+            "within_5_min": 20
+          },
+          "native_queue_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          },
+          "native_execution_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          }
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 20677,
+          "p95_ms": 28366,
+          "max_observed_ms": 29714,
+          "within_5_min": 20
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 25021,
+          "p95_ms": null,
+          "max_observed_ms": 31627,
+          "within_5_min": 17
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 25021,
+          "p95_ms": null,
+          "max_observed_ms": 31627,
+          "within_5_min": 17
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 25021,
+          "p95_ms": null,
+          "max_observed_ms": 31627,
+          "within_5_min": 17
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 17,
+          "p50_ms": 25021,
+          "p95_ms": null,
+          "max_observed_ms": 31627,
+          "within_5_min": 17
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 7,
+          "p95_ms": 16,
+          "max_observed_ms": 18,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 7164,
+          "p95_ms": 10263,
+          "max_observed_ms": 11241,
+          "within_5_min": 20
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 17443,
+          "p95_ms": 25108,
+          "max_observed_ms": 27460,
+          "within_5_min": 20
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 7,
+          "p95_ms": 15,
+          "max_observed_ms": 17,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 8
+        },
+        "health": {
+          "200": 8
+        }
+      },
+      "pg": {
+        "samples": 223,
+        "peaks": {
+          "connections": 132,
+          "active": 12,
+          "idle_in_tx": 63,
+          "lock_waiters": 0,
+          "idle": 92,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [],
+      "evidence_sha256": {
+        "result.json": "da11a92e5d386b15ceb0c610a3e48647c1313cd286610b2798a3787e3c8521b8",
+        "audit.json": "73921c00fb37bf476fe5f282a7087a0e75b88d940d9bddf9c2e4566f1d81edf0",
+        "charged.json": "dd33b3b434ec7226cf8f273177a883f1699c4615a34c9d3372822b34d06d6c66",
+        "upstream-spans.json": "a6bb493880937f7653bb01d4c6b7a76a95a632b2a7f4191b7595198536498d77",
+        "pg.jsonl": "3a756a8218e25428aef1592b8100d91ce0e91613c2ee7f8230cf65e405b0237e",
+        "browser.json": "58a7a6d41b07cd754100d0d5494a309b28fb6857b58557d07739bae24e737376",
+        "instant.json": "20f6f9e314069bfa3c2203b14f59d46053d9ee10557320b1132145b91df0f968",
+        "old.json": "28a0ae649417fcede989921eebda48e98b6b239b4d5ba18439b8b34d571ac08a",
+        "business/requests.ndjson": "5714dcc0b8cf216c6df4d4e6076a663f5309fc35d791990454e68da852138feb",
+        "business/summary.json": "658c00b1d552738881e2b2a16dd95095a8d15d4cbc2480ebcc1bc9185fad1cff",
+        "exits.json": "6f78cbd5798b49d6f9aed52aff67c0ecd26f3cc7a66eb65c75c5a335201056cb"
+      },
+      "assistant": {
+        "instant": {
+          "n": 20,
+          "p50": 1060,
+          "p95": 1371,
+          "max": 1372,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305397675,
+            1797305399646
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 483.1,
+            "animation_end_ms": 916.6,
+            "editor_focus_ms": 924,
+            "first_trusted_input_ms": 1178.7
+          },
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "validate_call": 283.53
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "click_after_visible_ms": {
+            "n": 20,
+            "p50": 324,
+            "p95": 631,
+            "max": 637,
+            "within_2s": 20
+          },
+          "submit_span_ms": 2806
+        },
+        "login_ms": {
+          "n": 20,
+          "p50": 6720,
+          "p95": 7118,
+          "max": 7188,
+          "within_2s": 0
+        },
+        "first": {
+          "n": 20,
+          "p50": 1069.1,
+          "p95": 1228.7,
+          "max": 1259.9,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305391137,
+            1797305391159.4
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 649.3,
+            "animation_end_ms": 896.2,
+            "editor_focus_ms": 917.7,
+            "first_trusted_input_ms": 1228.1
+          },
+          "list_verified_p95_ms": 827.9,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 595.83,
+            "validate_auth_commit": 11.83,
+            "validate_auth_connect": 9.23,
+            "validate_authority_total": 354.05,
+            "validate_call": 595.78,
+            "validate_grant_binding": 11.81,
+            "validate_grant_login": 14.66,
+            "validate_handoff_lookup": 27.96,
+            "validate_handoff_recheck": 22.97,
+            "validate_member_commit": 28.03,
+            "validate_member_connect": 42.39,
+            "validate_member_expiry": 19.81,
+            "validate_member_tier": 83.28,
+            "validate_wait": 595.79,
+            "validate_worker_wait": 138.7
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "return": {
+          "n": 20,
+          "p50": 976.1,
+          "p95": 1211,
+          "max": 1221.7,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305394693.5,
+            1797305394720.7
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 847.4,
+            "animation_end_ms": 822.1,
+            "editor_focus_ms": 898.4,
+            "first_trusted_input_ms": 1210.5
+          },
+          "list_verified_p95_ms": 1034.8,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 814.58,
+            "validate_auth_commit": 41.92,
+            "validate_auth_connect": 19.38,
+            "validate_authority_total": 609.34,
+            "validate_call": 814.51,
+            "validate_grant_binding": 73.53,
+            "validate_grant_login": 29.11,
+            "validate_handoff_lookup": 87.15,
+            "validate_handoff_recheck": 32.68,
+            "validate_member_commit": 33.95,
+            "validate_member_connect": 83.85,
+            "validate_member_expiry": 36.77,
+            "validate_member_tier": 149.99,
+            "validate_wait": 814.52,
+            "validate_worker_wait": 236.23
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "old": {
+          "n": 20,
+          "p50": 598,
+          "p95": 1006,
+          "max": 1052,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305392465.4,
+            1797305392470.9001
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "pre_open_reads": 0
+        }
+      },
+      "business_load": {
+        "total": {
+          "n": 300,
+          "ok": 300,
+          "errors": {},
+          "p50_ms": 111.63,
+          "p95_ms": 1645.79,
+          "max_ms": 1704.54,
+          "p95_correct_all_ms": 1645.79,
+          "ok_p95_ms": 1645.79,
+          "wire_ok_p95_ms": 1644.36,
+          "ok_within_2s": 300,
+          "queue_p95_ms": 3.25
+        },
+        "during_model": {
+          "n": 232,
+          "ok": 232,
+          "p95_ms": 1671.0,
+          "max_ms": 1704.54,
+          "routes": {
+            "overview": 35,
+            "library_list": 33,
+            "rename": 20,
+            "allowances": 13,
+            "operations": 13,
+            "usage_records": 13,
+            "knowledge_sources": 14,
+            "detail": 16,
+            "foreign": 17,
+            "standardize": 16,
+            "subscription": 14,
+            "orders": 13,
+            "session": 15
+          }
+        },
+        "failures": 0
+      },
+      "exits": {
+        "model": 2,
+        "business": 0,
+        "browser": 0,
+        "old": 0,
+        "instant": 0
+      },
+      "offline_rf": {
+        "original": 17,
+        "verified_tool": 20,
+        "stored_hash": 20,
+        "page_hash": 20,
+        "primary_matches": 20,
+        "strict": 17,
+        "qualified": 17,
+        "extra_text_flags": {
+          "The answer names a different polymer": 1,
+          "Each temperature must be explicitly in degrees Celsius": 2
+        }
+      },
+      "log_markers": {
+        "message_title_join": 19,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 0,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    },
+    {
+      "name": "mix-3",
+      "workload": "rf",
+      "planned": 20,
+      "wave_start": "2026-12-15T03:31:42.884Z",
+      "status": "measured",
+      "charge": {
+        "streams": 30,
+        "states": {
+          "actual": 57,
+          "estimated": 2
+        },
+        "owners": 20,
+        "matched": 57,
+        "input": 376449,
+        "output": 2477,
+        "estimated": 94058,
+        "unique_upstream": true,
+        "reserved": 0,
+        "rf": 0,
+        "count": 5506,
+        "ms": 1797305558755
+      },
+      "peak_all": 30,
+      "peak_foreground": 20,
+      "elapsed_at_provider_p95_ms": 32580,
+      "upstream_http": {
+        "200": 57,
+        "null": 2
+      },
+      "upstream_finish": {
+        "tool_calls": 19,
+        "null": 2,
+        "stop": 38
+      },
+      "upstream_errors": {
+        "transport": 2
+      },
+      "unpaired_starts": 0,
+      "provider_ends": 59,
+      "worker_receipts": 57,
+      "matched_final_ledger": 59,
+      "all_receipts_match": true,
+      "window_ms": [
+        1797305503345,
+        1797305550342
+      ],
+      "summary": {
+        "submissions": 20,
+        "start_spread_ms": 14,
+        "exactly_one_persisted": 20,
+        "verdicts": {
+          "verified_answer": 15,
+          "assistant_error": 1,
+          "unexpected_answer": 4
+        },
+        "reply_ms_p95_success": 46996,
+        "neighbor_samples": 11,
+        "business": {
+          "success": 11,
+          "p95_ms": 384,
+          "max_ms": 384
+        },
+        "health": {
+          "success": 11,
+          "p95_ms": 307,
+          "max_ms": 307
+        },
+        "complete_visible_p95_ms": null,
+        "complete_confirmed_p95_ms": null,
+        "first_visible_p95_ms": 45766,
+        "provider": "deepseek-api",
+        "model": "deepseek-v4-flash-agent",
+        "streams": 30,
+        "queue_only_p95_ms": 0,
+        "recheck_p95_ms": 4,
+        "upstream_first_text_p95_ms": null,
+        "verified_answers": 14,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0,
+          "browser_http_429": 0
+        },
+        "provider_receipts": 57,
+        "background_receipts": 20,
+        "token_usage": {
+          "input_tokens": 376449,
+          "output_tokens": 2477
+        },
+        "estimated_tokens": 94058,
+        "visible_partial_before_final": 18,
+        "queue_activity": {
+          "attempts": 59,
+          "foreground_attempts": 39,
+          "background_attempts": 20,
+          "extra_background_attempts": 0,
+          "background_http_422": 0,
+          "router_active": 0,
+          "upstream_attempts": 59,
+          "upstream_active": 0,
+          "upstream_peak": 30,
+          "foreground_upstream_peak": 20,
+          "background_upstream_peak": 10,
+          "worker_receipts": 57,
+          "receipts_match": true
+        },
+        "queue_drained": true,
+        "prediction": {
+          "verified_tools": 19,
+          "matching_visible_answers": 15,
+          "recovered_answers": 1,
+          "native_http_429": 0,
+          "timings": {
+            "submit_to_tool_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 22491,
+              "p95_ms": 35359,
+              "max_observed_ms": 35359,
+              "within_5_min": 19
+            },
+            "tool_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 1023,
+              "p95_ms": 3317,
+              "max_observed_ms": 3317,
+              "within_5_min": 19
+            },
+            "tool_to_answer_ms": {
+              "planned": 20,
+              "observed": 19,
+              "p50_ms": 17209,
+              "p95_ms": 20679,
+              "max_observed_ms": 20679,
+              "within_5_min": 19
+            },
+            "native_queue_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            },
+            "native_execution_ms": {
+              "planned": 20,
+              "observed": 0,
+              "p50_ms": null,
+              "p95_ms": null,
+              "max_observed_ms": null,
+              "within_5_min": 0
+            }
+          }
+        },
+        "seen_rendered_answer": 15,
+        "all_verified": false
+      },
+      "delivery": {
+        "actual_foreground_receipts": 18,
+        "valid_persisted_stops": 15,
+        "rate_limits": {
+          "router_rejected_429": 0,
+          "platform_response_429": 0,
+          "upstream_429": 0
+        },
+        "prediction_timings": {
+          "submit_to_tool_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 22491,
+            "p95_ms": 35359,
+            "max_observed_ms": 35359,
+            "within_5_min": 19
+          },
+          "tool_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 1023,
+            "p95_ms": 3317,
+            "max_observed_ms": 3317,
+            "within_5_min": 19
+          },
+          "tool_to_answer_ms": {
+            "planned": 20,
+            "observed": 19,
+            "p50_ms": 17209,
+            "p95_ms": 20679,
+            "max_observed_ms": 20679,
+            "within_5_min": 19
+          },
+          "native_queue_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          },
+          "native_execution_ms": {
+            "planned": 20,
+            "observed": 0,
+            "p50_ms": null,
+            "p95_ms": null,
+            "max_observed_ms": null,
+            "within_5_min": 0
+          }
+        },
+        "first_visible_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 38379,
+          "p95_ms": 45766,
+          "max_observed_ms": 45766,
+          "within_5_min": 19
+        },
+        "terminal_text_visible_ms": {
+          "planned": 20,
+          "observed": 15,
+          "p50_ms": 45288,
+          "p95_ms": null,
+          "max_observed_ms": 47555,
+          "within_5_min": 15
+        },
+        "correct_stop_visible_ms": {
+          "planned": 20,
+          "observed": 15,
+          "p50_ms": 45288,
+          "p95_ms": null,
+          "max_observed_ms": 47555,
+          "within_5_min": 15
+        },
+        "verified_stop_visible_ms": {
+          "planned": 20,
+          "observed": 14,
+          "p50_ms": 46648,
+          "p95_ms": null,
+          "max_observed_ms": 47555,
+          "within_5_min": 14
+        },
+        "verified_stop_confirmed_ms": {
+          "planned": 20,
+          "observed": 14,
+          "p50_ms": 46648,
+          "p95_ms": null,
+          "max_observed_ms": 47555,
+          "within_5_min": 14
+        },
+        "foreground_queue_wait_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 3,
+          "p95_ms": 6,
+          "max_observed_ms": 12,
+          "within_5_min": 20
+        },
+        "foreground_worker_first_text_ms": {
+          "planned": 20,
+          "observed": 18,
+          "p50_ms": 13647,
+          "p95_ms": null,
+          "max_observed_ms": 14790,
+          "within_5_min": 18
+        },
+        "foreground_worker_ms": {
+          "planned": 20,
+          "observed": 19,
+          "p50_ms": 36884,
+          "p95_ms": 44773,
+          "max_observed_ms": 44773,
+          "within_5_min": 19
+        },
+        "foreground_queue_only_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 0,
+          "p95_ms": 0,
+          "max_observed_ms": 0,
+          "within_5_min": 20
+        },
+        "foreground_recheck_ms": {
+          "planned": 20,
+          "observed": 20,
+          "p50_ms": 2,
+          "p95_ms": 4,
+          "max_observed_ms": 11,
+          "within_5_min": 20
+        }
+      },
+      "neighbors_http": {
+        "business": {
+          "200": 11
+        },
+        "health": {
+          "200": 11
+        }
+      },
+      "pg": {
+        "samples": 248,
+        "peaks": {
+          "connections": 130,
+          "active": 5,
+          "idle_in_tx": 63,
+          "lock_waiters": 0,
+          "idle": 87,
+          "long_tx": 0
+        }
+      },
+      "no_actual_receipt": [
+        {
+          "background": false,
+          "state": "estimated",
+          "reason": "upstream_unavailable",
+          "estimated_tokens": 47325,
+          "router_queue_only_ms": 0,
+          "router_recheck_ms": 0,
+          "worker_elapsed_ms": 19165,
+          "worker_first_text_ms": null,
+          "upstream_status": null,
+          "upstream_error": "transport",
+          "upstream_receipt": false
+        },
+        {
+          "background": false,
+          "state": "estimated",
+          "reason": "upstream_unavailable",
+          "estimated_tokens": 46733,
+          "router_queue_only_ms": 0,
+          "router_recheck_ms": 0,
+          "worker_elapsed_ms": 19144,
+          "worker_first_text_ms": null,
+          "upstream_status": null,
+          "upstream_error": "transport",
+          "upstream_receipt": false
+        }
+      ],
+      "evidence_sha256": {
+        "result.json": "411b564271abdcd348903b2f08bc3e37bfd61039fd2d0226094f3beb4a136817",
+        "audit.json": "4f651f31738807fa2b9e67dd0039916ab5032cce9704230dda7612b9992878f8",
+        "charged.json": "e59e3c53ec56b295ab6a825dc8e4e5c3d86b76bea50c92cfd27b9a310ac3994d",
+        "upstream-spans.json": "adf4acec3f4467ddeeb28368fa8f97c6f963af8727bfe290949e3821897c2f7a",
+        "pg.jsonl": "d41b1ad063010d29525cf5f3426c63cca0c9c806038747ad964c0376ec4f4212",
+        "browser.json": "e339987a13a1b9bb115990aedd8577be920d23d68f96da74475702cc59baa834",
+        "instant.json": "9e37ec0c057676c54cac5a6863edb594c0924463dc24b81fd5eb5d76f242d74b",
+        "old.json": "57e72fea7f00823e2d5c6ae61307d83d37d736af43977652da40701446991331",
+        "business/requests.ndjson": "a106ef19142ef112b37e19b1ce27b7c782d5b4a58099525a11543660984eee76",
+        "business/summary.json": "613eedfdbb48ceec564e09febb34055c74e9e89bfc12fd02e1464295657961ad",
+        "exits.json": "6f78cbd5798b49d6f9aed52aff67c0ecd26f3cc7a66eb65c75c5a335201056cb"
+      },
+      "assistant": {
+        "instant": {
+          "n": 20,
+          "p50": 1013,
+          "p95": 1103,
+          "max": 1117,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305509876,
+            1797305512687
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 359.5,
+            "animation_end_ms": 664.7,
+            "editor_focus_ms": 672.4,
+            "first_trusted_input_ms": 882.9
+          },
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "validate_call": 141.98
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "click_after_visible_ms": {
+            "n": 20,
+            "p50": 548,
+            "p95": 627,
+            "max": 636,
+            "within_2s": 20
+          },
+          "submit_span_ms": 1680
+        },
+        "login_ms": {
+          "n": 20,
+          "p50": 5847,
+          "p95": 6917,
+          "max": 6946,
+          "within_2s": 0
+        },
+        "first": {
+          "n": 20,
+          "p50": 1059.1,
+          "p95": 1173.9,
+          "max": 1331.2,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305504037,
+            1797305504065.6
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 439.3,
+            "animation_end_ms": 881.2,
+            "editor_focus_ms": 885.2,
+            "first_trusted_input_ms": 1173.3
+          },
+          "list_verified_p95_ms": 635.8,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 367.38,
+            "validate_auth_commit": 16.69,
+            "validate_auth_connect": 11.97,
+            "validate_authority_total": 224.8,
+            "validate_call": 367.32,
+            "validate_grant_binding": 12.24,
+            "validate_grant_login": 14.47,
+            "validate_handoff_lookup": 28.44,
+            "validate_handoff_recheck": 13.89,
+            "validate_member_commit": 8.77,
+            "validate_member_connect": 22.47,
+            "validate_member_expiry": 9.64,
+            "validate_member_tier": 49.11,
+            "validate_wait": 367.33,
+            "validate_worker_wait": 122.64
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "return": {
+          "n": 20,
+          "p50": 1074.5,
+          "p95": 1225.6,
+          "max": 1240.5,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305507693.5,
+            1797305507704.8
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "p95_segments_ms": {
+            "authorization_receipt_ms": 814.3,
+            "animation_end_ms": 760,
+            "editor_focus_ms": 829.6,
+            "first_trusted_input_ms": 1225.2
+          },
+          "list_verified_p95_ms": 944.4,
+          "forced_ok_once": 20,
+          "authority_p95_ms": {
+            "router_total": 727.94,
+            "validate_auth_commit": 31.47,
+            "validate_auth_connect": 19.32,
+            "validate_authority_total": 475.19,
+            "validate_call": 727.85,
+            "validate_grant_binding": 36.84,
+            "validate_grant_login": 31.05,
+            "validate_handoff_lookup": 81.02,
+            "validate_handoff_recheck": 38.01,
+            "validate_member_commit": 30.55,
+            "validate_member_connect": 73.59,
+            "validate_member_expiry": 39.49,
+            "validate_member_tier": 131.93,
+            "validate_wait": 727.86,
+            "validate_worker_wait": 190.89
+          },
+          "clicks_while_a_model_turn_pending": 20,
+          "same_doc_count": 20
+        },
+        "old": {
+          "n": 20,
+          "p50": 613,
+          "p95": 660,
+          "max": 665,
+          "within_2s": 20,
+          "start_range_ms": [
+            1797305505368.1,
+            1797305505401.1
+          ],
+          "clicks_during_foreground_upstream": 20,
+          "pre_open_reads": 0
+        }
+      },
+      "business_load": {
+        "total": {
+          "n": 380,
+          "ok": 380,
+          "errors": {},
+          "p50_ms": 108.92,
+          "p95_ms": 1633.31,
+          "max_ms": 1781.89,
+          "p95_correct_all_ms": 1633.31,
+          "ok_p95_ms": 1633.31,
+          "wire_ok_p95_ms": 1631.69,
+          "ok_within_2s": 380,
+          "queue_p95_ms": 2.84
+        },
+        "during_model": {
+          "n": 320,
+          "ok": 320,
+          "p95_ms": 1719.63,
+          "max_ms": 1781.89,
+          "routes": {
+            "overview": 42,
+            "library_list": 42,
+            "rename": 20,
+            "allowances": 22,
+            "operations": 22,
+            "usage_records": 22,
+            "knowledge_sources": 22,
+            "detail": 22,
+            "foreign": 22,
+            "standardize": 21,
+            "session": 21,
+            "subscription": 21,
+            "orders": 21
+          }
+        },
+        "failures": 0
+      },
+      "exits": {
+        "model": 2,
+        "business": 0,
+        "browser": 0,
+        "old": 0,
+        "instant": 0
+      },
+      "offline_rf": {
+        "original": 14,
+        "verified_tool": 19,
+        "stored_hash": 19,
+        "page_hash": 19,
+        "primary_matches": 19,
+        "strict": 15,
+        "qualified": 14,
+        "extra_text_flags": {
+          "Each temperature must be explicitly in degrees Celsius": 2,
+          "Temperature differs from both the native value and its two-decimal rounding": 2
+        }
+      },
+      "log_markers": {
+        "message_title_join": 20,
+        "same_request_already_dispatched": 0,
+        "dispatch_unconfirmed": 2,
+        "no_output_generated": 0,
+        "explicit_title_error": 0,
+        "invalid_input": 0,
+        "model_rate_limit": 0
+      }
+    }
+  ],
+  "by_stream_count": {
+    "20": {
+      "planned": 60,
+      "waves": [
+        "r1-20",
+        "r2-20",
+        "r3-20"
+      ],
+      "metrics": {
+        "first_visible_ms": {
+          "observed": 59,
+          "p95_ms": 25466,
+          "max_ms": 26343
+        },
+        "verified_stop_confirmed_ms": {
+          "observed": 59,
+          "p95_ms": 28234,
+          "max_ms": 29290
+        },
+        "foreground_queue_only_ms": {
+          "observed": 60,
+          "p95_ms": 1,
+          "max_ms": 4
+        },
+        "foreground_recheck_ms": {
+          "observed": 60,
+          "p95_ms": 8,
+          "max_ms": 10
+        },
+        "foreground_worker_first_text_ms": {
+          "observed": 59,
+          "p95_ms": 24250,
+          "max_ms": 25430
+        }
+      }
+    },
+    "30": {
+      "planned": 60,
+      "waves": [
+        "r1-30",
+        "r2-30",
+        "r3-30"
+      ],
+      "metrics": {
+        "first_visible_ms": {
+          "observed": 60,
+          "p95_ms": 6389,
+          "max_ms": 7687
+        },
+        "verified_stop_confirmed_ms": {
+          "observed": 60,
+          "p95_ms": 8717,
+          "max_ms": 10093
+        },
+        "foreground_queue_only_ms": {
+          "observed": 60,
+          "p95_ms": 0,
+          "max_ms": 0
+        },
+        "foreground_recheck_ms": {
+          "observed": 60,
+          "p95_ms": 10,
+          "max_ms": 13
+        },
+        "foreground_worker_first_text_ms": {
+          "observed": 60,
+          "p95_ms": 4749,
+          "max_ms": 6441
+        }
+      }
+    }
+  },
+  "failed_neighbors": [
+    {
+      "name": "r1-20",
+      "at": 1797304949089,
+      "business": {
+        "http": 503,
+        "ok": false,
+        "ms": 3010
+      },
+      "health": {
+        "http": 503,
+        "ok": false,
+        "ms": 3010
+      },
+      "samples": 6,
+      "pg_max": {
+        "connections": 28,
+        "active": 1,
+        "long_tx": 0,
+        "lock_waiters": 0
+      }
+    },
+    {
+      "name": "r1-20",
+      "at": 1797304956104,
+      "business": {
+        "http": 503,
+        "ok": false,
+        "ms": 3017
+      },
+      "health": {
+        "http": 503,
+        "ok": false,
+        "ms": 3016
+      },
+      "samples": 6,
+      "pg_max": {
+        "connections": 36,
+        "active": 1,
+        "long_tx": 0,
+        "lock_waiters": 0
+      }
+    },
+    {
+      "name": "r1-20",
+      "at": 1797304963669,
+      "health": {
+        "http": 503,
+        "ok": false,
+        "ms": 3016
+      },
+      "business": {
+        "http": 503,
+        "ok": false,
+        "ms": 3019
+      },
+      "samples": 6,
+      "pg_max": {
+        "connections": 42,
+        "active": 1,
+        "long_tx": 0,
+        "lock_waiters": 0
+      }
+    },
+    {
+      "name": "r1-30",
+      "at": 1797305004487,
+      "business": {
+        "http": 503,
+        "ok": false,
+        "ms": 3012
+      },
+      "health": {
+        "http": 503,
+        "ok": false,
+        "ms": 3012
+      },
+      "samples": 6,
+      "pg_max": {
+        "connections": 58,
+        "active": 1,
+        "long_tx": 0,
+        "lock_waiters": 0
+      }
+    }
+  ],
+  "checksums": {
+    "backend/app/auth/openscience_authority_timing.py": "4cebd8220d5b5e5e791bb0128c29feb113e6b0566581d3ad7a61ce1615b67464",
+    "backend/app/auth/openscience_dev.py": "6db85915728d581a071288224dc628889c59e32e072ab83d305e3595839adb0f",
+    "backend/app/auth/openscience_m4_model.py": "2c3e771656a9e5465e4e9512155aaa20dcdf9c64cd39bf0f2aa90547432c79fb",
+    "backend/tests/test_openscience_authority_timing.py": "165d67b0886a98fdf2572553f20216d138b2abdf4c35c5b1eb4b502fbdb4d239",
+    "backend/tests/test_openscience_ticket_connections.py": "349e8e49feb5331d9d8bf9854c22ee1650014b65576ca3e147f18b0666987c3e",
+    "ops/openscience-m3-dev/instance.mjs": "49d53d9a5133227b53791557f2e33bb8c1955925dee416ff56070b2baba1e2a2",
+    "ops/openscience-m3-dev/workspace.py": "d126511de4c4719c25c299cf1d6c9071f4d812a2cc9f922b583a95c73fdf1e31",
+    "ops/openscience-m4-dev/model-queue.mjs": "5ab7ef9987cb84463561956c8c197eca9a0cbd2380f9fa292f47f89e1c61937e",
+    "ops/openscience-m4-dev/model-queue.test.mjs": "cedb1e952b9cabee3c15a5837a45c44fbb502cbb9044c9edf0e6d069d762e542",
+    "ops/openscience-m4-dev/services.mjs": "559e64dd9ee31feff95c25d568e43bdc882002e836a38d5ea82ac034ee19e5b0",
+    "ops/openscience-m4-dev/services.test.mjs": "9b9ad49f42013b85b93c616690b88212f5079b06bfda94d63768d3137615f536",
+    "ops/openscience-per-user-dev/m2-router.mjs": "559153958986a8f1076027a1b150fe4d09ebbd08e646d53074a4b949f93914dd",
+    "ops/openscience-per-user-dev/m2-router.test.mjs": "1dffa4e9e9b0e139ca09fd2002632792b39b348f3860667c4497ad0e2fb1a67d",
+    "ops/openscience-per-user-dev/request-timing.mjs": "d5745f8c8a0da2978e06bb067a09b7f6dc147fd772df517999f9b4e1bef94ffb",
+    "scripts/ci/benchmark_openscience_model_queue.mjs": "19e6e8cb789beb99f91a5c251d9f76741adb42973095c417ad1077abbbc3dfd2",
+    "scripts/ci/openscience_model_queue_ledger.py": "a7cda39752f245b8fb264419f453dcfecf6f220d78f939116393929a4adac221",
+    "scripts/ci/openscience_model_queue_status.mjs": "056499c21dd7f5d96f76fafaa8a9e7d22e9795502e8e1d9fc03dfc790c7b814c",
+    "scripts/ci/verify_openscience_login_completion.mjs": "4e45a3e1f4fa57c10564c750b5c975eef7d383fb112177dc979c781636b0a3b3",
+    "scripts/openscience_m2_dev.py": "6b68c4c33854165dfe7cfff4e387bb96dcd8434cea459e9d51a30ba8dcffa6e1",
+    "scripts/openscience_per_user_dev.py": "5d37ac63152330e5adb77a0a74a7c4cf2339099f724f6175f80f954dfebbcbf8",
+    "scripts/tests/openscience_model_queue_status.test.mjs": "1e2b5d98d28b97ac3b777788369af76d044bf030b2a48baf0f51a5a840408b85",
+    "scripts/tests/test_openscience_m2_shutdown.py": "72f408ad83ac59a4dd912819d6ce55b3c7143bc7d1af05e5a26a175930385c17",
+    "scripts/tests/test_openscience_m3_activity_overlay.py": "daa12589398257290ca2063e95f83664e6bcee4af795073a6bfa3e4cc72778f3",
+    "scripts/tests/test_openscience_model_queue_ledger.py": "06ecc425979bd0124f1af4af4d1a0fa0a4232285fc70ad339431c31fbb588274",
+    "ops/openscience-m3-dev/message-title.test.mjs": "c34a5a3a8eaa75088cf36dd7377a02389f120cacacb472e56c3a87646c95a075",
+    "scripts/ci/benchmark_openscience_assistant_click.mjs": "3b595604ce9a8e1e5b6d9eddcdebc33130358c411f232888e6118dca51b33f7b",
+    "scripts/ci/benchmark_openscience_chat_actions.mjs": "eeee3c8e25ef676b521e2d69f41e8318d66818336ea3292c06ae69a2e3f8a14c",
+    "scripts/ci/benchmark_station_soak.py": "58790a4aa488fbf716f46a006409a8f6afe6dfc783b22c74179b702f6dc31aba",
+    "scripts/ci/openscience_wave_gate.mjs": "4f7fcbf2639b65c5ea89090dc834d76dccd62a752cefe2930bfb169532ea451a",
+    "scripts/ci/openscience_model_workload.mjs": "753ecbbb89d73e21dd5ea6f975be1dbf48efdb8825920d4a7b81e236e6d436cd",
+    "scripts/openscience_m4_deepseek_egress.py": "deee6ec572bcd7d08b1e29bd19e17c198e8a72ab9d9edea26534980ae101d409"
+  },
+  "private_evidence_sha256": {
+    "rf-proof-input.json": "b8fa26f915487f7d2ec24c240a5b28c09394aa7866b2c0e7a337e7be2dfba079",
+    "rf-proof.json": "7edd8914099b717e6b0bc21dca1f6f7b139e36c2365194577cdb3b8f3ba7ec2d",
+    "background-errors.json": "9b35887afa57d812a0b03520b5c640d499584de491ee17a09a5b8c77aa7ed332",
+    "final-reconcile.json": "a054c4a5a201e6666885d29735c8d2de5b29aebdc86ede59dc27886fb3b70042",
+    "initial-ledger.json": "1e1ecb9ee441f49d4172a90e1a5188dd2282f95dbe6ae4e47a4075caae1284ae",
+    "ledger-end.json": "ddb243be7523d59f4e73fb7437a36dcf6183d6b96954c727fa76273c21cb7c66",
+    "final-residents.json": "469600e06d13291fa7a7f8553fd1909be58f6bb8f156709d3ea9459467c62072",
+    "end-budget.json": "a39108cfd0f47a804d8f6cd5b0518ca0f42cd981edfb7e8693b2f5c9047482cd"
+  },
+  "probe_hashes": {
+    "run.py": "c1930bce32fe23b7d12b1af3b322ceba8466c20270b06bad9a8ae3d71c671653",
+    "summarize.py": "cdb894db1e0367479b668ac6b87b5d628129693611f550ce2daab068c069ed17",
+    "enrich.py": "14c355a99c99fa47ad97fe4eb5005cee866fe3ea04e1b6cc983362753045b842",
+    "pg.py": "4f1e501d0039a82d83ab36fb53a5063ac92e6d80629764b6e6426b03b25bb868",
+    "aggregate.py": "f31025b3baa93b6e42c5c5715bafc19c0728e495855d6dd1b2c1c4545a9dbedc",
+    "campaign.sh": "0f16c3fa358008d3a0deabfd8b21d41ed368cbee590c29d69a960d342cbbbfe5",
+    "one.sh": "2c85afe628cfbfea9aa50ab00e658ccca7f698d723ed5d8500403ec00d22bf4f",
+    "boot.sh": "e32cb0afeddb021eed9c7de4691d6dff223b2e835a3e6fe62e57c5d415ba9791",
+    "background-errors.py": "a9e298628d3d5b87a08aaa2359f4f1313c458fab604305993ba0618d0295185f",
+    "export_new.py": "f724921c3d541c40ca41bfb03f99b9a1a85abd97de3fd380ce26dc5264f20dbe",
+    "reconcile.py": "204ff5a7830b6bb44b6124c4e03af4e9ae34d5a31763ea2b88913ff8bcd345c9",
+    "audit.py": "757362821a42bbf60680293125ddd93696668d2bacc04a1513bcedbc07111fcb",
+    "rf-proof.mjs": "fb07c9acb5c5a625e5b60dfa6b65178a9302ba72d41c97f9a3591e951b91db2d",
+    "mixed.py": "5dd2169b22499588a7ba9bc039dfdfcc735950dc04bbd88b887668f9514bde2d",
+    "cap.py": "ae333dda00b6d00473419de0e2c9abd70a0235f343480eb7d877e55d61824e84",
+    "check.sh": "d6361ced4fb2453ad1fdc7faf8c72619662160717027a391a59da031ba5dd3aa",
+    "detect.py": "91e70dc8e30c2c11eb08dbcf44d7c736d7af2de91a74204b591e747695c338e4"
+  },
+  "deployment": {
+    "real_residents": 20,
+    "unique_ext4": 20
+  },
+  "revocation": [
+    {
+      "temporary_session_revoked": 204,
+      "forced_entry_status": 401,
+      "assistant_hidden": true,
+      "retry_visible": true
+    },
+    {
+      "temporary_session_revoked": 204,
+      "forced_entry_status": 401,
+      "assistant_hidden": true,
+      "retry_visible": true
+    }
+  ],
+  "charges": {
+    "prior_unchanged": true,
+    "delta": {
+      "model": 418,
+      "rf": 58,
+      "rf_events": 232
+    },
+    "requests": 418,
+    "actual": 414,
+    "estimated_tokens": 187360,
+    "unique_upstream": true,
+    "input_tokens": 2381406,
+    "output_tokens": 9483,
+    "total_tokens": 2390889,
+    "model_spent": 2578249,
+    "spent_per_user_range": [
+      122309,
+      186945
+    ],
+    "rf_success": 58,
+    "rf_per_owner": [
+      2,
+      2,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ],
+    "min_remaining": 245410,
+    "reserved": 0,
+    "rf_active": 0
+  },
+  "baseline_entry": {
+    "instant": {
+      "n": 20,
+      "p50": 1207,
+      "p95": 1446,
+      "max": 1459,
+      "within_2s": 20,
+      "start_range_ms": [
+        1797303600206,
+        1797303601530
+      ],
+      "clicks_during_foreground_upstream": 20,
+      "p95_segments_ms": {
+        "authorization_receipt_ms": 441.5,
+        "animation_end_ms": 829.9,
+        "editor_focus_ms": 835.3,
+        "first_trusted_input_ms": 1241.3
+      },
+      "forced_ok_once": 20,
+      "authority_p95_ms": {
+        "validate_call": 164.26
+      },
+      "clicks_while_a_model_turn_pending": 20,
+      "click_after_visible_ms": {
+        "n": 20,
+        "p50": 289,
+        "p95": 673,
+        "max": 716,
+        "within_2s": 20
+      },
+      "submit_span_ms": 2716
+    },
+    "login_ms": {
+      "n": 20,
+      "p50": 10298,
+      "p95": 10834,
+      "max": 10950,
+      "within_2s": 0
+    },
+    "first": {
+      "n": 20,
+      "p50": 2385.7,
+      "p95": 2405.6,
+      "max": 2424.2,
+      "within_2s": 5,
+      "start_range_ms": [
+        1797303589733.4,
+        1797303589748.2
+      ],
+      "clicks_during_foreground_upstream": 0,
+      "p95_segments_ms": {
+        "authorization_receipt_ms": 2082.5,
+        "animation_end_ms": 819.2,
+        "editor_focus_ms": 2109.8,
+        "first_trusted_input_ms": 2404.6
+      },
+      "list_verified_p95_ms": 2261.4,
+      "forced_ok_once": 20,
+      "authority_p95_ms": {
+        "router_total": 2031.89,
+        "validate_auth_commit": 19.1,
+        "validate_auth_connect": 615.05,
+        "validate_authority_total": 1661.38,
+        "validate_call": 2031.8,
+        "validate_grant_binding": 81.47,
+        "validate_grant_login": 89.92,
+        "validate_handoff_lookup": 121.44,
+        "validate_handoff_recheck": 25.99,
+        "validate_member_commit": 41.58,
+        "validate_member_connect": 329.71,
+        "validate_member_expiry": 65.73,
+        "validate_member_tier": 116.24,
+        "validate_wait": 2031.25
+      },
+      "clicks_while_a_model_turn_pending": 20,
+      "same_doc_count": 20
+    },
+    "return": {
+      "n": 20,
+      "p50": 1635.5,
+      "p95": 4105.1,
+      "max": 4116.3,
+      "within_2s": 14,
+      "start_range_ms": [
+        1797303594502.9,
+        1797303594525.5
+      ],
+      "clicks_during_foreground_upstream": 20,
+      "p95_segments_ms": {
+        "authorization_receipt_ms": 3950.2,
+        "animation_end_ms": 795.3,
+        "editor_focus_ms": 3964.2,
+        "first_trusted_input_ms": 4104.7
+      },
+      "list_verified_p95_ms": 4016.7,
+      "forced_ok_once": 17,
+      "authority_p95_ms": {
+        "router_total": 2609.01,
+        "validate_auth_commit": 24.07,
+        "validate_auth_connect": 75.03,
+        "validate_authority_total": 1544.63,
+        "validate_call": 1558.19,
+        "validate_grant_binding": 27.49,
+        "validate_grant_login": 26.96,
+        "validate_handoff_lookup": 48.13,
+        "validate_handoff_recheck": 31.89,
+        "validate_member_commit": 31.71,
+        "validate_member_connect": 109.65,
+        "validate_member_expiry": 22.35,
+        "validate_member_tier": 100.42,
+        "validate_wait": 1557.81
+      },
+      "clicks_while_a_model_turn_pending": 20,
+      "same_doc_count": 20
+    },
+    "old": {
+      "n": 18,
+      "p50": 1473,
+      "p95": null,
+      "max": 2890,
+      "within_2s": 17,
+      "start_range_ms": [
+        1797303591108.3,
+        1797303591115.3
+      ],
+      "clicks_during_foreground_upstream": 20,
+      "pre_open_reads": 0
+    }
+  }
+}

@@ -1192,7 +1192,8 @@ class Workspace:
             "/app/backend/cli/src/server/server.ts": code / "server.ts",
         }
         for target, name in [("session/llm.ts", "llm.ts"), ("provider/provider.ts", "provider.ts"),
-                             ("session/processor.ts", "processor.ts"), ("session/index.ts", "session-index.ts"),
+                             ("session/processor.ts", "processor.ts"), ("session/summary.ts", "summary.ts"),
+                             ("session/index.ts", "session-index.ts"),
                              ("storage/storage.ts", "storage.ts"), ("storage/records.ts", "records.ts"),
                              ("session/message-v2.ts", "message-v2.ts")]:
             if (code / name).is_file():

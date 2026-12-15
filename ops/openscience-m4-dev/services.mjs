@@ -37,7 +37,7 @@ function deepseekStreams(path) {
 
 export async function services(config, validate) {
   const remote = config.deepseek_capacity_file !== undefined;
-  const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2)
+  const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2, {backgroundDelayMs:750})
     : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
   const secrets = {};
   for (const audience of ["knowledge", "model"]) {
@@ -84,7 +84,10 @@ export async function services(config, validate) {
         const arriving = performance.now();
         const id = modelHeaders["x-m4-request"];
         trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
-        if (remote) trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
+        if (remote) {
+          trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
+          console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+        }
         try {
           release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
         } catch (error) {
@@ -143,6 +146,8 @@ export async function services(config, validate) {
       clearInterval(timer);
       controller.abort();
       release?.();
+      if (remote && trace)
+        console.info(JSON.stringify({event:"local_model_queue_leave", ...trace, streams:queue.streams(), at_ms:Date.now()}));
       page.active.delete(controller);
       res.removeListener("close", close);
     }

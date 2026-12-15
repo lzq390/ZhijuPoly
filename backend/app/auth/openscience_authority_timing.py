@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from app.auth.service import AuthService
 from app.auth import openscience_ticket_connections as ticket_connections
 from app.auth.openscience_admission_batch import CatalogBatchBusy, ClosedSchemaBatches, catalog_check, connection_identity
-from app.postgres_database import PostgresUnavailableError, postgres_connection
+from app.postgres_database import PostgresUnavailableError, postgres_connection, runtime_postgres_connection
 from app.services.entitlement_repository import EntitlementRepository, read_access_tier
 
 
@@ -82,7 +82,8 @@ def database(connection, prefix):
 def owner_connection(dsn):
     request = ticket_connections.current.get()
     if request is None:
-        with postgres_connection(dsn) as conn:
+        factory = runtime_postgres_connection if os.environ.get("OPENSCIENCE_M6_AUTH_POOL") == "1" else postgres_connection
+        with factory(dsn) as conn:
             yield conn
     elif not request.reuse:
         with request.observe("api", postgres_connection(dsn)) as conn:
@@ -206,6 +207,19 @@ def install_startup_readiness(app):
             yield state
 
     app.router.lifespan_context = lifespan
+
+
+async def run_validation(operation, body, limiter):
+    # Record only the wait for a worker. The SQL stages are timed separately.
+    started = perf_counter()
+
+    def execute():
+        stages = _stages.get()
+        if stages is not None:
+            stages["worker_wait"] = elapsed(started)
+        return operation(body)
+
+    return await anyio.to_thread.run_sync(execute, limiter=limiter)
 
 
 async def measured_request(app, mode, route, scope, receive, send):

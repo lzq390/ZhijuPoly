@@ -61,6 +61,18 @@ export function modelWaveAcceptance(planned, deliveryVerified, streaming) {
     required_owners: planned, delivery_verified: deliveryVerified, streaming_verified: streaming?.all_observed ?? null};
 }
 
+// A waiting title may not have a PG reservation yet. Require a quiet interval
+// covering both sides of the queue, including work that started and ended
+// between samples. Estimated charges fail acceptance separately.
+export function waveDrained(previous, current) {
+  const before = previous.queue_activity, after = current.queue_activity;
+  return Boolean(before && after && !previous.states.reserved && !current.states.reserved &&
+    before.router_active === 0 && after.router_active === 0 &&
+    before.upstream_active === 0 && after.upstream_active === 0 &&
+    before.attempts === after.attempts && before.upstream_attempts === after.upstream_attempts &&
+    before.receipts_match && after.receipts_match && before.worker_receipts === after.worker_receipts);
+}
+
 // Both capacity questions require plain prose. Each question has its own factual check.
 export function plainAnswerFormat(text) {
   if (!text.trim()) return false;

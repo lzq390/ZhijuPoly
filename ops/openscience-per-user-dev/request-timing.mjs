@@ -1,6 +1,6 @@
 // Only fixed measurement names and numeric durations cross either HTTP boundary.
 const authority = [
-  "authority_total", "session_lookup", "schema_ready", "auth_connect", "grant_login", "grant_binding",
+  "authority_total", "worker_wait", "session_lookup", "schema_ready", "auth_connect", "grant_login", "grant_binding",
   "member_connect", "member_commit", "member_tier", "member_expiry", "handoff_cleanup", "handoff_insert",
   "handoff_lookup", "handoff_consume", "handoff_recheck", "auth_commit",
   "admission_total", "admission_work", "admission_connect", "admission_schema", "admission_tier", "admission_commit",

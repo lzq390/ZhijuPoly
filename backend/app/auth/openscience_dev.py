@@ -11,6 +11,7 @@ from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -113,6 +114,12 @@ def create_app():
     profile = candidate_profile(environment)
     deploy = PROFILES["deploy-m6"]
     mode = timing.mode_for(profile in (deploy["capacity_ten"], deploy["capacity_twenty"]))
+    pooled = os.environ.get("OPENSCIENCE_M6_AUTH_POOL") == "1"
+    if pooled and (profile != deploy["capacity_twenty"] or mode != "batch-reuse"
+                   or os.environ.get("NEXPOLY_DB_POOL_ENABLED") != "1"
+                   or not os.environ.get("M4_DEEPSEEK_CAPACITY_FILE")):
+        raise ValueError("Pooled entry checks require the complete twenty-owner DeepSeek station")
+    entry_slots = anyio.CapacityLimiter(12) if pooled else None
     members = candidate_members(environment)
     owner_workspaces = {m["user_id"]: m["workspace_user_id"] for m in members}
     parent = checked_origin("OPENSCIENCE_M2_PARENT_ORIGIN", profile["parent"])
@@ -172,7 +179,7 @@ def create_app():
             {"detail": "Invalid request"}, status_code=422, headers={"Cache-Control": "no-store"}
         )
 
-    def router_identity(request: Request):
+    async def router_identity(request: Request):
         headers = request.headers.getlist("authorization")
         if (
             len(headers) != 1
@@ -325,8 +332,7 @@ def create_app():
                 raise HTTPException(401, "Workspace ticket already consumed or expired")
         return JSONResponse({**grant, "agent_session": credential}, headers={"Cache-Control": "no-store"})
 
-    @app.post("/internal/openscience/sessions/validate", dependencies=[Depends(router_identity)])
-    def validate(body: Validate):
+    def validate_handoff(body: Validate):
         if body.agent_origin != agent:
             raise HTTPException(403, "Workspace audience mismatch")
         with timing.database(auth.connection(), "auth") as conn:
@@ -349,6 +355,14 @@ def create_app():
             if not active:
                 raise HTTPException(401, "Workspace session revoked")
         return JSONResponse(grant, headers={"Cache-Control": "no-store"})
+
+    @app.post("/internal/openscience/sessions/validate", dependencies=[Depends(router_identity)])
+    async def validate(body: Validate, request: Request):
+        # Authenticate the private router before accepting the scheduling hint.
+        # Each call still opens its own transactions, checks the login and
+        # entitlement, and repeats the revocation read under the original locks.
+        entry = request.headers.getlist("x-nexpoly-entry-check") == ["1"]
+        return await timing.run_validation(validate_handoff, body, entry_slots if entry else None)
 
     m3_key_file = os.environ.get("OPENSCIENCE_M3_GATEWAY_TOKEN_FILE")
     if m3_key_file:

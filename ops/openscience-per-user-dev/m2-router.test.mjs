@@ -78,6 +78,7 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
   const serviceKey = "x".repeat(48), supervisorSocket = join(root,"supervisor.sock")
   await writeFile(join(root,"service-token"),serviceKey)
   const tickets = new Map(), logins = new Map()
+  let onValidation
   const authority = await listen(http.createServer(async (req,res) => {
     assert.equal(req.headers.authorization, "Bearer " + serviceKey)
     let text = ""
@@ -87,7 +88,10 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
     if (req.url.endsWith("/redeem")) {
       entry = tickets.get(form.ticket)
       tickets.delete(form.ticket)
-    } else entry = logins.get(form.agent_session)
+    } else {
+      entry = logins.get(form.agent_session)
+      if (onValidation?.(req, res, entry)) return
+    }
     if (!entry || entry.revoked) { res.writeHead(401);res.end();return }
     if (entry.unavailable) { res.writeHead(503);res.end();return }
     const now = Date.now()/1000
@@ -141,7 +145,7 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
       socket.end(JSON.stringify(diskAdmission)+"\n")
       return
     }
-    assert.equal(r.operation, "ensure")
+    assert.equal(r.operation, r.environment === "deploy-m6" ? "attach" : "ensure")
     if (startupPause && r.user_id === "test-user-b") {
       startupPause.emit("started")
       await once(startupPause, "release")
@@ -164,9 +168,9 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
   const testUi = async () => ({boot:"",index:"",patchedApp:""})
   const router = await startRouter(config, testUi)
   t.after(() => stop(router))
-  async function exchange(login,owner,profile,issued,loginIssued = issued,window = 30,origin = base) {
+  async function exchange(login,owner,profile,issued,loginIssued = issued,window = 30,origin = base,environment = "dev-m1") {
     const ticket = "one_time_ticket_"+Math.random().toString().slice(2)
-    const data = {user_id:"user-"+owner,workspace_user_id:owner,session_id:login,environment:"dev-m1",agent_session:ticket,
+    const data = {user_id:"user-"+owner,workspace_user_id:owner,session_id:login,environment,agent_session:ticket,
       handoff_id:"handoff_"+ticket,issued_at:issued,login_issued_at:loginIssued,window}
     tickets.set(ticket,data);logins.set(ticket,data)
     const response = await fetch(origin+"/_nexpoly/auth/exchange",{method:"POST",headers:{Origin:parent},
@@ -189,6 +193,53 @@ test("scoped reads, late handoffs, two logins and live revocation", {timeout:200
   })
   assert.equal(forgedTrace.status,200)
   assert.equal(forgedTrace.headers.has("X-Nexpoly-Timing-Id"),false)
+  await t.test("entry rechecks bypass a pending heartbeat and its late success cannot revive a revoked page", async t => {
+    const reserve = await listen(net.createServer(),0,"127.0.0.1")
+    const port = reserve.address().port, agent = "http://127.0.0.1:" + port
+    await stop(reserve)
+    const site = join(root, "station"), dir = join(site,"ops/router"), model = join(site,"ops/openscience-m4-dev")
+    const auth = join(site,"backend/app/auth")
+    for (const folder of [dir,model,auth]) await mkdir(folder,{recursive:true})
+    for (const name of ["m2-router.mjs", "m2-ui.mjs", "request-timing.mjs"])
+      await copyFile(new URL(name, import.meta.url), join(dir,name))
+    await writeFile(join(auth,"openscience_candidates.json"),JSON.stringify({"deploy-m6":{capacity_twenty:{
+      agent, parent, authority_port:authority.address().port, member_count:21,
+    }}}))
+    await writeFile(join(dir,"quota-ui.mjs"), "export function installQuotaUi() {}")
+    await writeFile(join(model,"workspace-ui.mjs"), 'export const knowledgeChunk="/test",privateKnowledgeChunk=()=>""')
+    await writeFile(join(model,"knowledge-ui.mjs"), "")
+    await writeFile(join(model,"services.mjs"), "export function services() {}")
+    const {startRouter} = await import(pathToFileURL(join(dir,"m2-router.mjs")))
+    const trial = await startRouter({...config,environment:"deploy-m6",capacity_twenty:true,quota_files:true,
+      listen_port:port,public_origin:agent,independent_entry_check:true,m4:{deepseek_capacity_file:"trial",stream_answers:true}},testUi)
+    t.after(() => stop(trial))
+    const grant = await exchange("login-race","test-user-a","browser_race_test",15,15,30,agent,"deploy-m6")
+    assert.ok(grant.page && grant.cookie)
+    const status = (entry = false) => fetch(agent+"/_nexpoly/status",{headers:{Cookie:grant.cookie,
+      "X-Nexpoly-Page":grant.page,...(entry ? {"X-Nexpoly-Entry-Check":"1"} : {})}})
+    const pending = new EventEmitter(), observed = []
+    onValidation = (req,res,record) => {
+      const entry = req.headers["x-nexpoly-entry-check"] === "1"
+      observed.push(entry)
+      if (entry) return false
+      const now = Date.now()/1000
+      const body = JSON.stringify({...record,valid_until:now+30,expires_at:now+3600})
+      pending.emit("held", () => res.end(body))
+      return true
+    }
+    t.after(() => { onValidation = undefined })
+    assert.equal((await status(true)).status,200)
+    // Allow the non-entry cache to expire so the next status starts a regular check.
+    await new Promise(resolve => setTimeout(resolve,2050))
+    const ordinary = status()
+    const [release] = await once(pending,"held",{signal:AbortSignal.timeout(2000)})
+    grant.data.revoked = true
+    assert.equal((await status(true)).status,401)
+    release()
+    assert.equal((await ordinary).status,401)
+    assert.equal((await status(true)).status,401)
+    assert.deepEqual(observed,[true,false,true])
+  })
   await t.test("file removal requires the quota profile, matching page cookie and write origin", async t => {
     const route = "/openscience-api/file/content"
     const remove = (origin, headers, query = "") => fetch(origin+route+query, {

@@ -8,7 +8,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer,
-  modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence } from "./openscience_model_queue_status.mjs";
+  modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence, waveDrained } from "./openscience_model_queue_status.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -44,6 +44,7 @@ assert.ok(
 );
 assert.ok(!values["cancel-check"] || (!remote && ownerCount === 2 && !values["gate-prefix"]));
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
+const priority = remote && stack.deepseek_model_queue?.foreground_priority === true;
 const active = enrolledMembers(stack).slice(0, ownerCount);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
 const bindings = retainedBindings(stack, registry);
@@ -163,7 +164,7 @@ function worker(exactId) {
   };
 }
 const workerBefore = worker();
-const reconcile = (actors, final = false) => {
+const reconcile = (actors, final = false, drain = false) => {
   const sess = Object.fromEntries(
     actors.map((a) => [
       a.session,
@@ -180,11 +181,12 @@ const reconcile = (actors, final = false) => {
         deployment: stack.deployment,
         state,
         final,
+        drain,
         deepseek: remote,
         workload: values.workload,
         streams: workerBefore.streams,
         worker: workerBefore.container,
-        start: final ? capture.wave_start : null,
+        start: final || drain ? capture.wave_start : null,
       }),
     }),
   );
@@ -652,7 +654,7 @@ try {
   );
   capture.accounts = verdicts;
   capture.observation_ended = new Date().toISOString();
-  capture.ledger_before_cleanup = reconcile(actors);
+  capture.ledger_before_cleanup = reconcile(actors, false, priority);
   await save();
   // Stop only unfinished synthetic sessions after their observed deadline, once apiece.
   const candidates = verdicts.filter(
@@ -668,6 +670,7 @@ try {
       }),
     )
   ).filter(Boolean);
+  let drainedSnapshot;
   if (remote) {
     // The foreground POST can finish while the same turn still has title
     // requests queued. Keep the logins alive for billing reconciliation.
@@ -677,9 +680,12 @@ try {
     let previous = capture.ledger_before_cleanup;
     do {
       await sleep(1800);
-      const next = reconcile(actors);
-      if (!next.states.reserved && !previous.states.reserved &&
-          JSON.stringify(next.states) === JSON.stringify(previous.states)) break;
+      const next = reconcile(actors, false, priority);
+      if (priority ? waveDrained(previous, next) : !next.states.reserved && !previous.states.reserved &&
+          JSON.stringify(next.states) === JSON.stringify(previous.states)) {
+        drainedSnapshot = next;
+        break;
+      }
       previous = next;
     } while (Date.now() < deadline);
     capture.settlement_wait_ms = Date.now() - settlementStart;
@@ -739,6 +745,10 @@ try {
       token_usage: capture.ledger.token_usage, estimated_tokens: capture.ledger.estimated_tokens,
       visible_partial_before_final: verdicts.filter(r => r.visible_partial_before_final).length,
     });
+    if (priority) {
+      capture.summary.queue_activity = capture.ledger.queue_activity;
+      capture.summary.queue_drained = Boolean(drainedSnapshot && waveDrained(drainedSnapshot, capture.ledger));
+    }
     if (rf) {
       const owners = Object.values(capture.ledger.per_owner);
       capture.summary.prediction = {
@@ -760,6 +770,7 @@ try {
     delivery.verified_stop_confirmed_ms.observed === ownerCount && delivery.first_visible_ms.observed === ownerCount &&
     delivery.foreground_queue_wait_ms.observed === ownerCount && delivery.foreground_worker_ms.observed === ownerCount &&
     capture.ledger.session_tool_calls === (values.workload === "rf" ? ownerCount : 0) &&
+    (!priority || (capture.summary.queue_drained && capture.summary.queue_activity.foreground_attempts >= ownerCount)) &&
     (!remote || (delivery.foreground_queue_only_ms.observed === ownerCount &&
       delivery.foreground_recheck_ms.observed === ownerCount && delivery.foreground_worker_first_text_ms.observed === ownerCount &&
       !capture.ledger.states.reserved && !capture.ledger.states.estimated));

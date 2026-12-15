@@ -131,3 +131,42 @@ test("a second remote title waits while a foreground stream uses the owner's sec
   (await second)();
   foreground();
 });
+
+test("a 20-owner foreground burst wins over earlier titles while the remaining capacity is bounded", async () => {
+  for (const slots of [20, 30]) {
+    const queue = localModelQueue(20, () => slots, 2, {backgroundDelayMs:15});
+    const ids = Array.from({length:20}, (_,i) => "owner-" + i);
+    const running = [];
+    const tasks = ids.map(id => enter(queue, id, "title-" + id, {background:true}).then(end => running.push(end)));
+    const answers = await Promise.all(ids.map(id => enter(queue, id, "answer-" + id)));
+    assert.equal(running.length, 0);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(running.length, slots - 20);
+    for (const end of answers) end();
+    await Promise.resolve();
+    const cap = slots === 20 ? 5 : 10;
+    assert.equal(running.length, cap);
+    let titles = 0;
+    while (running.length) {
+      titles++;
+      running.pop()();
+      await Promise.resolve();
+      assert.ok(running.length <= cap);
+    }
+    assert.equal(titles, 20);
+    await Promise.all(tasks);
+  }
+});
+
+test("aborting deferred work clears the wake-up and leaves the tier changeable", async () => {
+  let slots = 20;
+  const queue = localModelQueue(20, () => slots, 2, {backgroundDelayMs:15});
+  const controller = new AbortController();
+  const pending = enter(queue, "a", "title", {background:true, controller});
+  controller.abort();
+  await assert.rejects(pending, e => e.status === 401);
+  slots = 30;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  (await enter(queue, "a", "title"))();
+  assert.equal(queue.streams(), 30);
+});
