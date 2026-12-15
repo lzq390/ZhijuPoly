@@ -101,6 +101,8 @@ nexpoly-release-*.tar.gz
 !/backend/tests/test_openscience_m3_delegation.py
 !/backend/tests/test_openscience_m4_knowledge.py
 !/backend/tests/test_openscience_m4_model.py
+!/backend/tests/test_openscience_m4_deepseek_stream.py
+!/backend/tests/test_openscience_m4_tg_prompt.py
 !/backend/tests/test_openscience_m4_instruct_provider.py
 !/backend/tests/test_openscience_m4_public_prefix.py
 !/backend/tests/test_multiuser_contract.py

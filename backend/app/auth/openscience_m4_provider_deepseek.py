@@ -28,6 +28,67 @@ def fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
+class StreamTiming:
+    """Bounded, content-free observations on the original worker clock."""
+
+    def __init__(self, elapsed):
+        self.elapsed = elapsed
+        self.ms = {}
+        self.counts = dict(raw_chunks=0, raw_bytes=0, lines=0, content=0, tool=0, reasoning=0)
+        self.timer = None
+
+    def peak(self, name, start, end):
+        if end - start > self.ms.get(name + "_max", -1):
+            self.ms[name + "_max"] = end - start
+            self.ms[name + "_end"] = end
+
+    def sample(self, name, at):
+        self.counts["raw_chunks" if name == "raw" else name] += 1
+        self.ms.setdefault(name + "_first", at)
+        last = self.ms.get(name + "_last")
+        if last is not None:
+            self.peak(name + "_gap", last, at)
+        self.ms[name + "_last"] = at
+
+    def watch(self):
+        # Reschedule from the actual wakeup so a single delay isn't counted again.
+        now = self.elapsed()
+        if self.timer is not None:
+            self.peak("loop_lag", self.due, now)
+        self.due = now + 100
+        self.timer = asyncio.get_running_loop().call_later(0.1, self.watch)
+
+    def stop(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            now = self.elapsed()
+            if now >= self.due:
+                self.peak("loop_lag", self.due, now)
+            self.timer = None
+
+
+class TimedBody(httpx.AsyncByteStream):
+    """Observe HTTP body chunks before HTTPX content/SSE decoding, without read-ahead."""
+
+    def __init__(self, stream, timing):
+        self.stream = stream
+        self.timing = timing
+
+    async def __aiter__(self):
+        t = self.timing
+        waiting = t.elapsed()
+        async for chunk in self.stream:
+            at = t.elapsed()
+            t.peak("raw_wait", waiting, at)
+            t.sample("raw", at)
+            t.counts["raw_bytes"] += len(chunk)
+            yield chunk
+            waiting = t.elapsed()
+
+    async def aclose(self):
+        await self.stream.aclose()
+
+
 def error_kind(exc):
     if isinstance(exc, HTTPException):
         return "rate_limit" if exc.status_code == 429 else "rejected"
@@ -192,6 +253,7 @@ def create_app(*, transport=None):
                 }, separators=(",", ":")))
 
         phases = {}
+        timing = StreamTiming(elapsed) if timed else None
 
         async def trace(phase, _info):
             if phase in {"connection.connect_unix_socket.started", "http11.send_request_headers.started",
@@ -199,10 +261,13 @@ def create_app(*, transport=None):
                 phases[phase] = elapsed()
 
         def end(error):
+            if timing:
+                timing.stop()
             record("end", status=status, first_text_ms=first_text_ms,
                    finish=finish if finish in ("stop", "length", "tool_calls") else None,
                    done=done, receipt=receipt, error=error,
                    **({"phases_ms": phases} if prepare else {}),
+                   **({"stream_ms": timing.ms, "stream_counts": timing.counts} if timing else {}),
                    upstream_fingerprint=fingerprint(rid) if rid is not None else None)
 
         record("start")
@@ -234,7 +299,13 @@ def create_app(*, transport=None):
             tool = {"name": "", "arguments": ""}
             size = 0
             try:
+                if timing:
+                    timing.watch()
+                    upstream.stream = TimedBody(upstream.stream, timing)
                 async for line in upstream.aiter_lines():
+                    if timing:
+                        at = elapsed()
+                        timing.counts["lines"] += 1
                     size += len(line)
                     if size > 2 * 1024 * 1024:
                         raise ValueError("Oversize provider stream")
@@ -243,6 +314,8 @@ def create_app(*, transport=None):
                     value = line[5:].strip()
                     if value == "[DONE]":
                         done = True
+                        if timing:
+                            timing.ms["done"] = at
                         break
                     packet = json.loads(value)
                     upstream_id = packet.get("id")
@@ -262,6 +335,8 @@ def create_app(*, transport=None):
                         ):
                             raise ValueError("Inconsistent upstream receipt total")
                         usage = {"input_tokens": inputs, "output_tokens": outputs}
+                        if timing:
+                            timing.ms["usage"] = at
                     choices = packet["choices"]
                     if not isinstance(choices, list) or len(choices) > 1:
                         raise ValueError("Unexpected completion choices")
@@ -274,37 +349,66 @@ def create_app(*, transport=None):
                             if packet.get("usage") is None or choice.get("finish_reason") is not None or delta:
                                 raise ValueError("Unexpected completion continuation")
                             continue
+                        if timing and (delta.get("reasoning_content") or delta.get("reasoning")):
+                            timing.sample("reasoning", at)
                         if delta.get("content"):
                             if not isinstance(delta["content"], str):
                                 raise ValueError("Invalid text delta")
                             if first_text_ms is None and delta["content"].strip():
                                 first_text_ms = elapsed()
                                 record("first_text", first_text_ms=first_text_ms, status=status)
-                            yield json.dumps({"text": delta["content"]}) + "\n"
+                            if timing:
+                                timing.sample("content", at)
+                                sent = elapsed()
+                            try:
+                                yield json.dumps({"text": delta["content"]}) + "\n"
+                            finally:
+                                if timing:
+                                    timing.peak("yield_wait", sent, elapsed())
                         for chunk in delta.get("tool_calls") or []:
                             if chunk.get("index") != 0 or not body.tools:
                                 raise ValueError("Unexpected tool call")
                             func = chunk["function"]
+                            if timing:
+                                timing.sample("tool", at)
                             for field in tool:
                                 tool[field] += func.get(field) or ""
                         if choice.get("finish_reason") is not None:
                             finish = choice["finish_reason"]
+                            if timing:
+                                timing.ms["finish"] = at
                 if not done or usage is None or rid is None or finish not in {"stop", "length", "tool_calls"}:
                     raise ValueError("Incomplete upstream receipt")
                 # Keep the audited provider usage even when tool arguments are invalid.
+                if timing:
+                    timing.ms["receipt_start"] = elapsed()
                 with closing(sqlite3.connect(database)) as db, db:
                     db.execute("INSERT INTO receipts(request_id,input_tokens,output_tokens) VALUES (?,?,?)",
                                (str(body.request_id), usage["input_tokens"], usage["output_tokens"]))
                     db.execute("INSERT INTO deepseek_provider_receipts(request_id,upstream_request_id,model) VALUES (?,?,?)",
                                (str(body.request_id), rid, DEEPSEEK_MODEL))
                 receipt = True
+                if timing:
+                    timing.ms["receipt_done"] = elapsed()
                 if finish == "tool_calls":
                     try:
                         args = json.loads(tool["arguments"])
                     except ValueError:
                         args = None
-                    yield json.dumps({"function": {"name": tool["name"], "arguments": args}}) + "\n"
-                yield json.dumps({"usage": usage, "finish": finish}) + "\n"
+                    if timing:
+                        sent = elapsed()
+                    try:
+                        yield json.dumps({"function": {"name": tool["name"], "arguments": args}}) + "\n"
+                    finally:
+                        if timing:
+                            timing.peak("yield_wait", sent, elapsed())
+                if timing:
+                    sent = elapsed()
+                try:
+                    yield json.dumps({"usage": usage, "finish": finish}) + "\n"
+                finally:
+                    if timing:
+                        timing.peak("yield_wait", sent, elapsed())
             except BaseException as exc:
                 error = error_kind(exc)
                 raise

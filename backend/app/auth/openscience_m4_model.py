@@ -21,6 +21,7 @@ from psycopg import OperationalError
 
 from app.auth.openscience_m4_instruct_release import INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL
 from app.auth.openscience_m4_provider import DEEPSEEK_INPUT_CEILING, DEEPSEEK_MAX_OUTPUT, DEEPSEEK_MODEL, MAX_OUTPUT, MAX_TOOL_OUTPUT, MODEL
+from app.auth.openscience_m4_tg_prompt import compress_research, direct_tg_scope, optimize_tg_dispatch, tg_decimal_places
 from app.auth.openscience_m4_tools import PREDICT, PREDICTION_GUIDANCE, TOOL_OPEN, TOOL_PREFIX, auto_prediction_scope, messages_for_model, prediction_call, prediction_offer
 
 BASE = "/internal/openscience/m4/model"
@@ -273,18 +274,29 @@ def guide_tg_explanation(messages, last_user):
         number = result["predictions"][tg]
         if type(number) not in (float, int) or result["units"][tg] != "°C":
             return
-        value = Decimal(str(number)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        direct = last_user == len(messages) - 3 and direct_tg_scope(messages[:last_user + 1]) is not None
+        places = tg_decimal_places(messages[last_user]["content"]) if direct else 2
+        value = Decimal(str(number))
         if not value.is_finite():
             return
+        if places is not None:
+            value = value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
     except (ValueError, KeyError, TypeError, InvalidOperation):
         return
-    # No arbitrary tool output, structure or user text in the system message.
+    # Keep the tool result on the original wire. The only material inserted
+    # into a system instruction is the checked decimal.
+    if direct:
+        compress_research(messages)
     guidance = (
-        "For this successful RF result, write only the following two plain-text paragraphs. "
-        f"Copy this entire first line exactly, without quotes or markdown: Tg: {value} °C\n\n"
-        "After one blank line, explain in the user's language in two short sentences what "
-        "this predicted glass transition means for polymer segment mobility and stiffness. "
-        "Do not add any further numbers, units, structures, headings, tool details or extra properties."
+        "The RF prediction is complete. Report the reading exactly once, as the first line "
+        "of your answer. Use this exact plain-text line, including its precision:\n"
+        f"Tg: {value} °C\n\n"
+        "Leave a blank line. Then give a brief qualitative explanation in the user's language. "
+        "Begin with 'Below this transition' or its translation. Describe chain mobility below "
+        "and above the transition and how it affects stiffness. Refer to it only as 'this transition'. "
+        "Use words only in the explanation. No digits, units, rounded approximations, repeated "
+        "readings, material identifiers, headings or tool details. Respect explicit requests "
+        "for a different format, precision, units or no explanation."
     )
     if messages[0]["role"] == "system":
         messages[0]["content"] += "\n\n" + guidance
@@ -348,8 +360,13 @@ def prepare_model_request(body, protocol, model=MODEL):
                     call["type"] = "function"
                     func = call["function"]
                     func["arguments"] = json.dumps(func["arguments"], ensure_ascii=False, separators=(",", ":"))
-        if answered_prediction and os.environ.get("M4_DEEPSEEK_CAPACITY_FILE"):
-            guide_tg_explanation(messages, last_user)
+        if os.environ.get("M4_DEEPSEEK_CAPACITY_FILE"):
+            if answered_prediction:
+                guide_tg_explanation(messages, last_user)
+            elif offered and scope is not None and optimize_tg_dispatch(messages, scope, offered):
+                # Keep the original scope through prediction_call() even for
+                # a narrowed catalog. A forced choice never grants permission.
+                forced = True
         return {"messages": messages, "tools": offered, "force_function": forced, "max_output": min(max_out, cap)}, scope
     if workspace_catalog or has_history or model == INSTRUCT_MODEL:
         # The pinned tokenizer knows Qwen's function signatures, assistant call and

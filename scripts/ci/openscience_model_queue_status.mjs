@@ -62,10 +62,16 @@ export function modelWaveAcceptance(planned, deliveryVerified, streaming, rfPres
   if (rfPresentation !== undefined) {
     // A streaming temperature line alone does not show that the explanation streamed.
     result.rf_explanation_streaming_verified = rfPresentation.streamed_explanations === planned;
+    // Preserve the original numeric answer check. Independently require evidence
+    // that neither the saved nor the rendered explanation restated the reading.
+    result.rf_explanation_numbers_verified = ["source","rendered"].every(side => {
+      const counts = rfPresentation.explanation_counts?.[side];
+      return counts?.observed === planned && counts.numbers === 0;
+    });
     result.rf_presentation_verified = rfPresentation.verified_cards === planned &&
       rfPresentation.cards_before_explanation === planned && rfPresentation.verified_explained_answers === planned &&
       result.rf_explanation_streaming_verified;
-    result.passed &&= result.rf_presentation_verified;
+    result.passed &&= result.rf_presentation_verified && result.rf_explanation_numbers_verified;
   }
   return result;
 }
@@ -220,6 +226,9 @@ function predictionTimings(owner, record, confirmed) {
       submit_to_streamed_explanation_ms: presentation?.explanation_streamed && presentation.explanation_matches &&
         !record.prediction_recovery && explanation < record.final_visible_epoch_ms
         ? elapsed(explanation, record.start_ms) : null,
+      submit_to_last_streamed_explanation_ms: elapsed(presentation?.last_streamed_explanation_epoch_ms, record.start_ms),
+      max_explanation_gap_ms: presentation?.max_explanation_gap_ms ?? null,
+      last_streamed_to_final_ms: elapsed(record.final_visible_epoch_ms, presentation?.last_streamed_explanation_epoch_ms),
       submit_to_explanation_final_visible_ms: presentation?.explanation_matches
         ? elapsed(record.final_visible_epoch_ms, record.start_ms) : null,
       submit_to_explanation_complete_ms: verified ? confirmed : null,
@@ -229,7 +238,16 @@ function predictionTimings(owner, record, confirmed) {
 
 export function predictionPresentationSummary(delivery) {
   const {prediction_timings: times, accounts} = delivery;
+  const counts = side => {
+    const rows = accounts.map(row => row.explanation_counts?.[side]).filter(Boolean);
+    return {observed:rows.length, with_numbers:rows.filter(r => r.numbers > 0).length,
+      with_repeated_temperatures:rows.filter(r => r.repeated_temperatures > 0).length,
+      numbers:rows.reduce((sum,r) => sum + r.numbers,0),
+      repeated_temperatures:rows.reduce((sum,r) => sum + r.repeated_temperatures,0)};
+  };
   return {
+    ...(accounts.some(row => row.explanation_counts) &&
+      {explanation_counts:{source:counts("source"),rendered:counts("rendered")}}),
     verified_cards: times.submit_to_card_ms.observed,
     cards_before_model_text: accounts.filter(r => r.prediction_timings?.submit_to_card_ms != null &&
       r.prediction_timings.submit_to_card_ms < r.first_visible_ms).length,
@@ -275,6 +293,8 @@ export function modelDeliveryMetrics(tags, accounts, ledger) {
       foreground_worker_first_text_ms: physical?.worker_first_text_ms ?? null,
       foreground_worker_ms: timed ? physical.worker_elapsed_ms ?? null : null,
       ...remote?.metrics,
+      ...(remote && prediction && owner?.prediction_verified && !r.prediction_recovery && r.rf_presentation?.explanation_counts &&
+        {explanation_counts:r.rf_presentation.explanation_counts}),
       ...(remote && prediction && {prediction_timings: predictionTimings(owner, r, confirmed)})};
   });
   const remote = ledger.provider === "deepseek-api";

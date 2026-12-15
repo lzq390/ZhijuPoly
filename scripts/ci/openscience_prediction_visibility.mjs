@@ -6,6 +6,20 @@ export function observePredictionCard(session) {
   const samples = new Map();
   const active = () => seen.armed && document.visibilityState === "visible" && location.pathname === "/chat/" + session;
   const fold = text => text.replace(/\*\*|__|\x60/g, "").trim().replace(/\s+/g, " ");
+  function explanationCounts(text) {
+    if (!text.trim()) return;
+    // Markdown can join the reading and its explanation into one displayed
+    // paragraph. Skip only the initial labelled quantity, never the whole line.
+    const value = fold(text.normalize("NFKC").replaceAll("−", "-")).replace(/[*_]/g, "");
+    const numbers = [...value.matchAll(/[+-]?(?:\p{Nd}+(?:[.٫]\p{Nd}+)?|[.٫]\p{Nd}+)(?:e[+-]?\p{Nd}+)?/giu)];
+    const unit = token => value.slice(token.index + token[0].length);
+    const first = numbers[0];
+    if (first && /^(?:[#>\s-]*)(?:glass[\s-]+transition[\s-]+temperature|玻璃化转变温度|T\s*g)(?:\s*\(Tg\))?\s*(?:[:=]|is|为)?\s*$/iu.test(value.slice(0,first.index)) &&
+        /^\s*(?:°\s*C(?![A-Za-z])|degrees?\s+Celsius\b|摄氏度)/iu.test(unit(first))) numbers.shift();
+    const temperatures = numbers.filter(token =>
+      /^\s*(?:°\s*[CFK](?![A-Za-z])|degrees?\s+(?:Celsius|Fahrenheit)\b|K(?:elvins?)?\b|摄氏度|华氏度|开尔文)/iu.test(unit(token)));
+    return {numbers:numbers.length, repeated_temperatures:temperatures.length};
+  }
   let pending, confirmed;
   function visibleReading() {
     if (!active()) return;
@@ -57,7 +71,7 @@ export function observePredictionCard(session) {
     sample(id, text, at, live) {
       const rows = samples.get(id) ?? [];
       const value = fold(text);
-      if (value && value !== rows.at(-1)?.value && rows.length < 512) rows.push({value, at, live});
+      if (value && value !== rows.at(-1)?.value && rows.length < 2048) rows.push({value, at, live});
       samples.set(id, rows);
     },
     snapshot(turn, last, tool, body, rendered) {
@@ -67,10 +81,19 @@ export function observePredictionCard(session) {
       const answer = fold(body);
       const rows = [turn, last].flatMap(id => samples.get(id) ?? []).sort((a,b) => a.at-b.at);
       const first = rows.find(r => line && (r.value === line || r.value.startsWith(line + " ")));
-      const explanation = first && rows.find(r => r.value.startsWith(line + " ") &&
-        /\p{L}/u.test(r.value.slice(line.length)) && answer.startsWith(r.value));
+      const changes = first ? rows.filter(r => r.value.startsWith(line + " ") &&
+        /\p{L}/u.test(r.value.slice(line.length)) && answer.startsWith(r.value)) : [];
+      const explanation = changes[0];
+      let gap, previous;
+      for (const current of changes) {
+        if (current.value === previous?.value) continue;
+        if (previous) gap = Math.max(gap ?? 0, current.at - previous.at);
+        previous = current;
+      }
       return {card, line_at: first?.at, displayed_line: first?.value.slice(0,line.length),
         explanation_at: explanation?.at, explanation_matches: Boolean(explanation && fold(rendered) === answer),
+        explanation_counts: {source:explanationCounts(body), rendered:explanationCounts(rendered)},
+        last_streamed_at: changes.findLast(r => r.live)?.at, max_gap_ms: gap,
         partial: Boolean(explanation?.live && explanation.value.length < answer.length)};
     },
   };
@@ -90,6 +113,14 @@ export function predictionPresentation(observation, prediction, smiles, text, ev
     result.card_confirmed_epoch_ms = card.confirmed;
   }
   if (evidence.prediction_recovery) return result;
+  if (observation.explanation_counts) {
+    result.explanation_counts = {};
+    for (const side of ["source","rendered"]) {
+      const row = observation.explanation_counts[side];
+      if (Number.isSafeInteger(row?.numbers) && Number.isSafeInteger(row.repeated_temperatures))
+        result.explanation_counts[side] = {numbers:row.numbers,repeated_temperatures:row.repeated_temperatures};
+    }
+  }
   if (line_at >= prediction.end && displayed_line) {
     try {
       const nativeLine = readPredictionReading(text.split(/\r?\n/,1)[0], prediction.tg_c, smiles);
@@ -101,6 +132,11 @@ export function predictionPresentation(observation, prediction, smiles, text, ev
     result.explanation_epoch_ms = explanation_at;
     result.explanation_matches = explanation_matches;
     result.explanation_streamed = partial && explanation_at < evidence.final_visible_epoch_ms;
+    if (explanation_matches && observation.last_streamed_at >= explanation_at &&
+        observation.last_streamed_at <= evidence.final_visible_epoch_ms)
+      result.last_streamed_explanation_epoch_ms = observation.last_streamed_at;
+    if (explanation_matches && Number.isFinite(observation.max_gap_ms) && observation.max_gap_ms >= 0)
+      result.max_explanation_gap_ms = observation.max_gap_ms;
   }
   return result;
 }

@@ -262,12 +262,22 @@ test("RF card acceptance requires a real partial explanation from every owner, i
   const accounts = tags.map(tag => ({...record,tag,rf_presentation:{
     card_epoch_ms:110, card_confirmed_epoch_ms:111, first_line_epoch_ms:134,
     explanation_epoch_ms:144, explanation_matches:true, explanation_streamed:true,
+    explanation_counts:{source:{numbers:0,repeated_temperatures:0},rendered:{numbers:0,repeated_temperatures:0}},
   }}));
   const read = () => modelDeliveryMetrics(tags,accounts,ledger);
   const acceptance = delivery => modelWaveAcceptance(tags.length,true,{all_observed:true},predictionPresentationSummary(delivery));
   const baseline = read();
   assert.equal(acceptance(baseline).passed,true);
   const last = accounts.at(-1).rf_presentation;
+  for (const side of ["source","rendered"]) {
+    const counts = last.explanation_counts[side];
+    last.explanation_counts[side] = {...counts,numbers:1};
+    assert.equal(acceptance(read()).rf_explanation_numbers_verified,false);
+    assert.equal(acceptance(read()).passed,false);
+    delete last.explanation_counts[side];
+    assert.equal(acceptance(read()).passed,false);
+    last.explanation_counts[side] = counts;
+  }
   last.explanation_streamed = false; // This owner's live text ended after the temperature line.
   last.explanation_epoch_ms = record.final_visible_epoch_ms;
   const finalOnly = read();
@@ -284,6 +294,29 @@ test("RF card acceptance requires a real partial explanation from every owner, i
   last.explanation_epoch_ms = 144;
   last.explanation_matches = false;
   assert.equal(acceptance(read()).rf_explanation_streaming_verified,false);
+});
+
+test("RF repeat counts retain distinct source and screen samples without changing answer acceptance", () => {
+  const {record,owner} = remoteModelTurn(true);
+  const ledger = {provider:"deepseek-api",per_owner:{a:owner,b:owner,c:owner}};
+  const first = {source:{numbers:2,repeated_temperatures:1},rendered:{numbers:1,repeated_temperatures:0}};
+  const second = {source:{numbers:0,repeated_temperatures:0}};
+  const accounts = [first,second,first].map((counts,i) => ({...record,tag:"abc"[i],prediction_recovery:i===2,
+    rf_presentation:predictionPresentation({explanation_counts:counts,explanation_at:130,last_streamed_at:160,
+      max_gap_ms:i===0 ? 25 : undefined,explanation_matches:true,partial:true}, {end:120},"*CC*","",{
+        final_visible_epoch_ms:166,prediction_recovery:i===2})}));
+  const delivery = modelDeliveryMetrics(["a","b","c"],accounts,ledger);
+  assert.deepEqual(predictionPresentationSummary(delivery).explanation_counts,{
+    source:{observed:2,with_numbers:1,with_repeated_temperatures:1,numbers:2,repeated_temperatures:1},
+    rendered:{observed:1,with_numbers:1,with_repeated_temperatures:0,numbers:1,repeated_temperatures:0},
+  });
+  const timing = delivery.accounts[0].prediction_timings;
+  assert.equal(timing.submit_to_last_streamed_explanation_ms,60);
+  assert.equal(timing.max_explanation_gap_ms,25);
+  assert.equal(timing.last_streamed_to_final_ms,6);
+  assert.equal(delivery.prediction_timings.max_explanation_gap_ms.observed,1);
+  assert.equal(delivery.prediction_timings.max_explanation_gap_ms.p95_ms,null);
+  assert.equal(delivery.verified_stop_confirmed_ms.observed,2);
 });
 
 test("missing RF evidence stays in each 20-account denominator", () => {

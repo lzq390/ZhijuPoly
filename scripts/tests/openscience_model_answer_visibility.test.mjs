@@ -152,7 +152,31 @@ test("an RF card must expose its own turn's value and unit before explanation st
       "*CC*", text, {final_visible_epoch_ms:final});
     assert.deepEqual(proof, {card_epoch_ms:reading.first, card_confirmed_epoch_ms:reading.confirmed,
       first_line_epoch_ms:line.line_at, explanation_epoch_ms:partial.explanation_at,
+      explanation_counts:{source:{numbers:0,repeated_temperatures:0},rendered:{numbers:0,repeated_temperatures:0}},
+      last_streamed_explanation_epoch_ms:partial.explanation_at,max_explanation_gap_ms:final-partial.explanation_at,
       explanation_matches:true, explanation_streamed:true});
+    const extra = await page.evaluate(() => {
+      const tracker = window.__npLocalModelObservation.prediction;
+      const text = "**Tg:** 84.84 °C\n\nAbove 85 °C the polymer has 2 states.";
+      const display = "Tg: 84.84 °C Above 85 ℃ the polymer has 2 states at 84.84 °C.";
+      const counts = tracker.snapshot("next","reply",{}, text, display).explanation_counts;
+      const samples = [[10,"Tg: 84.84 °C"],[100,"Tg: 84.84 °C Above"],[110,"Tg: 84.84 °C Above 85"],
+        [120,"Tg: 84.84 °C Above 85"],[190,"Tg: 84.84 °C Above 85 °C"]];
+      for (const [at,value] of samples) tracker.sample("next",value,at,true);
+      tracker.sample("next",text,220,false);
+      const nonAscii = "Tg: 84.84 °C\n\nAbove ٨٥٫١ °C it softens.";
+      return {counts,timing:tracker.snapshot("next","reply",{},text,text),
+        nonAscii: tracker.snapshot("unicode","reply",{},nonAscii,nonAscii).explanation_counts,
+        absent:tracker.snapshot("none","other",{},"Near 85 °C it softens.","").explanation_counts};
+    });
+    assert.deepEqual(extra.counts,{source:{numbers:2,repeated_temperatures:1},
+      rendered:{numbers:3,repeated_temperatures:2}});
+    assert.deepEqual(extra.nonAscii,{source:{numbers:1,repeated_temperatures:1},
+      rendered:{numbers:1,repeated_temperatures:1}});
+    assert.equal(extra.timing.max_gap_ms,80);
+    assert.equal(extra.timing.last_streamed_at,190);
+    assert.equal(extra.absent.source.numbers,1);
+    assert.equal(extra.absent.rendered,undefined);
   } finally {
     await browser.close();
   }
