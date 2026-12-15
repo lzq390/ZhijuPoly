@@ -1,17 +1,26 @@
 // One in-memory queue belongs to one station router. No prompt or credential is stored here.
 const refused = (status, message) => Object.assign(new Error(message), { status });
 
-export function localModelQueue(maxOwners, slots = 1) {
-  if (!Number.isInteger(maxOwners) || maxOwners < 1 || !Number.isInteger(slots) || slots < 1 || slots > maxOwners)
+export function localModelQueue(maxOwners, capacity = 1, perOwner = 1) {
+  if (!Number.isInteger(maxOwners) || maxOwners < 1 || ![1, 2].includes(perOwner))
     throw Error("Invalid local model capacity");
+  function streamLimit() {
+    const limit = typeof capacity === "function" ? capacity() : capacity;
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxOwners * perOwner)
+      throw Error("Invalid local model capacity");
+    return limit;
+  }
   const owners = new Map(),
     requests = new Set();
-  let active = 0,
+  let slots = streamLimit(),
+    active = 0,
     foregroundRun = 0;
 
   function available(background) {
     for (const [owner, state] of owners) {
-      if (state.active) continue;
+      if (state.active.size >= perOwner) continue;
+      // Two titles must not occupy both of a remote owner's streams.
+      if (background && [...state.active].some(job => job.background)) continue;
       const index = state.waiting.findIndex((job) => job.background === background);
       if (index !== -1) return [owner, state, index];
     }
@@ -26,13 +35,13 @@ export function localModelQueue(maxOwners, slots = 1) {
       job.clear();
       if (job.signal.aborted || Date.now() >= job.expires) {
         requests.delete(job.id);
-        if (!state.waiting.length) owners.delete(owner);
+        if (!state.active.size && !state.waiting.length) owners.delete(owner);
         job.reject(refused(401, "model_queue_expired"));
         continue;
       }
       owners.delete(owner);
       owners.set(owner, state);
-      state.active = job;
+      state.active.add(job);
       active++;
       foregroundRun = job.background ? 0 : Math.min(maxOwners, foregroundRun + 1);
       let finished = false;
@@ -40,29 +49,34 @@ export function localModelQueue(maxOwners, slots = 1) {
         if (finished) return;
         finished = true;
         active--;
-        state.active = null;
+        state.active.delete(job);
         requests.delete(job.id);
         owners.delete(owner);
-        if (state.waiting.length) owners.set(owner, state);
+        if (state.active.size || state.waiting.length) owners.set(owner, state);
         dispatch();
       });
     }
   }
 
-  return function acquire(owner, id, background, signal, expires) {
+  function acquire(owner, id, background, signal, expires) {
     if (!owner || !id || !Number.isSafeInteger(expires) || signal.aborted || expires <= Date.now())
       throw refused(401, "model_queue_expired");
     if (requests.has(id)) throw refused(409, "model_request_already_queued");
+    if (typeof capacity === "function") {
+      const requested = streamLimit();
+      if (requests.size && requested !== slots) throw refused(503, "model_capacity_changed_while_busy");
+      slots = requested;
+    }
     let state = owners.get(owner);
     if (!state && owners.size >= maxOwners) throw refused(429, "model_queue_full");
     if (!state) {
-      state = { active: null, waiting: [] };
+      state = { active: new Set(), waiting: [] };
       owners.set(owner, state);
     }
-    const count = Number(Boolean(state.active)) + state.waiting.length;
+    const count = state.active.size + state.waiting.length;
     // A pending title can overlap a prior title or turn. Preserve one waiting
     // place for the user's first foreground request when both jobs are auxiliary.
-    const titlesOnly = !state.active || state.active.background;
+    const titlesOnly = [...state.active].every(job => job.background);
     if (count >= 2 && (background || count > 2 || !titlesOnly || state.waiting.some(job => !job.background)))
       throw Object.assign(refused(429, "model_owner_queue_full"), {owner_jobs: count});
     requests.add(id);
@@ -77,7 +91,7 @@ export function localModelQueue(maxOwners, slots = 1) {
         if (index === -1) return;
         state.waiting.splice(index, 1);
         requests.delete(id);
-        if (!state.active && !state.waiting.length) owners.delete(owner);
+        if (!state.active.size && !state.waiting.length) owners.delete(owner);
         clear();
         reject(refused(401, "model_queue_expired"));
       }
@@ -86,5 +100,7 @@ export function localModelQueue(maxOwners, slots = 1) {
       state.waiting.push(job);
       dispatch();
     });
-  };
+  }
+  acquire.streams = () => slots;
+  return acquire;
 }

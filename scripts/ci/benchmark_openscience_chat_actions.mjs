@@ -12,17 +12,19 @@ import { waitForWave } from "./openscience_wave_gate.mjs";
 
 const { values } = parseArgs({ options: {
   state: {type:"string"}, output: {type:"string"}, "history-run": {type:"string"},
+  "history-only": {type:"boolean",default:false},
   "gate-prefix": {type:"string"}, segments:{type:"boolean",default:false}, users: {type:"string",default:"20"},
 } });
 const site = resolve(values.state);
 const stack = JSON.parse(await readFile(resolve(site,"running.json")));
 const count = Number(values.users), prior = values["history-run"];
+const historyOnly = values["history-only"];
 assert.ok(stack.environment === "deploy-m6" && stack.capacity_twenty && stack.platform_server_tls);
 assert.ok([1,20].includes(count) && /^[a-f0-9-]{36}$/.test(prior));
 const members = enrolledMembers(stack).slice(0,count);
 const suffix = "?directory=" + encodeURIComponent("/openscience/files/general");
 const question = "What colour is snow? Give a short answer.";
-const report = {run:randomUUID(),history_run:prior,planned:count,accounts:{},stages:{},started:new Date().toISOString(),
+const report = {run:randomUUID(),history_run:prior,history_only:historyOnly,planned:count,accounts:{},stages:{},started:new Date().toISOString(),
   measures:{send:"Trusted send click to the native user message.updated event on a dedicated authenticated SSE stream; verified by persisted message ID and text.",
     old:"Trusted sidebar history click to the first sampled visible matching assistant text in that conversation; verified against native turn ID and text."}};
 await (await open(values.output,"wx",0o600)).close();
@@ -204,10 +206,12 @@ async function prepare(a) {
       assert.match(a.row.trace_probe.id,/^[a-f0-9]{16}$/);
     }
   }
-  a.row.setup_step = "fill_composer";
-  await a.editor.fill(question);
-  assert.equal((await a.editor.innerText()).trim(),question);
-  await stampTrustedClick(submitButton(a),"__npFirstSend");
+  if (!historyOnly) {
+    a.row.setup_step = "fill_composer";
+    await a.editor.fill(question);
+    assert.equal((await a.editor.innerText()).trim(),question);
+    await stampTrustedClick(submitButton(a),"__npFirstSend");
+  }
   a.row.prepared = true;
   delete a.row.setup_step;
 }
@@ -239,7 +243,7 @@ async function send(a) {
 }
 
 async function armOld(a) {
-  await a.context.unroute(a.promptRoute,a.guard);
+  if (!historyOnly) await a.context.unroute(a.promptRoute,a.guard);
   await a.frame.evaluate(() => window.__npChatAction.source.close());
   await a.oldButton.scrollIntoViewIfNeeded();
   await stampTrustedClick(a.oldButton,"__npOldOpen");
@@ -377,10 +381,12 @@ try {
   report.prepared_epoch_ms = Date.now();
   assert.equal(new Set(ready.map(a=>a.old)).size,ready.length);
   await save();
-  report.stages.send = await gate("first",ready.length);
-  await stage("send",ready,send);
-  const submitted = ready.filter(a=>a.forwarded);
-  assert.equal(new Set(submitted.map(a=>a.fresh)).size,submitted.length);
+  if (!historyOnly) {
+    report.stages.send = await gate("first",ready.length);
+    await stage("send",ready,send);
+    const submitted = ready.filter(a=>a.forwarded);
+    assert.equal(new Set(submitted.map(a=>a.fresh)).size,submitted.length);
+  }
   await stage("arm_old",ready,armOld);
   const readers = ready.filter(a=>a.armedOld);
   report.stages.old = await gate("return",readers.length);
@@ -408,7 +414,12 @@ try {
         new Promise(resolve=>{timer=setTimeout(()=>resolve(false),remaining);})]);
     } finally { clearTimeout(timer); }
   }));
-  if (report.summary.send.verified !== count || report.summary.old_conversation.verified !== count) process.exitCode=2;
+  if (historyOnly) {
+    delete report.summary.send;
+    delete report.summary.http_accepted;
+    assert.ok(actors.every(a => !a.forwarded && !a.row.submissions && !a.row.rejected_unexpected_post));
+  }
+  if ((!historyOnly && report.summary.send.verified !== count) || report.summary.old_conversation.verified !== count) process.exitCode=2;
 } finally {
   for (const a of actors) saveNetwork(a);
   report.ended = new Date().toISOString();

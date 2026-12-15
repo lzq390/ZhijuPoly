@@ -65,25 +65,27 @@ test("a collapsed turn records its first visible partial separately from the fin
       contentType: "text/html", body: '<main data-message-id="u"></main>',
     }));
     await page.goto("http://fixture.test/chat/live");
-    await page.evaluate(observeModelAnswer, "live");
+    await page.evaluate(observeModelAnswer, {session: "live", readablePattern: "\\bdensity\\b"});
     await page.evaluate(() => {
       window.__npLocalModelObservation.armed = true;
       const node = document.createElement("div");
       node.dataset.slot = "session-turn-streaming-answer";
-      node.textContent = "Snow";
+      node.textContent = "Ice";
       document.querySelector("main").append(node);
     });
     const partial = await page.evaluate(() => window.__npLocalModelObservation.turns.get("u"));
     assert.equal(partial.liveFirst, partial.first);
-    assert.equal(partial.liveFirstText, "Snow");
+    assert.equal(partial.liveFirstText, "Ice");
+    assert.equal(partial.readable, null);
     assert.equal(partial.text, "");
     await page.evaluate(() => {
       const node = document.querySelector("main > div");
       node.dataset.slot = "session-turn-markdown";
-      node.textContent = "Snow is white.";
+      node.textContent = "Ice has a lower density.";
     });
     const final = await page.evaluate(() => window.__npLocalModelObservation.turns.get("u"));
-    assert.equal(final.text, "Snow is white.");
+    assert.equal(final.text, "Ice has a lower density.");
+    assert.ok(final.readable >= partial.first);
     assert.equal(final.liveFirst, partial.liveFirst);
     assert.ok(final.last_text_epoch_ms >= partial.liveFirst);
   } finally {

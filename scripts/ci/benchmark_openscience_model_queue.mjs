@@ -1,4 +1,4 @@
-// One ordinary model prompt per user after twenty independent browser logins.
+// One synchronized model turn per user after independent browser logins.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -7,11 +7,14 @@ import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer, modelWaveAcceptance, cancellationTimingVerified } from "./openscience_model_queue_status.mjs";
+import { modelVerdict, mayAbortSyntheticTurn, modelDeliveryMetrics, plainAnswerFormat, observeModelAnswer,
+  modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence } from "./openscience_model_queue_status.mjs";
 import { waitForWave } from "./openscience_wave_gate.mjs";
 import { safeErrorKind } from "./openscience_platform_result.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
+import { modelWorkload, expectedFact } from "./openscience_model_workload.mjs";
+
 const dir = dirname(fileURLToPath(import.meta.url));
 const { values } = parseArgs({
   options: {
@@ -21,9 +24,14 @@ const { values } = parseArgs({
     "window-seconds": { type: "string", default: "930" },
     "gate-prefix": { type: "string" },
     preflight: { type: "boolean", default: false },
+    deepseek: { type: "boolean", default: false },
+    workload: { type: "string", default: "short" },
     "cancel-check": { type: "boolean", default: false },
   },
 });
+const remote = values.deepseek;
+const rf = values.workload === "rf";
+assert.ok((remote ? ["short", "rf"] : ["short", "mixed"]).includes(values.workload));
 const state = resolve(values.state),
   output = values.output;
 const ownerCount = Number(values.users),
@@ -34,7 +42,7 @@ assert.ok(
     budgetSeconds >= 300 &&
     budgetSeconds <= 960,
 );
-assert.ok(!values["cancel-check"] || (ownerCount === 2 && !values["gate-prefix"]));
+assert.ok(!values["cancel-check"] || (!remote && ownerCount === 2 && !values["gate-prefix"]));
 const stack = JSON.parse(await readFile(resolve(state, "running.json")));
 const active = enrolledMembers(stack).slice(0, ownerCount);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json")));
@@ -48,8 +56,19 @@ assert.ok(
     active.length === ownerCount,
 );
 const gpuTrial = stack.model_id === "qwen2.5-7b-instruct";
-assert.ok(gpuTrial || stack.model_id === "qwen2.5-7b");
-assert.match(stack.model_manifest_sha256, /^[0-9a-f]{64}$/);
+if (remote) {
+  assert.equal(stack.model_id, "deepseek-v4-flash-agent");
+  // retainedBindings has already verified each source, ext4 UUID, mount and owner.
+  assert.ok(stack.quota_files && registry.format === 7, "Use the independently mounted ext4 station");
+  assert.match(stack.model_route_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(stack.deepseek_model_queue.owners, 20);
+  assert.equal(stack.deepseek_model_queue.per_owner_streams, 2);
+  assert.equal(stack.deepseek_model_queue.stream_answers, true);
+  assert.ok(!stack.local_model_queue);
+} else {
+  assert.ok(gpuTrial || stack.model_id === "qwen2.5-7b", "Remote inference requires explicit --deepseek");
+  assert.match(stack.model_manifest_sha256, /^[0-9a-f]{64}$/);
+}
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" });
 function worker(exactId) {
   const ids = exactId
@@ -58,7 +77,7 @@ function worker(exactId) {
         .trim()
         .split(/\s+/);
   const list = JSON.parse(docker("inspect", ...ids)).filter((o) =>
-    o.Mounts.some((m) => m.Destination === "/model"),
+    o.Mounts.some((m) => m.Destination === (remote ? "/m4receipts" : "/model")),
   );
   assert.equal(list.length, 1);
   const o = list[0],
@@ -91,8 +110,21 @@ function worker(exactId) {
     assert.deepEqual(devices, []);
     assert.ok(o.Config.Env.includes("CUDA_VISIBLE_DEVICES="));
   }
-  assert.ok(o.Config.Cmd.includes("app.auth.openscience_m4_provider:create_app"));
-  assert.equal(o.Mounts.find((m) => m.Destination === "/model").RW, false);
+  let streams;
+  if (remote) {
+    assert.ok(o.Config.Cmd.includes("app.auth.openscience_m4_provider_deepseek:create_app"));
+    assert.ok(o.Config.Env.includes("M4_DEEPSEEK_TIMING=1"));
+    assert.ok(!o.Mounts.some(m => m.Destination === "/model"));
+    for (const path of ["/m4egress", "/m4-upstream-key"])
+      assert.equal(o.Mounts.find(m => m.Destination === path)?.RW, false);
+    assert.equal(o.Mounts.find(m => m.Destination === "/m4receipts").Source, resolve(state, "m4-model-receipts"));
+    streams = Number(readFileSync(stack.deepseek_model_queue.capacity_file, "utf8").trim());
+    assert.ok([3, 5, 10, 20, 30].includes(streams));
+    assert.equal(o.State.Running, true);
+  } else {
+    assert.ok(o.Config.Cmd.includes("app.auth.openscience_m4_provider:create_app"));
+    assert.equal(o.Mounts.find((m) => m.Destination === "/model").RW, false);
+  }
   let resources = null;
   if (o.State.Running) {
     const cgpath = readFileSync("/proc/" + o.State.Pid + "/cgroup", "utf8")
@@ -120,11 +152,11 @@ function worker(exactId) {
     numa: cfg.CpusetMems,
     memory_limit: cfg.Memory,
     model: stack.model_id,
-    weights_readonly: true,
+    ...(remote ? {streams, model_route_sha256: stack.model_route_sha256, independent_ext4: true} :
+      {weights_readonly: true, model_manifest_sha256: stack.model_manifest_sha256}),
     gpu_hidden: !gpuTrial,
-    device: gpuTrial ? "cuda:0" : "cpu",
+    device: remote ? "deepseek-api" : gpuTrial ? "cuda:0" : "cpu",
     physical_gpu: physicalGpu,
-    model_manifest_sha256: stack.model_manifest_sha256,
     hf_offline: true,
     oom_killed: o.State.OOMKilled,
     running: o.State.Running,
@@ -135,7 +167,8 @@ const reconcile = (actors, final = false) => {
   const sess = Object.fromEntries(
     actors.map((a) => [
       a.session,
-      { tag: a.tag, login: a.session_id, owner: a.user_id, generation: a.generation },
+      { tag: a.tag, login: a.session_id, owner: a.user_id, generation: a.generation,
+        ...(remote && final && { turn: a.turn, prediction: a.prediction }) },
     ]),
   );
   return JSON.parse(
@@ -147,14 +180,17 @@ const reconcile = (actors, final = false) => {
         deployment: stack.deployment,
         state,
         final,
+        deepseek: remote,
+        workload: values.workload,
+        streams: workerBefore.streams,
         worker: workerBefore.container,
         start: final ? capture.wave_start : null,
       }),
     }),
   );
 };
+if (values.preflight || remote) assert.equal(reconcile([]).sessions_with_rows, 0);
 if (values.preflight) {
-  assert.equal(reconcile([]).sessions_with_rows, 0);
   console.log(JSON.stringify(workerBefore));
   process.exit(0);
 }
@@ -166,6 +202,7 @@ const capture = {
   status: "preparing",
   worker_before: workerBefore,
   planned: ownerCount,
+  workload: values.workload,
   budget_seconds: budgetSeconds,
   paths: {
     model_route: "private workspace POST /session/{id}/message",
@@ -183,7 +220,6 @@ const { browser, device, app, login, workbench } = await developmentBrowser(stat
 });
 const actors = [];
 const suffix = "?directory=" + encodeURIComponent("/openscience/files/general");
-const question = "What colour is snow? Give a short answer.";
 async function prepare(member, i) {
   const c = await device();
   try {
@@ -193,6 +229,7 @@ async function prepare(member, i) {
     assert.equal(identity.user_id, member.user_id);
     await p.locator(".np-sidebar-desktop").getByRole("button", { name: "智能助手", exact: true }).click();
     const f = await workbench(p);
+    const title = (remote ? "Model capacity " : "Local model capacity ") + run + " " + tag;
     const session = await f.evaluate(
       async ({ title, suffix }) => {
         const r = await fetch("/openscience-api/session" + suffix, {
@@ -204,18 +241,19 @@ async function prepare(member, i) {
         if (r.status !== 200) throw Error("session-init-" + r.status);
         return (await r.json()).id;
       },
-      { suffix, title: "Local model capacity " + run + " " + tag },
+      { suffix, title },
     );
     assert.match(session, /^ses_[a-zA-Z0-9_-]+$/);
     await p
-      .getByRole("button", { name: "Local model capacity " + run + " " + tag, exact: true })
+      .getByRole("button", { name: title, exact: true })
       .click({ timeout: 25000 });
     await f.waitForFunction((s) => location.pathname === "/chat/" + s, session, { timeout: 20000 });
-    await f.evaluate(observeModelAnswer, session);
+    const workload = rf ? predictionWorkload(tag) : modelWorkload(tag, values.workload);
+    await f.evaluate(observeModelAnswer, {session, readablePattern: workload.readablePattern});
     const secret = await readFile(
       resolve(stack.registry, bindings[member.user_id].workspace_id, "secret/token"),
     );
-    return { tag, p, f, session, generation: digest(digest(secret)), ...identity };
+    return { tag, ...workload, p, f, session, generation: digest(digest(secret)), ...identity };
   } catch (error) {
     await c.close().catch(() => {});
     throw error;
@@ -270,6 +308,7 @@ async function submit(a, t0) {
           http: r.status,
           post_ms: end - start,
           body_bytes: body.length,
+          measuredAnswer: answer,
           post_evidence: {
             native_finish: posted?.info?.finish ?? null,
             native_terminal_epoch_ms: posted?.info?.time?.completed ?? null,
@@ -279,7 +318,6 @@ async function submit(a, t0) {
             content_length: answer.length,
             observed_length: own?.text?.length ?? null,
             full_text_matched_at_post: Boolean(answer && own?.text && canon(answer) === canon(own.text)),
-            affirmative_fact: /\bwhite\b/i.test(answer),
             native_tool_count: posted?.parts?.filter((p) => p.type === "tool")?.length ?? null,
           },
         };
@@ -287,14 +325,16 @@ async function submit(a, t0) {
         return { start_ms: start, http: null, post_ms: Date.now() - start, error: e.name };
       }
     },
-    { path: route(a), t0, question, model: stack.model_id, budgetSeconds },
+    { path: route(a), t0, question: a.question, model: stack.model_id, budgetSeconds },
   );
-  return { tag: a.tag, ...outcome };
+  const {measuredAnswer, ...record} = outcome;
+  if (!rf && record.post_evidence) record.post_evidence.affirmative_fact = expectedFact(a.kind, measuredAnswer);
+  return { tag: a.tag, workload_case: a.kind, ...record };
 }
 async function history(a) {
   return a.f
     .evaluate(
-      async ({ path, question, model }) => {
+      async ({ path, question, model, remote, rf }) => {
         const r = await fetch(path, { signal: AbortSignal.timeout(45000) });
         if (!r.ok) return { history_http: r.status };
         const messages = await r.json(),
@@ -306,6 +346,7 @@ async function history(a) {
             ? messages.filter((m) => m.info.role === "assistant" && m.info.parentID === users[0].info.id)
             : [];
         const last = assistants.at(-1);
+        const tools = assistants.flatMap(a => a.parts.filter(p => p.type === "tool"));
         const body =
           last?.parts
             .filter((p) => p.type === "text" && !p.synthetic)
@@ -324,15 +365,12 @@ async function history(a) {
                 : "assistant_error"
           : null;
         const completed = Boolean(last?.info.time?.completed);
-        const white =
+        const validTerminal =
           completed &&
           !err &&
           last.info.finish === "stop" &&
-          /\bwhite\b/i.test(body) &&
-          !/[{}]|<\/?tool|\b(?:not|cannot|unable|unknown|green)\b/i.test(body) &&
-          !assistants.flatMap((a) => a.parts).some((p) => p.type === "tool") &&
-          last.info.modelID === model &&
-          last.info.providerID === "m4local";
+          tools.length === (rf ? 1 : 0) &&
+          assistants.every(m => !m.info.error && m.info.modelID === model && m.info.providerID === "m4local");
         const started = users[0]?.info.time?.created,
           finished = last?.info.time?.completed;
         const turn = users[0]?.info.id;
@@ -345,14 +383,22 @@ async function history(a) {
           ])
           .filter((node) => node.getClientRects().length && node.checkVisibility({visibilityProperty:true, opacityProperty:true}));
         const text = body.trim();
-        const renderedMatches = Boolean(text && candidates.some((node) => node.innerText.trim() === text));
+        const canon = value => remote ? value.replace(/\*\*|__/g, "").trim().replace(/\s+/g, " ") : value;
         const ownTurns = ids.map(id => window.__npLocalModelObservation?.turns.get(id)).filter(Boolean);
-        const matches = ownTurns.filter(item => item.text === text);
+        // RF can render a Markdown table. Verify the stored and displayed readings
+        // independently against the native result after leaving the browser context.
+        const matches = ownTurns.filter(item => item.text && (rf || canon(item.text) === canon(text)) &&
+          candidates.some(node => node.innerText.trim() === item.text));
+        const renderedMatches = Boolean(text && matches.length);
         const finalVisible = renderedMatches && matches.length === 1 ? matches[0].last_text_epoch_ms : null;
         const first = ownTurns.map(item => item.first).filter(Number.isFinite);
         const readable = ownTurns.map(item => item.readable).filter(Number.isFinite);
         return {
           measured_text: text,
+          measured_turn: turn,
+          measured_render: matches.length === 1 ? matches[0].text : "",
+          measured_tool: rf && tools.length === 1 ? tools[0] : null,
+          ...(rf && {prediction_recovery: Boolean(last?.parts.some(p => p.metadata?.nexpolyPredictionRecovery))}),
           rendered_matches: renderedMatches,
           rendered_whitespace_matches: Boolean(
             text &&
@@ -368,15 +414,15 @@ async function history(a) {
           first_visible_epoch: first.length ? Math.min(...first) : null,
           readable_visible_epoch: readable.length ? Math.min(...readable) : null,
           history_http: 200,
-          user_messages: users.length,
+          user_messages: messages.filter(m => m.info.role === "user").length,
           assistant_messages: assistants.length,
           completed,
-          valid_answer: white,
+          valid_answer: validTerminal,
           answer_length: body.length,
           colour_present: /\bwhite\b/i.test(body),
           plain_text_ends_sentence: /[.!?。！？]$/.test(body.trim()),
           has_wire_or_system_markup: /<\/?tool|<\/?system[-_]|capability_gateway_|[{}]/i.test(body),
-          tool_parts: assistants.flatMap((a) => a.parts).filter((p) => p.type === "tool").length,
+          tool_parts: tools.length,
           error_category: category,
           reply_ms: finished && started ? finished - started : null,
           finish: last?.info.finish ?? null,
@@ -384,13 +430,24 @@ async function history(a) {
           terminal_epoch_ms: finished ?? null,
         };
       },
-      { path: route(a), question, model: stack.model_id },
+      { path: route(a), question: a.question, model: stack.model_id, remote, rf },
     )
-    .then(({measured_text, ...evidence}) => typeof measured_text === "string"
-      ? {...evidence, plain_answer_format: plainAnswerFormat(measured_text),
+    .then(({measured_text, measured_turn, measured_render, measured_tool, ...evidence}) => {
+      if (typeof measured_text !== "string") return evidence;
+      a.turn = measured_turn;
+      if (rf) {
+        const prediction = predictionEvidence(a.smiles, measured_tool, measured_text, measured_render, evidence.finish);
+        a.prediction = prediction && {call: prediction.call, tg_c: prediction.tg_c};
+        evidence.prediction_answer_verified = Boolean(prediction?.matched);
+        evidence.tool_start_epoch_ms = prediction?.start ?? null;
+        evidence.tool_end_epoch_ms = prediction?.end ?? null;
+        evidence.rendered_matches &&= evidence.prediction_answer_verified;
+      }
+      return {...evidence, valid_answer: evidence.valid_answer &&
+          (rf ? evidence.prediction_answer_verified : expectedFact(a.kind, measured_text)), plain_answer_format: plainAnswerFormat(measured_text),
         native_answer_sha256: digest(measured_text),
-        whitespace_normalized_answer_sha256: digest(measured_text.replace(/\s+/g, " "))}
-      : evidence)
+        whitespace_normalized_answer_sha256: digest(measured_text.replace(/\s+/g, " "))};
+    })
     .catch((e) => ({
       history_http: null,
       history_timeout: /timed out|TimeoutError/i.test(String(e.message)),
@@ -611,9 +668,25 @@ try {
       }),
     )
   ).filter(Boolean);
-  await sleep(1800);
+  if (remote) {
+    // The foreground POST can finish while the same turn still has title
+    // requests queued. Keep the logins alive for billing reconciliation.
+    // The user-facing timers above are frozen before this wait.
+    const settlementStart = Date.now();
+    const deadline = Math.min(t0 + budgetSeconds * 1000, settlementStart + 270000);
+    let previous = capture.ledger_before_cleanup;
+    do {
+      await sleep(1800);
+      const next = reconcile(actors);
+      if (!next.states.reserved && !previous.states.reserved &&
+          JSON.stringify(next.states) === JSON.stringify(previous.states)) break;
+      previous = next;
+    } while (Date.now() < deadline);
+    capture.settlement_wait_ms = Date.now() - settlementStart;
+  } else await sleep(1800);
   capture.ledger = reconcile(actors, true);
   capture.worker_after = worker(workerBefore.container);
+  if (remote) assert.equal(capture.worker_after.streams, workerBefore.streams);
   const starts = verdicts.map((r) => r.start_ms).filter(Number.isFinite);
   capture.summary = {
     submissions: starts.length,
@@ -648,7 +721,35 @@ try {
   const delivery = modelDeliveryMetrics(actors.map(a => a.tag), verdicts, capture.ledger);
   capture.summary.delivery = delivery;
   capture.summary.complete_visible_p95_ms = delivery.verified_stop_visible_ms.p95_ms;
+  // The final text may render before the native terminal event. Keep the
+  // legacy visible metric alongside the stricter complete-answer measurement.
+  capture.summary.complete_confirmed_p95_ms = delivery.verified_stop_confirmed_ms.p95_ms;
   capture.summary.first_visible_p95_ms = delivery.first_visible_ms.p95_ms;
+  if (remote) {
+    Object.assign(capture.summary, {
+      provider: capture.ledger.provider, model: stack.model_id, streams: workerBefore.streams,
+      queue_only_p95_ms: delivery.foreground_queue_only_ms.p95_ms,
+      recheck_p95_ms: delivery.foreground_recheck_ms.p95_ms,
+      upstream_first_text_p95_ms: delivery.foreground_worker_first_text_ms.p95_ms,
+      verified_answers: delivery.verified_stop_confirmed_ms.observed,
+      rate_limits: {...delivery.rate_limits, browser_http_429: verdicts.filter(r => r.http === 429).length},
+      provider_receipts: capture.ledger.actual_provider_receipts,
+      background_receipts: Object.values(capture.ledger.per_owner)
+        .flatMap(o => o.rows).filter(r => r.provider_receipt && r.background === true).length,
+      token_usage: capture.ledger.token_usage, estimated_tokens: capture.ledger.estimated_tokens,
+      visible_partial_before_final: verdicts.filter(r => r.visible_partial_before_final).length,
+    });
+    if (rf) {
+      const owners = Object.values(capture.ledger.per_owner);
+      capture.summary.prediction = {
+        verified_tools: owners.filter(o => o.prediction_verified).length,
+        matching_visible_answers: verdicts.filter(r => r.prediction_answer_verified).length,
+        recovered_answers: verdicts.filter(r => r.prediction_recovery).length,
+        native_http_429: owners.reduce((sum, o) => sum + o.prediction_http_429, 0),
+        timings: delivery.prediction_timings,
+      };
+    }
+  }
   if (stack.local_model_queue?.stream_answers) {
     const partials = verdicts.filter(r => r.visible_partial_before_final);
     capture.summary.streaming = {planned: ownerCount, visible_partial_before_final: partials.length,
@@ -658,7 +759,10 @@ try {
   capture.summary.all_verified =
     delivery.verified_stop_confirmed_ms.observed === ownerCount && delivery.first_visible_ms.observed === ownerCount &&
     delivery.foreground_queue_wait_ms.observed === ownerCount && delivery.foreground_worker_ms.observed === ownerCount &&
-    capture.ledger.session_tool_calls === 0;
+    capture.ledger.session_tool_calls === (values.workload === "rf" ? ownerCount : 0) &&
+    (!remote || (delivery.foreground_queue_only_ms.observed === ownerCount &&
+      delivery.foreground_recheck_ms.observed === ownerCount && delivery.foreground_worker_first_text_ms.observed === ownerCount &&
+      !capture.ledger.states.reserved && !capture.ledger.states.estimated));
   capture.acceptance = modelWaveAcceptance(ownerCount, capture.summary.all_verified, capture.summary.streaming);
   if (values["cancel-check"]) {
     const tag = capture.cancel.tag;

@@ -1,6 +1,7 @@
 // Only the private router has the service credentials and original page handoff.
 import http from "node:http";
 import { once } from "node:events";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -16,8 +17,28 @@ const webWrite = new RegExp("^(?:/kbs|" + kb + "/documents|/search|/mcp)$");
 const deny = (status, msg) => Object.assign(Error(msg), { status });
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
+function deepseekStreams(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (info.isFile() && info.uid === process.getuid() && (info.mode & 0o7777) === 0o600 && info.size <= 3) {
+      const data = Buffer.alloc(4);
+      const value = data.toString("utf8", 0, readSync(fd, data));
+      if (/^(3|5|10|20|30)\n?$/.test(value)) return Number(value);
+    }
+  } catch {
+    // Never substitute the previous limit for a missing or invalid control file.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  throw deny(503, "model_capacity_unavailable");
+}
+
 export async function services(config, validate) {
-  const queue = config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
+  const remote = config.deepseek_capacity_file !== undefined;
+  const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2)
+    : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
   const secrets = {};
   for (const audience of ["knowledge", "model"]) {
     secrets[audience] = (await readFile(config[audience + "_key_file"], "utf8")).trim();
@@ -48,7 +69,7 @@ export async function services(config, validate) {
     const close = () => controller.abort();
     page.active.add(controller);
     res.once("close", close);
-    let timer, release;
+    let timer, release, trace;
     try {
       await validate(page);
       timer = setInterval(async () => {
@@ -62,15 +83,18 @@ export async function services(config, validate) {
       if (queue && modelHeaders) {
         const arriving = performance.now();
         const id = modelHeaders["x-m4-request"];
-        const trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+        trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+        if (remote) trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
         try {
           release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
         } catch (error) {
-          if (error.status === 429)
+          if (error.status === 429 || (remote && error.status))
             console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
+              ...(remote && {streams:queue.streams(), status:error.status}),
               reason:error.message, owner_jobs:error.owner_jobs}));
           throw error;
         }
+        if (remote) trace.streams = queue.streams();
         const granted = performance.now();
         await validate(page);
         if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
@@ -93,6 +117,8 @@ export async function services(config, validate) {
         controller.signal,
         modelHeaders,
       );
+      if (remote && trace)
+        console.info(JSON.stringify({event:"local_model_response", ...trace, at_ms:Date.now(), status:source.statusCode}));
       await validate(page);
       if (source.statusCode >= 300 && source.statusCode < 400) {
         source.destroy();

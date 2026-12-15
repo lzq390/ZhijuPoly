@@ -7,6 +7,7 @@ from contextlib import suppress
 import hmac
 import json
 import os
+import stat
 import time
 from uuid import UUID
 
@@ -37,12 +38,30 @@ REQUEST_BINDING = (
 )
 
 
+def deepseek_streams(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 3):
+                value = os.read(fd, 4).removesuffix(b"\n")
+                if value in (b"3", b"5", b"10", b"20", b"30"):
+                    return int(value)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    raise HTTPException(503, "DeepSeek stream capacity unavailable")
+
+
 class ModelLedger:
-    def __init__(self, connect, *, budget=131072, per_owner_streams=2, global_streams=3):
+    def __init__(self, connect, *, budget=131072, per_owner_streams=2, global_streams=3, capacity_file=None):
         self.connect = connect
         self.budget = budget
         self.per_owner_streams = per_owner_streams
-        self.global_streams = global_streams
+        self.capacity_file = capacity_file
+        self.global_streams = deepseek_streams(capacity_file) if capacity_file else global_streams
 
     @staticmethod
     def expire(conn):
@@ -106,6 +125,12 @@ class ModelLedger:
             """,
                 (owner,),
             ).fetchone()
+            if self.capacity_file:
+                # The same transaction lock serializes both quota checks and idle capacity changes.
+                streams = deepseek_streams(self.capacity_file)
+                if limits["active"] and streams != self.global_streams:
+                    raise HTTPException(503, "Cannot change model stream capacity during inference")
+                self.global_streams = streams
             used = self.totals(conn, owner)
             if (
                 sum(used.values()) + input_tokens + max_output > self.budget
@@ -481,6 +506,14 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
     model = remote_model or local_model or MODEL
     external = model == DEEPSEEK_MODEL
     input_limit = DEEPSEEK_INPUT_CEILING if external else 16384
+    capacity_file = os.environ.get("M4_DEEPSEEK_CAPACITY_FILE")
+    budget = os.environ.get("M4_DEEPSEEK_DAILY_BUDGET")
+    if capacity_file is not None or budget is not None:
+        if (not capacity_file or not external or environment != "deploy-m6" or ledger is not None
+                or os.environ.get("OPENSCIENCE_M6_CAPACITY_TWENTY") != "1"
+                or budget not in (None, "131072", "262144", "524288")):
+            raise ValueError("Invalid dedicated DeepSeek capacity trial")
+        ledger = ModelLedger(app.state.auth.connection, capacity_file=capacity_file, budget=int(budget or 131072))
     ledger = ledger or ModelLedger(app.state.auth.connection)
     socket_path = os.environ.get("M4_MODEL_SOCKET", "/m4provider/model.sock")
 

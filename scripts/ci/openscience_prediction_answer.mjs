@@ -36,6 +36,7 @@ const otherUnit = /°\s*[FK]\b|\b(?:fahrenheit|kelvins?)\b|华氏|开尔文/iu;
 const rangeConnector = /^[\s([,，]*(?:(?:to|through|up to|down to|至|到)(?:\s+(?:about|exactly|approximately))?|[-–—~～/])[\s)\],，]*$/iu;
 const sourcePrecision = /\b(?:(?:raw|exact|unrounded|elongated|full)[ -]+(?:value|precision|reading|result|temperature|Tg)|tool[ -]+value)\b|\b(?:raw|exact|unrounded)\s*[:=]\s*$|原始值|原值|精确值|完整精度/iu;
 const roundedPrecision = /\brounded(?:\s+value|\s+to\s+two\s+decimal\s+places)?\b|四舍五入(?:后)?|保留两位(?:小数)?/iu;
+const roundedFrom = /\brounded\s+to\s+two\s+decimal\s+places\s+from\s*$/iu;
 const celsius = /^\s*(?:°\s*C(?![A-Za-z])|degrees?\s+Celsius\b|摄氏度)/iu;
 
 function joinTemperatureTableCells(text) {
@@ -75,7 +76,10 @@ function withoutMaterial(text, expectedSmiles) {
   // Recognize a declared material before consuming its characters as prose.
   const declaration = /(?:(?:\b(?:for|of)\s+(?:the\s+)?)?(?:\b(?:polymer\s+)?SMILES\s*[:=]?\s*|\bpolymer\s+(?=`|\*(?=[A-Za-z\[])))|\b(?:for|of)\s+(?=`|\*(?=[A-Za-z\[])))(?:`([^`\n]+)`|([^\s]+))/giu;
   const unlabelled = /(?<!\*)\*(?:(?:Cl|Br|Si|[BCNOPSFIbcnops])|\[[^\[\]*\s]+\]|[0-9=()#@+\-\\/%:])+\*(?!\*)/gu;
-  return text.replace(declaration, (_match, quoted, plain) => {
+  // A sentence about who supplied the input does not declare a SMILES string.
+  // Keep checking any actual structure mentioned elsewhere in the answer.
+  const attribution = /\b(?:polymer\s+)?SMILES\s+(?:was|is)\s+(?:provided|supplied)\s+by\s+(?:you|the user)(?:\s+as\s+(?:the\s+)?(?:query\s+)?input)?(?=\s*(?:[.!?]|$))/giu;
+  return text.replace(attribution, "input").replace(declaration, (_match, quoted, plain) => {
     if (quoted !== undefined) {
       assert.equal(quoted, expectedSmiles, "The answer names a different polymer");
       return " ";
@@ -97,7 +101,8 @@ export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles
   text = withoutMaterial(text, expectedSmiles).replace(/\*\*|__|`/gu, "");
   text = joinTemperatureTableCells(text);
   // A stated display precision or a single invocation is metadata, not a measurement.
-  text = text.replace(/\b2(?=\s+decimal places\b)/giu, "two").replace(/保留\s*2\s*位/gu, "保留两位")
+  text = text.replace(/\b2(?=\s+decimal places\b|-decimal rounding\b)/giu, "two").replace(/保留\s*2\s*位/gu, "保留两位")
+    .replace(/^([ \t]*(?:[-*+][ \t]+)?tool[ \t]+calls?[ \t]*:[ \t]*)1(?=[ \t]*$)/gimu, "$1one")
     .replace(/\b1(?=\s+(?:(?:property[ -])?prediction\s+|tool\s+)?calls?\b)/giu, "one");
   assert.doesNotMatch(text, /\b(?:twice|(?:two|three|multiple|several)\s+(?:(?:(?:property[ -])?prediction\s+|tool\s+)?calls?|times)|(?:queried|invoked|called) again)\b|两次|多次/iu,
     "The answer claims repeated tool invocation");
@@ -124,7 +129,14 @@ export function readPredictionAnswer(source, nativeValue, finish, expectedSmiles
     }
     const precisionClause = descriptor.split(/[;；.!?。！？]/u).at(-1);
     if (sourcePrecision.test(precisionClause)) assert.ok(["exact", "native_display"].includes(precision), "Source precision must equal the native result");
-    if (roundedPrecision.test(precisionClause)) assert.match(value, /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
+    if (roundedFrom.test(precisionClause)) {
+      // In "X °C (rounded to two decimal places from Y °C)", X is the
+      // displayed value and Y must independently match the source precision.
+      assert.match(primary?.value ?? "", /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
+      assert.ok(["exact", "native_display"].includes(precision), "Rounding source must match the native result");
+    } else if (roundedPrecision.test(precisionClause)) {
+      assert.match(value, /^[+-]?\d+\.\d{2}$/, "Rounded reading requires two decimal places");
+    }
     primary ??= { value, precision };
     previousEnd = index + value.length + unit[0].length;
   }

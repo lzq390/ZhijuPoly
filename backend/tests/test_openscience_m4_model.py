@@ -3,10 +3,12 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -15,7 +17,7 @@ import psycopg
 from psycopg.rows import dict_row
 import pytest
 
-from app.auth.openscience_m4_model import BASE, ModelLedger, install_model, prepare_model_request, provider_input
+from app.auth.openscience_m4_model import BASE, ModelLedger, deepseek_streams, install_model, prepare_model_request, provider_input
 from app.auth.openscience_m4_instruct_release import INSTRUCT_MAX_OUTPUT, INSTRUCT_MAX_TOOL_OUTPUT, INSTRUCT_MODEL
 from app.auth.openscience_m4_tools import PREDICT, prediction_call
 
@@ -74,6 +76,131 @@ def actor(owner=None):
         "turn_expires_ms": time.time_ns() // 1_000_000 + 900000,
         "request_id": str(uuid4()),
     }
+
+
+def test_private_capacity_source_rejects_invalid_values_and_symlinks(tmp_path):
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    link = tmp_path / "link"
+    link.symlink_to(path)
+    with pytest.raises(HTTPException) as exc:
+        deepseek_streams(link)
+    assert exc.value.status_code == 503
+    path.chmod(0o644)
+    with pytest.raises(HTTPException):
+        deepseek_streams(path)
+    path.chmod(0o600)
+    for value in ("", "3\n\n", "4", "31", "20 "):
+        path.write_text(value)
+        with pytest.raises(HTTPException):
+            deepseek_streams(path)
+
+
+def test_deepseek_dynamic_capacity_enforced_at_ledger_and_only_between_waves(ledger, tmp_path):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    trial = ModelLedger(ledger.connect, capacity_file=path)
+
+    def reserve(row):
+        trial.reserve({**row, "model": DEEPSEEK_MODEL}, "chat.completions", 30, 20, os.urandom(32))
+
+    for count in (3, 5, 10, 20, 30):
+        updated = tmp_path / "next"
+        updated.write_text(f"{count}\n")
+        updated.chmod(0o600)
+        updated.replace(path)
+        owners = [uuid4() for _ in range(20)]
+        rows = [actor(owners[i % 20]) for i in range(count)]
+        for row in rows:
+            reserve(row)
+        assert trial.global_streams == count
+        with pytest.raises(HTTPException) as exc:
+            reserve(actor(owners[-1]))
+        assert exc.value.status_code == 429
+        path.write_text("5" if count == 3 else "3")
+        with pytest.raises(HTTPException) as exc:
+            reserve(actor())
+        assert exc.value.status_code == 503
+        for row in rows:
+            trial.settle(row["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
+        assert trial.summary(owners[0])["used_tokens"] == (38 if count > 20 else 19)
+
+
+def test_deepseek_trial_budget_requires_twenty(ledger, monkeypatch, tmp_path):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    monkeypatch.setenv("M4_DEEPSEEK_CAPACITY_FILE", str(path))
+    monkeypatch.setenv("M4_DEEPSEEK_DAILY_BUDGET", "262144")
+    monkeypatch.setenv("M4_EXTERNAL_MODEL", DEEPSEEK_MODEL)
+    monkeypatch.delenv("OPENSCIENCE_M6_CAPACITY_TWENTY", raising=False)
+    current = {**actor(), "environment": "deploy-m6", "scope": "model.usage"}
+
+    def principal(request: Request):
+        return current
+
+    app = FastAPI()
+    app.state.auth = SimpleNamespace(connection=ledger.connect)
+    with pytest.raises(ValueError, match="capacity trial"):
+        install_model(app, principal, request_key=b"test", environment="deploy-m6")
+    monkeypatch.setenv("OPENSCIENCE_M6_CAPACITY_TWENTY", "1")
+    install_model(app, principal, request_key=b"test", environment="deploy-m6")
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            usage = (await client.get(BASE + "/usage")).json()
+            assert usage["budget_tokens"] == 262144
+
+    asyncio.run(exercise())
+
+
+def test_deepseek_trial_rechecks_after_a_429(ledger, monkeypatch, tmp_path):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    monkeypatch.setenv("M4_EXTERNAL_MODEL", DEEPSEEK_MODEL)
+    current = actor()
+    checks, attempts = [], []
+
+    def principal(request: Request):
+        checks.append(current["scope"])
+        return current
+
+    def worker(req):
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 500})
+        if req.url.path == "/receipts":
+            return httpx.Response(200, json={})
+        attempts.append(json.loads(req.content)["request_id"])
+        if len(attempts) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, text='{"text":"OK"}\n{"usage":{"input_tokens":12,"output_tokens":2},"finish":"stop"}\n')
+
+    app = FastAPI()
+    trial = ModelLedger(ledger.connect, capacity_file=path)
+    install_model(app, principal, request_key=b"test", ledger=trial, transport=httpx.MockTransport(worker))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            body = {"model": DEEPSEEK_MODEL, "input": "Question?"}
+            for code in (429, 200):
+                assert (await client.post(BASE + "/v1/responses", json=body)).status_code == code
+            assert attempts == [current["request_id"]] * 2
+            assert checks == ["model.invoke"] * 4
+            current["scope"] = "model.usage"
+            usage = (await client.get(BASE + "/usage")).json()
+            assert usage["budget_tokens"] == 131072 and usage["used_tokens"] == 14
+            assert usage["reserved_tokens"] == usage["estimated_tokens"] == 0
+            assert len(usage["records"]) == 1
+
+    asyncio.run(exercise())
 
 
 def test_atomic_admission_retry_and_owner_budgets(ledger):
@@ -803,6 +930,56 @@ def test_provider_refusal_or_unknown_delivery(ledger, failure, code, state):
         assert usage["estimated_tokens"] == (12 if state == "estimated" else 0)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("status", [200, 429, 502])
+def test_external_timing_has_no_prompt_key_or_raw_identifiers(monkeypatch, tmp_path, caplog, status):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    from app.auth.openscience_m4_provider_deepseek import create_app
+
+    key = tmp_path / "credential"
+    key.write_text("private-test-credential")
+    monkeypatch.setenv("M4_DEEPSEEK_KEY_FILE", str(key))
+    monkeypatch.setenv("M4_MODEL_RECEIPTS", str(tmp_path / "provider.sqlite"))
+    monkeypatch.setenv("M4_DEEPSEEK_TIMING", "1")
+    caplog.set_level("INFO", logger="uvicorn.error")
+    rid = str(uuid4())
+    upstream_id = "chatcmpl-" + uuid4().hex
+
+    def upstream(req):
+        if status != 200:
+            return httpx.Response(status, text="private-error-body")
+        frame = {"id": upstream_id, "model": DEEPSEEK_MODEL}
+        packets = [
+            {**frame, "choices": [{"index": 0, "delta": {"content": " ", "reasoning_content": "private-reasoning"}}]},
+            {**frame, "choices": [{"index": 0, "delta": {"content": "private-output"}, "finish_reason": "stop"}]},
+            {**frame, "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+        ]
+        return httpx.Response(status, text="".join("data: " + json.dumps(p) + "\n\n" for p in packets) + "data: [DONE]\n\n")
+
+    async def exercise():
+        app = create_app(transport=httpx.MockTransport(upstream))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+            res = await client.post("/generate", json={
+                "request_id":rid, "turn_expires_ms":time.time_ns() // 1_000_000 + 30000,
+                "messages":[{"role":"user", "content":"private-prompt"}],
+                "tools":[], "force_function":False, "max_output":32,
+            })
+            assert res.status_code == status
+    asyncio.run(exercise())
+    assert all(secret not in caplog.text for secret in ("private-", upstream_id, rid))
+    events = [json.loads(r.message) for r in caplog.records if r.name == "uvicorn.error"]
+    assert all(e["request"] == hashlib.sha256(rid.encode()).hexdigest()[:16] for e in events)
+    names = ["start", "first_text", "end"] if status == 200 else ["start", "end"]
+    assert [e["event"] for e in events] == ["deepseek_upstream_" + name for name in names]
+    end = events[-1]
+    assert end["status"] == status and end["receipt"] == end["done"] == (status == 200)
+    assert end["error"] == {200:None, 429:"rate_limit", 502:"rejected"}[status]
+    if status == 200:
+        assert end["upstream_fingerprint"] == hashlib.sha256(upstream_id.encode()).hexdigest()[:16]
+        assert 0 <= end["first_text_ms"] <= end["elapsed_ms"] and end["finish"] == "stop"
+    else:
+        assert end["first_text_ms"] is None and end["upstream_fingerprint"] is None
 
 
 @pytest.mark.parametrize("protocol", ["chat.completions", "responses"])

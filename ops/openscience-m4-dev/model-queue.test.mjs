@@ -95,3 +95,39 @@ test("two outstanding titles leave room for one foreground without increasing sa
   (await second)();
   neighbor();
 });
+
+test("remote capacity changes only between drained waves and each owner stays within two streams", async () => {
+  let limit = 3;
+  const queue = localModelQueue(20, () => limit, 2);
+  for (const n of [3, 5, 10, 20, 30]) {
+    limit = n;
+    const owners = Array.from({length:20}, (_, i) => String(i));
+    const running = [];
+    const jobs = [false, true].flatMap(background => owners.map(owner =>
+      enter(queue, owner, owner + "-" + background, {background}).then(done => running.push(done))));
+    await Promise.resolve();
+    assert.equal(queue.streams(), n);
+    assert.equal(running.length, n);
+    assert.throws(() => enter(queue, "0", "extra"), error => error.status === 429);
+    limit = n === 3 ? 5 : 3;
+    assert.throws(() => enter(queue, "0", "changed"), error => error.status === 503);
+    while (running.length) {
+      running.pop()();
+      await Promise.resolve();
+      assert.ok(running.length <= n);
+    }
+    await Promise.all(jobs);
+  }
+});
+
+test("a second remote title waits while a foreground stream uses the owner's second slot", async () => {
+  const queue = localModelQueue(20, () => 3, 2);
+  const first = await enter(queue, "A", "title1", {background:true});
+  let dispatched = false;
+  const second = enter(queue, "A", "title2", {background:true}).then(done => {dispatched = true; return done;});
+  const foreground = await enter(queue, "A", "question");
+  assert.equal(dispatched, false);
+  first();
+  (await second)();
+  foreground();
+});

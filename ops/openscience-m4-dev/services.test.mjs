@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ async function modelRelay(t, respond, queued = false) {
     model_key_file: join(dir, "model"),
     knowledge_key_file: join(dir, "kb"),
     authority_socket: join(dir, "test.sock"),
-    ...(queued && {local_queue_owners: 20}),
+    ...(typeof queued === "string" ? {deepseek_capacity_file:queued} : queued && {local_queue_owners:20}),
   };
   const tokenFile = join(dir, "generation");
   await Promise.all([
@@ -65,6 +65,41 @@ async function modelRelay(t, respond, queued = false) {
   }
   return { turn, tokenFile, open };
 }
+
+test("remote streams reload owner-only limits and trace the authority 429 without exposing a session", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "np-m4-limit-"));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const path = join(dir, "streams");
+  await writeFile(path, "3\n", {mode:0o600});
+  const traces = [];
+  t.mock.method(console, "info", line => traces.push(JSON.parse(line)));
+  const {open, turn} = await modelRelay(t, (req, res) => {
+    req.resume();
+    res.writeHead(429);
+    res.end();
+  }, path);
+  const id = randomUUID();
+  await writeFile(path + ".new", "30", {mode:0o600});
+  await rename(path + ".new", path);
+  const result = await open(id);
+  result.resume();
+  await once(result, "end");
+  assert.equal(result.statusCode, 429);
+  assert.deepEqual(traces.map(t => t.event), ["local_model_dispatch", "local_model_response"]);
+  assert.equal(traces[1].status, 429);
+  assert.ok(traces.every(t => t.streams === 30 && t.session === createHash("sha256").update(turn.session).digest("hex").slice(0,16)));
+  assert.ok(!JSON.stringify(traces).includes(id));
+  await chmod(path, 0o644);
+  await assert.rejects(open(randomUUID()));
+  await chmod(path, 0o600);
+  await writeFile(path, "4");
+  await assert.rejects(open(randomUUID()));
+  await writeFile(path, "5");
+  await rename(path, path + ".old");
+  await symlink(path + ".old", path);
+  await assert.rejects(open(randomUUID()));
+  assert.ok(traces.slice(2).every(t => t.event === "local_model_rejected" && t.status === 503));
+});
 
 test("the model stream closes when its workspace generation changes", { timeout: 12000 }, async (t) => {
   let requestHeaders;

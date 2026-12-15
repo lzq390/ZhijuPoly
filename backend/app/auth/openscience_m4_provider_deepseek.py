@@ -1,7 +1,10 @@
 """Fixed DeepSeek Chat upstream for the development M4 socket. Keeps provider receipts, never prompts."""
 
+import asyncio
 from contextlib import closing
+import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -18,6 +21,27 @@ from app.auth.openscience_m4_tools import PREDICT
 
 ORIGIN = "http://183.162.245.47:11888/v1/"
 SOCKET = "/m4egress/upstream.sock"
+LOG = logging.getLogger("uvicorn.error")
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def error_kind(exc):
+    if isinstance(exc, HTTPException):
+        return "rate_limit" if exc.status_code == 429 else "rejected"
+    if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+        return "cancelled"
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(exc, httpx.ConnectError):
+        return "connect"
+    if isinstance(exc, httpx.HTTPError):
+        return "transport"
+    if isinstance(exc, sqlite3.Error):
+        return "receipt_write"
+    return "invalid_stream"
 
 
 class ExternalPrompt(BaseModel):
@@ -51,6 +75,7 @@ def payload_and_reservation(body):
 
 
 def create_app(*, transport=None):
+    timed = os.environ.get("M4_DEEPSEEK_TIMING") == "1"
     key = Path(os.environ["M4_DEEPSEEK_KEY_FILE"]).read_text().strip()
     if not key or any(not 33 <= ord(ch) <= 126 for ch in key):
         raise ValueError("Invalid DeepSeek worker credential")
@@ -90,26 +115,48 @@ def create_app(*, transport=None):
             transport=transport or httpx.AsyncHTTPTransport(uds=SOCKET, retries=0),
             timeout=httpx.Timeout(265, connect=5), trust_env=False, follow_redirects=False,
         )
+        started = time.monotonic_ns()
+        request = fingerprint(str(body.request_id))
+        status = first_text_ms = rid = finish = None
+        done = receipt = False
+
+        def elapsed():
+            return (time.monotonic_ns() - started) // 1_000_000
+
+        def record(event, **fields):
+            if timed:
+                LOG.info("%s", json.dumps({
+                    "event": "deepseek_upstream_" + event, "request": request,
+                    "at_ms": time.time_ns() // 1_000_000, "elapsed_ms": elapsed(), **fields,
+                }, separators=(",", ":")))
+
+        def end(error):
+            record("end", status=status, first_text_ms=first_text_ms,
+                   finish=finish if finish in ("stop", "length", "tool_calls") else None,
+                   done=done, receipt=receipt, error=error,
+                   upstream_fingerprint=fingerprint(rid) if rid is not None else None)
+
+        record("start")
         try:
             upstream = await client.send(client.build_request("POST", "chat/completions", json=payload), stream=True)
+            status = upstream.status_code
             if upstream.status_code != 200:
                 await upstream.aclose()
                 if upstream.status_code == 429:
                     raise HTTPException(429, "DeepSeek upstream rate limit reached")
                 raise HTTPException(502, "DeepSeek upstream rejected inference")
-        except httpx.ConnectError:
+        except BaseException as exc:
+            end(error_kind(exc))
             await client.aclose()
-            raise HTTPException(503, "DeepSeek upstream unavailable") from None
-        except BaseException:
-            await client.aclose()
+            if isinstance(exc, httpx.ConnectError):
+                raise HTTPException(503, "DeepSeek upstream unavailable") from None
             raise
 
         async def events():
+            nonlocal first_text_ms, rid, finish, done, receipt
             usage = None
-            rid = None
-            finish = None
+            error = None
             tool = {"name": "", "arguments": ""}
-            done = False
             size = 0
             try:
                 async for line in upstream.aiter_lines():
@@ -155,6 +202,9 @@ def create_app(*, transport=None):
                         if delta.get("content"):
                             if not isinstance(delta["content"], str):
                                 raise ValueError("Invalid text delta")
+                            if first_text_ms is None and delta["content"].strip():
+                                first_text_ms = elapsed()
+                                record("first_text", first_text_ms=first_text_ms, status=status)
                             yield json.dumps({"text": delta["content"]}) + "\n"
                         for chunk in delta.get("tool_calls") or []:
                             if chunk.get("index") != 0 or not body.tools:
@@ -172,6 +222,7 @@ def create_app(*, transport=None):
                                (str(body.request_id), usage["input_tokens"], usage["output_tokens"]))
                     db.execute("INSERT INTO deepseek_provider_receipts(request_id,upstream_request_id,model) VALUES (?,?,?)",
                                (str(body.request_id), rid, DEEPSEEK_MODEL))
+                receipt = True
                 if finish == "tool_calls":
                     try:
                         args = json.loads(tool["arguments"])
@@ -179,7 +230,11 @@ def create_app(*, transport=None):
                         args = None
                     yield json.dumps({"function": {"name": tool["name"], "arguments": args}}) + "\n"
                 yield json.dumps({"usage": usage, "finish": finish}) + "\n"
+            except BaseException as exc:
+                error = error_kind(exc)
+                raise
             finally:
+                end(error)
                 await upstream.aclose()
                 await client.aclose()
         return StreamingResponse(events(), media_type="application/x-ndjson")

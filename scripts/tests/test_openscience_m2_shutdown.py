@@ -17,6 +17,25 @@ import openscience_per_user_dev as manager
 
 
 class PostgresCapacityTrialTest(TestCase):
+    def test_assistant_rf_shares_only_the_dedicated_station_chemistry_limit(self):
+        with TemporaryDirectory() as tmp:
+            platform = Path(tmp)
+            file = platform / "policy.json"
+            policy = stack.m3_entitlement_policy()
+            policy["version"] = "capacity20-test-v1"
+            pools = policy["tiers"]["member"]["pools"]
+            self.assertEqual(pools["chemistry_small"], 50)
+            pools["chemistry_small"] = 200
+            file.write_text(json.dumps(policy))
+            file.chmod(0o600)
+            self.assertEqual(stack.m3_entitlement_policy(platform), policy)
+            self.assertEqual(stack.m3_entitlement_policy()["tiers"]["member"]["pools"]["chemistry_small"], 50)
+            for change in ({"chemistry_small": 201}, {"chemistry_small": 200, "generation": 200}):
+                pools.update(change)
+                file.write_text(json.dumps(policy))
+                with self.assertRaises(ValueError):
+                    stack.m3_entitlement_policy(platform)
+
     def test_connection_limit_is_opt_in_and_scoped_to_the_complete_twenty_owner_station(self):
         site = Path("/test/platform")
         for value in ("", "0", "1"):
@@ -30,6 +49,37 @@ class PostgresCapacityTrialTest(TestCase):
                             stack.capacity_trial_pg_connections(environment, twenty, platform)
                     else:
                         self.assertIsNone(stack.capacity_trial_pg_connections(environment, twenty, platform))
+
+
+class DeepSeekCapacityTrialTest(TestCase):
+    def test_capacity_and_budget_require_an_explicit_remote_twenty_owner_site(self):
+        self.assertIsNone(stack.deepseek_capacity(SimpleNamespace()))
+        with self.assertRaisesRegex(ValueError, "budget requires"):
+            stack.deepseek_capacity(SimpleNamespace(m4_deepseek_daily_budget=262144))
+        with TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            valid = dict(m4_deepseek_capacity_dir=directory, m4_deepseek_daily_budget=262144,
+                         environment="deploy-m6", capacity_twenty=True, platform_dir=directory,
+                         m4=True, m4_deepseek_config=directory / "credential", verify_retries=False)
+            path = directory / "streams"
+            path.write_text("20\n")
+            path.chmod(0o600)
+            self.assertEqual(stack.deepseek_capacity(SimpleNamespace(**valid)), path)
+            for key, value in (("capacity_twenty", False), ("platform_dir", None), ("m4", False),
+                               ("m4_deepseek_config", None), ("environment", "dev-m1"), ("verify_retries", True)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "twenty-workspace"):
+                    stack.deepseek_capacity(SimpleNamespace(**{**valid, key:value}))
+            directory.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "0700"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
+            directory.chmod(0o700)
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "0600"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
+            path.chmod(0o600)
+            path.write_text("31")
+            with self.assertRaisesRegex(ValueError, "streams"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
 
 
 class LocalInstructTrialTest(TestCase):

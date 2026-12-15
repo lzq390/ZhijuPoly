@@ -159,3 +159,42 @@ test("rejects conflicting claims even when both displayed numbers agree with the
     assert.throws(() => readPredictionAnswer(text, 74.6038, "stop", "*CCC*"), assert.AssertionError, text);
   }
 });
+
+test("distinguishes a rounding source from its display and from precision annotations", () => {
+  const from = "Glass transition temperature: 115.68 °C (rounded to two decimal places from 115.67732 °C).";
+  const source = 115.67731999999998;
+  assert.equal(readPredictionAnswer(from, source, "stop").value, "115.68");
+  const metadata = "Glass transition temperature: 92.68 °C. The tool returned 92.6839533333333 °C (reported with 2-decimal rounding).";
+  assert.equal(readPredictionAnswer(metadata, 92.6839533333333, "stop").value, "92.68");
+  for (const invalid of [
+    from.replace("115.67732", "115.68"), from.replace("115.67732", "115.67733"),
+    from.replace("115.67732 °C", "115.67732"), from.replace("115.68 °C", "115.69 °C"),
+    from.replace("115.67732 °C", "115.67732 K"), from.replace("rounded to two decimal places from", "rounded value"),
+  ]) assert.throws(() => readPredictionAnswer(invalid, source, "stop"), assert.AssertionError, invalid);
+  assert.throws(() => readPredictionAnswer(metadata.replace("2-decimal", "3-decimal"), 92.6839533333333, "stop"));
+});
+
+test("recognizes one tool call and material attribution without accepting conflicting structures or counts", () => {
+  const labeled = "Glass transition temperature: 73.71 °C (tool value: 73.70632 °C)\n\n- Polymer SMILES: *CCCCC*\n- Tool calls: 1";
+  const note = "Glass transition temperature: 87.01 °C. The polymer SMILES was provided by you as the query input.";
+  for (const text of [labeled, labeled.replaceAll("- ", "")])
+    assert.equal(readPredictionAnswer(text, 73.70632, "stop", "*CCCCC*").value, "73.71");
+  assert.equal(readPredictionAnswer(note, 87.01322000000002, "stop", "*CC*").value, "87.01");
+  for (const bad of ["2", "11", "1.5", "1 or 2", "1 K"]) {
+    assert.throws(() => readPredictionAnswer(labeled.replace("calls: 1", "calls: " + bad), 73.70632, "stop", "*CCCCC*"));
+  }
+  for (const bad of [note + " Polymer *CO*.", note.replace("was provided by you", "*CCC* was provided by you"),
+    note.replace("query input", "query input: *CO*")]) {
+    assert.throws(() => readPredictionAnswer(bad, 87.01322000000002, "stop", "*CC*"), assert.AssertionError);
+  }
+});
+
+test("a correct primary answer does not excuse omitted units or a truncated raw reading", () => {
+  for (const [text, native] of [
+    ["Tg: 114.29 °C (raw 114.28545333333334).", 114.28545333333334],
+    ["Tg: 87.01 °C (87.0132 °C as returned).", 87.01322000000002],
+    ["Tg: 114.29 °C (114.28545… °C, °C).", 114.28545333333334],
+    ["Tg: 86.02 °C (tool value 86.02085333… °C, units reported as °C).", 86.02085333333335],
+    ["Tg: 90.77 °C (tool value 90.76775 °C, reported in °C as returned).", 90.76775333333333],
+  ]) assert.throws(() => readPredictionAnswer(text, native, "stop"), assert.AssertionError, text);
+});

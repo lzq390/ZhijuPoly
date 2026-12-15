@@ -2,6 +2,7 @@
 import asyncio
 import os
 from pathlib import Path
+import re
 import sys
 from urllib.parse import urlsplit
 
@@ -16,18 +17,28 @@ async def transfer(reader, writer):
         await writer.drain()
 
 
+def proxy_for_egress(env):
+    # A service account may need the host's loopback relay only for model egress.
+    # Never silently fall back to a direct connection on a malformed proxy URL.
+    value = env.get("OPENSCIENCE_M4_DEEPSEEK_PROXY", env.get("HTTP_PROXY") or env.get("http_proxy") or None)
+    if value is None:
+        return None
+    match = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})/?", value, re.I | re.ASCII)
+    if not match or not 1 <= int(match[1]) <= 65535:
+        raise ValueError("The DeepSeek relay requires a loopback HTTP proxy")
+    return urlsplit(value)
+
+
 async def serve(path):
     origin = urlsplit(ORIGIN)
-    proxy = urlsplit(os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or "")
-    if proxy.netloc and (proxy.scheme != "http" or proxy.hostname not in {"localhost", "127.0.0.1", "::1"}
-                         or proxy.username or proxy.password or not proxy.port):
-        raise ValueError("The DeepSeek relay requires a loopback HTTP proxy")
+    proxy = proxy_for_egress(os.environ)
+
     async def handle(reader, writer):
         upstream = None
         tasks = []
         try:
             async with asyncio.timeout(290):
-                if proxy.netloc:
+                if proxy is not None:
                     remote, upstream = await asyncio.open_connection(proxy.hostname, proxy.port)
                     upstream.write(f"CONNECT {origin.netloc} HTTP/1.1\r\nHost: {origin.netloc}\r\n\r\n".encode("ascii"))
                     await upstream.drain()

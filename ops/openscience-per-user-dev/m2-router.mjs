@@ -153,6 +153,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
       !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname)) throw Error("Invalid isolated router configuration")
   const capacityProfiles = ["capacity_five", "capacity_ten", "capacity_twenty"].filter(key => c[key] === true)
   if (capacityProfiles.length > 1 || (capacityProfiles.length && c.environment !== "deploy-m6")) throw Error("Invalid capacity environment")
+  if (c.m4?.deepseek_capacity_file !== undefined &&
+      (c.capacity_twenty !== true || c.m4.stream_answers !== true || c.m4.local_queue_owners !== undefined))
+    throw Error("DeepSeek queuing requires the dedicated twenty-owner station")
   const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
   let predictionOwners = 0
   if (c.environment !== "dev-m1") {

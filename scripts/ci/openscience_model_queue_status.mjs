@@ -1,3 +1,36 @@
+import { readPredictionAnswer } from "./openscience_prediction_answer.mjs";
+
+// Same point prediction and per-owner input pattern as the five-active browser probe.
+export function predictionWorkload(tag) {
+  if (!/^[a-t]$/.test(tag)) throw Error("Unexpected prediction owner");
+  const smiles = "*" + "C".repeat(tag.charCodeAt(0) - 97 + 2) + "*";
+  const question = 'Use the polymer property prediction tool exactly once for polymer SMILES "' + smiles
+    + '". Request only "Glass transition temperature". Report its value in degrees Celsius, exactly or rounded to two decimal places.';
+  return {kind: "rf", smiles, question, readablePattern: /\d\s*°\s*C/i.source};
+}
+
+// Never persist the raw tool output, model text or provider IDs in the wave file.
+export function predictionEvidence(smiles, tool, text, rendered, finish) {
+  const property = "Glass transition temperature";
+  const state = tool?.state;
+  if (tool?.tool !== "capability_gateway_predict_polymer_properties" || !tool.callID ||
+      state?.status !== "completed" || state.input?.smiles !== smiles ||
+      !Array.isArray(state.input?.properties) || state.input.properties.length !== 1 ||
+      state.input.properties[0] !== property) return null;
+  let result;
+  try { result = JSON.parse(state.output); } catch { return null; }
+  const native = result?.predictions?.[property];
+  if (!Number.isFinite(native) || result?.units?.[property] !== "°C") return null;
+  let matched = false;
+  try {
+    const persisted = readPredictionAnswer(text, native, finish, smiles);
+    matched = readPredictionAnswer(rendered, native, finish, smiles).value === persisted.value;
+  } catch {
+    // A completed, charged RF operation can still have an invalid or invisible answer.
+  }
+  return {call: tool.callID, tg_c: native, matched, start: state.time?.start, end: state.time?.end};
+}
+
 // A failed history read and a running generation are separate observations.
 export function modelVerdict(history, post) {
   if (history.history_http !== 200) return "history_unverified";
@@ -28,8 +61,7 @@ export function modelWaveAcceptance(planned, deliveryVerified, streaming) {
     required_owners: planned, delivery_verified: deliveryVerified, streaming_verified: streaming?.all_observed ?? null};
 }
 
-// This capacity fixture asks a public, plain-language colour question. Preserve
-// its factual check separately from evidence that a native stop ended a clean reply.
+// Both capacity questions require plain prose. Each question has its own factual check.
 export function plainAnswerFormat(text) {
   if (!text.trim()) return false;
   const protocol = /<\||\|>|<\/?\s*[A-Za-z][\w:-]*\b|<<\/?SYS>>|\[\/?(?:INST|assistant|user|system|tool)\]|capability_gateway_/i;
@@ -39,7 +71,9 @@ export function plainAnswerFormat(text) {
 }
 
 // Serialized by Playwright into the user's selected, newly created conversation.
-export function observeModelAnswer(session) {
+export function observeModelAnswer(target) {
+  const {session, readablePattern} = typeof target === "string" ? {session: target} : target;
+  const readable = new RegExp(readablePattern ?? /\bwhite\b/.source, "i");
   const final = '[data-slot="session-turn-markdown"]';
   const live = '[data-slot="session-turn-streaming-answer"]';
   const panel = '[data-slot="session-turn-collapsible-content-inner"]';
@@ -68,7 +102,7 @@ export function observeModelAnswer(session) {
       const time = Date.now();
       const turn = seen.turns.get(id) ?? {text: "", first: time, readable: null};
       seen.first ??= time;
-      if (/\bwhite\b/i.test(text)) {
+      if (readable.test(text)) {
         seen.readable ??= time;
         turn.readable ??= time;
       }
@@ -107,6 +141,50 @@ function timings(values) {
     max_observed_ms: observed.at(-1) ?? null, within_5_min: observed.filter(v => v <= 300000).length};
 }
 
+function deepseekEvidence(owner, prediction) {
+  const events = owner?.events ?? [];
+  const foreground = owner?.rows.filter(row => row.background === false && row.state === "actual") ?? [];
+  const dispatches = events.filter(e => e.event === "local_model_dispatch" && e.background === false);
+  const count = (name, status) => events.filter(e => e.event === name && (!status || e.status === status)).length;
+  const total = (rows, key) => rows.length && rows.every(row => Number.isFinite(row[key]) && row[key] >= 0)
+    ? rows.reduce((sum, row) => sum + row[key], 0) : null;
+  const actual = foreground.length === (prediction ? 2 : 1) &&
+    foreground.every(row => row.provider_receipt && row.upstream_receipt && row.turn_matched &&
+      row.input_tokens > 0 && row.input_tokens <= row.reserved_input &&
+      row.output_tokens > 0 && row.output_tokens <= row.max_output);
+  const verified = actual && foreground.every((row, index) =>
+    row.upstream_status === 200 && row.upstream_done && row.upstream_error == null &&
+    row.upstream_finish === (prediction && index === 0 ? "tool_calls" : "stop") &&
+    Number.isFinite(row.router_recheck_ms) && row.router_recheck_ms >= 0 &&
+    Number.isFinite(row.worker_elapsed_ms) && row.worker_elapsed_ms >= 0 &&
+    (row.upstream_finish === "tool_calls" || (Number.isFinite(row.worker_first_text_ms) &&
+      row.worker_first_text_ms >= 0 && row.worker_first_text_ms <= row.worker_elapsed_ms)) &&
+    events.some(e => e.request === row.request_fingerprint && e.event === "local_model_response" && e.status === 200)) &&
+    (!prediction || owner.prediction_verified === true);
+  return {actual, verified, metrics: {
+    foreground_queue_wait_ms: total(dispatches, "wait_ms"),
+    foreground_queue_only_ms: total(dispatches, "queue_only_ms"),
+    foreground_recheck_ms: total(dispatches, "recheck_ms"),
+    foreground_worker_first_text_ms: foreground.at(-1)?.worker_first_text_ms ?? null,
+    foreground_worker_ms: total(foreground, "worker_elapsed_ms"),
+    foreground_dispatches: dispatches.length,
+    router_rejected_429: count("local_model_rejected", 429),
+    platform_response_429: count("local_model_response", 429),
+    upstream_429: count("deepseek_upstream_end", 429),
+  }};
+}
+
+function predictionTimings(owner, record) {
+  const elapsed = (end, start) => Number.isFinite(end) && Number.isFinite(start) && end >= start ? end - start : null;
+  return {
+    submit_to_tool_ms: elapsed(record.tool_start_epoch_ms, record.start_ms),
+    tool_ms: elapsed(record.tool_end_epoch_ms, record.tool_start_epoch_ms),
+    tool_to_answer_ms: elapsed(record.final_visible_epoch_ms, record.tool_end_epoch_ms),
+    native_queue_ms: owner?.prediction_timings?.queue_wait_ms ?? null,
+    native_execution_ms: owner?.prediction_timings?.execution_ms ?? null,
+  };
+}
+
 export function modelDeliveryMetrics(tags, accounts, ledger) {
   const byTag = new Map(accounts.map(r => [r.tag, r]));
   if (new Set(tags).size !== tags.length || byTag.size !== accounts.length ||
@@ -116,15 +194,18 @@ export function modelDeliveryMetrics(tags, accounts, ledger) {
     const owner = ledger.per_owner[tag];
     const foreground = owner?.rows.filter(row => row.background === false) ?? [];
     const physical = foreground.length === 1 ? foreground[0] : null;
-    const actual = Boolean(physical?.state === "actual" && physical.input_tokens === physical.reserved_input &&
+    const prediction = r.workload_case === "rf";
+    const remote = ledger.provider === "deepseek-api" ? deepseekEvidence(owner, prediction) : null;
+    const actual = remote?.actual ?? Boolean(physical?.state === "actual" && physical.input_tokens === physical.reserved_input &&
       physical.output_tokens > 0 && owner.actual_local_receipts === owner.rows.filter(row => row.state === "actual").length);
     const timed = Number.isFinite(physical?.physical_prefill_epoch_ms) &&
       Number.isFinite(physical?.physical_finish_epoch_ms) && physical.physical_finish_epoch_ms >= physical.physical_prefill_epoch_ms;
     const visible = r.rendered_matches && r.completed && Number.isFinite(r.final_visible_epoch_ms) &&
       Number.isFinite(r.start_ms) ? r.final_visible_epoch_ms - r.start_ms : null;
     const correct = r.http === 200 && r.history_http === 200 && r.user_messages === 1 &&
-      r.assistant_messages === 1 && r.finish === "stop" && r.valid_answer === true && r.plain_answer_format === true;
-    const verified = correct && actual && physical.worker_eos === true && physical.worker_cancelled === false;
+      r.assistant_messages === (prediction ? 2 : 1) && r.finish === "stop" && r.valid_answer === true &&
+      (prediction ? Boolean(remote && r.prediction_answer_verified) : r.plain_answer_format === true);
+    const verified = correct && (remote?.verified ?? (actual && physical.worker_eos === true && physical.worker_cancelled === false));
     const confirmed = verified && visible !== null && visible >= 0 &&
       Number.isFinite(r.terminal_epoch_ms) && r.terminal_epoch_ms >= r.start_ms
       ? Math.max(visible, r.terminal_epoch_ms - r.start_ms) : null;
@@ -135,11 +216,20 @@ export function modelDeliveryMetrics(tags, accounts, ledger) {
       verified_stop_confirmed_ms: confirmed,
       foreground_queue_wait_ms: physical?.queue_wait_ms ?? null,
       foreground_worker_first_text_ms: physical?.worker_first_text_ms ?? null,
-      foreground_worker_ms: timed ? physical.worker_elapsed_ms ?? null : null};
+      foreground_worker_ms: timed ? physical.worker_elapsed_ms ?? null : null,
+      ...remote?.metrics,
+      ...(remote && prediction && {prediction_timings: predictionTimings(owner, r)})};
   });
+  const remote = ledger.provider === "deepseek-api";
+  const prediction = rows.find(row => row.prediction_timings)?.prediction_timings;
   return {accounts: rows, actual_foreground_receipts: rows.filter(r => r.actual_foreground_receipt).length,
     valid_persisted_stops: rows.filter(r => r.valid_persisted_stop).length,
+    ...(remote && {rate_limits: Object.fromEntries(["router_rejected_429", "platform_response_429", "upstream_429"]
+      .map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]))}),
+    ...(prediction && {prediction_timings: Object.fromEntries(Object.keys(prediction)
+      .map(key => [key, timings(rows.map(r => r.prediction_timings?.[key]))]))}),
     ...Object.fromEntries(["first_visible_ms","terminal_text_visible_ms","correct_stop_visible_ms",
       "verified_stop_visible_ms","verified_stop_confirmed_ms","foreground_queue_wait_ms","foreground_worker_first_text_ms",
-      "foreground_worker_ms"].map(key => [key,timings(rows.map(r => r[key]))]))};
+      "foreground_worker_ms", ...(remote ? ["foreground_queue_only_ms", "foreground_recheck_ms"] : [])]
+      .map(key => [key,timings(rows.map(r => r[key]))]))};
 }

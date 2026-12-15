@@ -1,6 +1,25 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified } from "../ci/openscience_model_queue_status.mjs";
+import { mayAbortSyntheticTurn, modelDeliveryMetrics, modelVerdict, plainAnswerFormat, modelWaveAcceptance, cancellationTimingVerified, predictionWorkload, predictionEvidence } from "../ci/openscience_model_queue_status.mjs";
+import { modelWorkload, expectedFact } from "../ci/openscience_model_workload.mjs";
+
+test("mixed owners must answer their own question while the uniform control uses the original prompt", () => {
+  const owners = [..."abcdefghijklmnopqrst"];
+  const mixed = owners.map(tag => modelWorkload(tag, "mixed"));
+  assert.equal(mixed.filter(row => row.kind === "ice").length, 10);
+  assert.equal(new Set(owners.map(tag => modelWorkload(tag, "short").question)).size, 1);
+  assert.equal(mixed[0].question, "What colour is snow? Give a short answer.");
+  assert.ok(mixed[1].question.includes("Reading 16:"));
+  assert.ok(expectedFact("snow", "Snow is white."));
+  assert.equal(expectedFact("ice", "Snow is white."), false);
+  const ice = "Ice has a lower density than the water around it. Its molecules form an open crystal structure when they freeze. Hydrogen bonds hold the molecules in this lattice, leaving more space between them.";
+  assert.ok(expectedFact("ice", ice));
+  assert.equal(expectedFact("ice", ice.replace("it. Its", "it and its")), false);
+  assert.ok(new RegExp(mixed[1].readablePattern, "i").test("a lower density"));
+  assert.equal(new RegExp(mixed[0].readablePattern, "i").test("a lower density"), false);
+  assert.equal(expectedFact("snow", ice), false);
+  assert.equal(expectedFact("ice", ice.replace("Hydrogen bonds", "Little rods")), false);
+});
 
 test("a returned native POST and an unavailable timeline do not imply an active reply", () => {
   const post = { http: 200 },
@@ -81,4 +100,86 @@ test("default streaming and physical slot cancellation have independent evidence
   assert.equal(cancellationTimingVerified(1, 3, -4), false);
   assert.equal(cancellationTimingVerified(3, 3, -4), true);
   assert.equal(cancellationTimingVerified(3, -1, 4), false);
+});
+
+function remoteModelTurn(rf) {
+  const requests = (rf ? ["tool_calls", "stop"] : ["stop"]).map((finish, i) => ({
+    request_fingerprint: "req" + i, state: "actual", background: false, input_tokens: 111, reserved_input: 2300,
+    output_tokens: 7, max_output: 1024, router_recheck_ms: 2, worker_elapsed_ms: 25, worker_first_text_ms: i + 3,
+    provider_receipt: true, upstream_receipt: true, upstream_done: true, upstream_finish: finish, upstream_error: null,
+    upstream_status: 200, turn_matched: true,
+  }));
+  const events = requests.flatMap(({request_fingerprint: request}) => [
+    {event: "local_model_dispatch", request, background: false, wait_ms: 5, queue_only_ms: 3, recheck_ms: 2},
+    {event: "local_model_response", request, status: 200},
+  ]);
+  const owner = {rows: requests, events, prediction_verified: rf};
+  const ledger = {provider: "deepseek-api", per_owner: {a: owner}};
+  const record = {tag: "a", workload_case: rf ? "rf" : "snow", http: 200, history_http: 200, user_messages: 1,
+    assistant_messages: rf ? 2 : 1, start_ms: 100, first_visible_ms: 32, final_visible_epoch_ms: 166, terminal_epoch_ms: 165,
+    finish: "stop", valid_answer: true, plain_answer_format: !rf, prediction_answer_verified: rf,
+    completed: true, rendered_matches: true};
+  return {requests, record, events, owner, read: () => modelDeliveryMetrics(["a"], [record], ledger)};
+}
+
+test("DeepSeek completion requires both final visible text and the native terminal event", () => {
+  const {record, read} = remoteModelTurn(false);
+  record.terminal_epoch_ms = 210;
+  const lateStop = read();
+  assert.equal(lateStop.verified_stop_visible_ms.p95_ms, 66);
+  assert.equal(lateStop.verified_stop_confirmed_ms.p95_ms, 110);
+  record.final_visible_epoch_ms = 230;
+  assert.equal(read().verified_stop_confirmed_ms.p95_ms, 130);
+  record.terminal_epoch_ms = null;
+  assert.equal(read().verified_stop_confirmed_ms.p95_ms, null);
+  record.terminal_epoch_ms = 210;
+  record.rendered_matches = false;
+  assert.equal(read().verified_stop_confirmed_ms.p95_ms, null);
+});
+
+test("DeepSeek accepts actual usage below reservation only with upstream completion and authorization evidence", () => {
+  const {requests, events, read} = remoteModelTurn(false);
+  events.push({event: "local_model_rejected", status: 429}, {event: "local_model_rejected", status: 401},
+    {event: "local_model_response", status: 429}, {event: "deepseek_upstream_end", status: 429});
+  const summary = read();
+  assert.equal(summary.verified_stop_confirmed_ms.observed, 1);
+  assert.equal(summary.foreground_queue_only_ms.p95_ms, 3);
+  assert.equal(summary.foreground_recheck_ms.p95_ms, 2);
+  assert.deepEqual(summary.rate_limits, {router_rejected_429: 1, platform_response_429: 1, upstream_429: 1});
+  for (const [key, value] of Object.entries({provider_receipt: false, upstream_receipt: false, turn_matched: false,
+    router_recheck_ms: null, upstream_done: false, upstream_finish: "length", input_tokens: 2301, state: "estimated"})) {
+    const original = requests[0][key];
+    requests[0][key] = value;
+    assert.equal(read().verified_stop_confirmed_ms.observed, 0, key);
+    requests[0][key] = original;
+  }
+});
+
+test("assistant RF wave requires real tool selection, post-tool stop and the matching native settlement", () => {
+  const {requests, owner, read} = remoteModelTurn(true);
+  const summary = read();
+  assert.equal(summary.foreground_queue_only_ms.p95_ms, 6);
+  assert.equal(summary.foreground_worker_first_text_ms.p95_ms, 4);
+  assert.equal(summary.verified_stop_confirmed_ms.p95_ms, 66);
+  owner.prediction_verified = false;
+  assert.equal(read().verified_stop_confirmed_ms.observed, 0);
+  owner.prediction_verified = true;
+  requests[0].upstream_finish = "stop";
+  assert.equal(read().verified_stop_confirmed_ms.observed, 0);
+});
+
+test("RF predictions must match each actor's input and both answer representations", () => {
+  const cases = [..."abcdefghijklmnopqrst"].map(predictionWorkload);
+  assert.equal(new Set(cases.map(c => c.smiles)).size, 20);
+  const property = "Glass transition temperature", {smiles} = cases[0];
+  const tool = {tool: "capability_gateway_predict_polymer_properties", callID: "call", state: {
+    status: "completed", input: {smiles, properties: [property]}, output: JSON.stringify({
+      units: {[property]: "°C"}, predictions: {[property]: -22.698},
+    }),
+  }};
+  const text = "Glass transition temperature is -22.70 °C.";
+  assert.equal(predictionEvidence(smiles, tool, text, text, "stop").matched, true);
+  assert.equal(predictionEvidence(cases[1].smiles, tool, text, text, "stop"), null);
+  assert.equal(predictionEvidence(smiles, tool, text, text.replace("22", "32"), "stop").matched, false);
+  assert.equal(predictionEvidence(smiles, tool, text, text, "length").matched, false);
 });

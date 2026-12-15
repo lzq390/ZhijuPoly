@@ -9,23 +9,122 @@ import re
 import subprocess
 import sys
 
-from openscience_m3_ledger import pg_target, query, require
+from openscience_m3_ledger import CALLS_SQL, pg_target, query, require
 from openscience_m4_ledger import match_provider_receipts
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from openscience_m4_deepseek_egress import MODEL_ID as DEEPSEEK, ORIGIN
+
+
+def route_digest():
+    route = {"model": DEEPSEEK, "origin": ORIGIN, "provider": "deepseek-api"}
+    return hashlib.sha256(json.dumps(route, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def prediction_verified(member, operations):
+    if len(operations) != 1 or not member.get("prediction"):
+        return False
+    op = operations[0]
+    if (op["tool"] != "predict_polymer_properties" or op["call_id"] != member["prediction"]["call"]
+            or op["turn_id"] != member.get("turn") or op["owner_id"] != member["owner"]
+            or op["workspace_user_id"] != member["owner"] or op["login_id"] != member["login"]
+            or not op["login_owned"] or not op["workspace_bound"] or op["linked_quota_rows"] != 1
+            or len(op["receipts"]) != 1):
+        return False
+    r = op["receipts"][0]
+    return bool(r["status"] == r["native_status"] == 200 and r["native_received"] and r["qualified"]
+                and r["has_result"] and r["browser_result_matches"] and r["module"] == "predict"
+                and r["native_operation"] == r["usage_operation_id"] and r["native_outcome"] == "response_finished"
+                and r["completed_sync_spans"] == 1 and r["settlements"] == 1 and r["state"] == "succeeded"
+                and r["key_hash"] == hashlib.sha256(("openscience-" + op["operation_id"]).encode()).hexdigest())
+
+
+def prediction_ledger(pg, sessions, since):
+    # Use the same owner, result and single-settlement proof as the five-active test.
+    operations, timings = query(pg, CALLS_SQL + """
+        SELECT coalesce(jsonb_object_agg(o.operation_id, jsonb_build_object(
+            'queue_wait_ms', q.result_json #> '{payload,queue_wait_ms}',
+            'execution_ms', q.result_json #> '{payload,execution_ms}')), '{}')
+        FROM openscience_m3.operations o JOIN openscience_m3.delegations d USING (operation_id)
+        JOIN usage_entitlements.operations q ON q.owner_user_id=o.owner_id AND q.operation_id=d.usage_operation_id
+        WHERE o.workspace_session IN (SELECT jsonb_array_elements_text(:'spec'::jsonb->'sessions'))
+          AND d.audience='nexpoly-native' AND d.used_at IS NOT NULL;
+    """, {
+        "sessions": list(sessions), "since": since,
+        "observed": {m["owner"]: {"tg_c": m["prediction"]["tg_c"]} for m in sessions.values() if m.get("prediction")},
+    }, "nexpoly_deploy_m6")
+    results = {}
+    for session, member in sessions.items():
+        own = [op for op in operations if op["workspace_session"] == session]
+        valid = prediction_verified(member, own)
+        results[member["tag"]] = {
+            "prediction_verified": valid, "prediction_calls": len(own),
+            "prediction_timings": timings.get(own[0]["operation_id"]) if valid else None,
+            "prediction_http_429": sum(r["native_status"] == 429 for op in own for r in op["receipts"]),
+        }
+    return results
+
+
+def deepseek_trace(sessions, streams, router, worker_lines):
+    # A rejected attempt might have no PG reservation. Scope those events to
+    # this wave's new sessions, and retain retries under the same request ID.
+    selected = {fingerprint(s): member for s, member in sessions.items()}
+    require(len(selected) == len(sessions), "Ambiguous session fingerprint")
+    by_owner = {member["tag"]: [] for member in sessions.values()}
+    dispatched, finished, owners = {}, {}, {}
+    for line in router:
+        if not line.endswith("\n") or not line.startswith('{"event":"local_model_'):
+            continue
+        event = json.loads(line)
+        member = selected.get(event.get("session"))
+        if member is None or event["event"] not in {"local_model_dispatch", "local_model_rejected", "local_model_response"}:
+            continue
+        key, tag = event["request"], member["tag"]
+        require(event["owner"] == fingerprint(member["owner"]) and owners.setdefault(key, tag) == tag,
+                "Model router session or request belongs to another owner")
+        require(event["streams"] == streams, "DeepSeek stream limit changed during measurement")
+        by_owner[tag].append({k: event[k] for k in (
+            "event", "request", "at_ms", "background", "status", "wait_ms", "queue_only_ms", "recheck_ms"
+        ) if k in event})
+        if event["event"] == "local_model_dispatch":
+            dispatched[key] = event
+    for line in worker_lines:
+        start = line.find("{")
+        if start < 0 or "deepseek_upstream_end" not in line:
+            continue
+        event = json.loads(line[start:])
+        key = event["request"]
+        if key not in owners or event["event"] != "deepseek_upstream_end":
+            continue
+        require(not finished.get(key, {}).get("receipt"), "DeepSeek retried an already receipted request")
+        finished[key] = event
+        by_owner[owners[key]].append({k: event.get(k) for k in (
+            "event", "request", "at_ms", "status", "elapsed_ms", "first_text_ms", "finish", "done", "receipt", "error"
+        )})
+    return dispatched, finished, by_owner
 
 
 def main():
     spec = json.load(sys.stdin)
     state = Path(spec["state"])
     stack = json.loads((state / "running.json").read_bytes())
-    require(stack.get("capacity_twenty") and stack.get("model_id") in {"qwen2.5-7b","qwen2.5-7b-instruct"} and
-            spec["pg"] == stack["pg"] and spec["deployment"] == stack["deployment"], "Wrong local station")
+    remote = spec.get("deepseek", False)
+    models = {DEEPSEEK} if remote else {"qwen2.5-7b","qwen2.5-7b-instruct"}
+    require(stack.get("capacity_twenty") and stack.get("model_id") in models and
+            spec["pg"] == stack["pg"] and spec["deployment"] == stack["deployment"], "Wrong model station")
+    if remote:
+        require(stack.get("model_route_sha256") == route_digest(), "Wrong DeepSeek route")
     pg = pg_target(stack)
     sessions = spec["sessions"]
     require(len({member["tag"] for member in sessions.values()}) == len(sessions) and
             len({member["owner"] for member in sessions.values()}) == len(sessions), "Duplicate session owner in wave")
     rows, tools = query(pg, """
         SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.created_at),'[]') FROM (
-            SELECT request_id,workspace_session,owner_id,workspace_user_id,login_id,workspace_generation_fingerprint,
+            SELECT request_id,workspace_session,owner_id,workspace_user_id,login_id,workspace_generation_fingerprint,turn_id,
                    state,reason,protocol,model,input_tokens,output_tokens,reserved_input,max_output,estimated_tokens,
                    created_at,settled_at
             FROM openscience_m4.model_requests
@@ -37,24 +136,34 @@ def main():
     waits = {}
     prefills = {}
     finishes = {}
-    if spec.get("final") and rows:
+    events, upstream, upstream_ids, predictions = {}, {}, {}, {}
+    actual = [r for r in rows if r["state"] == "actual"]
+    if remote:
+        match_provider_receipts(state, actual, upstream_ids=upstream_ids,
+                                unconfirmed=[r for r in rows if spec.get("final") and r["state"] == "estimated"])
+        if spec.get("final") and spec.get("workload") == "rf":
+            predictions = prediction_ledger(pg, sessions, spec["start"])
+    if spec.get("final") and (rows or remote):
         wave_start = datetime.fromisoformat(spec["start"].replace("Z","+00:00"))
         require(all(datetime.fromisoformat(r["created_at"]) >= wave_start for r in rows),
                 "Measured session already has a model request from before this wave")
-        requests = {hashlib.sha256(r["request_id"].encode()).hexdigest()[:16] for r in rows}
+        requests = {fingerprint(r["request_id"]) for r in rows}
         require(len(requests) == len(rows), "Ambiguous worker request fingerprint")
-        with (state / "logs/router.log").open() as router:
-            for line in router:
-                if line.endswith("\n") and line.startswith('{"event":"local_model_dispatch",'):
-                    event = json.loads(line)
-                    if event["request"] in requests:
-                        require(event["request"] not in waits, "Duplicated foreground or background dispatch")
-                        waits[event["request"]] = event
         cid = spec["worker"]
         require(re.fullmatch(r"[a-f0-9]{12,64}", cid), "Unexpected model worker identity")
         result = subprocess.run(["docker", "logs", "--timestamps", "--since", spec["start"], cid], text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, check=True, timeout=15)
-        for line in result.stdout.splitlines():
+        with (state / "logs/router.log").open() as router:
+            if remote:
+                waits, upstream, events = deepseek_trace(sessions, spec["streams"], router, result.stdout.splitlines())
+            else:
+                for line in router:
+                    if line.endswith("\n") and line.startswith('{"event":"local_model_dispatch",'):
+                        event = json.loads(line)
+                        if event["request"] in requests:
+                            require(event["request"] not in waits, "Duplicated foreground or background dispatch")
+                            waits[event["request"]] = event
+        for line in ([] if remote else result.stdout.splitlines()):
             prefill = re.search(r"local_model_prefill request=([0-9a-f]{16}) input=(\d+) public_prefix=(\d+)", line)
             finish = re.search(r"local_model_finished request=([0-9a-f]{16}) cancelled=(True|False) elapsed_ms=(\d+)", line)
             if prefill or finish:
@@ -82,16 +191,28 @@ def main():
             require(row["model"] == stack["model_id"] and row["owner_id"] == row["workspace_user_id"] == member["owner"]
                     and row["login_id"] == member["login"] and row["workspace_generation_fingerprint"] == member["generation"],
                     "Unexpected actor or generation in model ledger")
-            key = hashlib.sha256(row["request_id"].encode()).hexdigest()[:16]
+            key = fingerprint(row["request_id"])
             item = {k:row[k] for k in ("state","reason","input_tokens","output_tokens","reserved_input","max_output","estimated_tokens",
                                        "protocol","created_at","settled_at")}
             item["request_fingerprint"] = key
             if key in waits:
                 dispatch = waits[key]
+                if remote:
+                    require(dispatch["session"] == fingerprint(session), "Model request dispatched in another session")
                 item.update(queue_wait_ms=dispatch["wait_ms"], background=dispatch["background"])
                 if "queue_only_ms" in dispatch:
                     item.update(router_queue_only_ms=dispatch["queue_only_ms"], router_recheck_ms=dispatch["recheck_ms"],
                                 router_dispatch_epoch_ms=dispatch["at_ms"])
+            if remote:
+                event = upstream.get(key, {})
+                uid = upstream_ids.get(row["request_id"])
+                if uid and event:
+                    require(event.get("upstream_fingerprint") == fingerprint(uid), "Wrong DeepSeek worker receipt")
+                item.update(turn_matched=bool(member.get("turn")) and member["turn"] == row["turn_id"],
+                            provider_receipt=bool(uid), upstream_status=event.get("status"),
+                            upstream_done=event.get("done"), upstream_finish=event.get("finish"),
+                            upstream_receipt=event.get("receipt"), upstream_error=event.get("error"),
+                            worker_first_text_ms=event.get("first_text_ms"), worker_elapsed_ms=event.get("elapsed_ms"))
             if key in prefills:
                 total, reused, start_ms, batch = prefills[key]
                 if batch:
@@ -107,9 +228,19 @@ def main():
                 if eos in {"True", "False"}:
                     item["worker_eos"] = eos == "True"
             public.append(item)
-        actual = [r for r in own if r["state"] == "actual"]
-        output["per_owner"][member["tag"]] = {"actual_local_receipts":match_provider_receipts(state,actual), "rows":public}
-    output["actual_local_receipts"] = sum(r["actual_local_receipts"] for r in output["per_owner"].values())
+        if remote:
+            output["per_owner"][member["tag"]] = {"rows": public, "events": events.get(member["tag"], []),
+                                                  **predictions.get(member["tag"], {})}
+        else:
+            output["per_owner"][member["tag"]] = {"actual_local_receipts":match_provider_receipts(
+                state, [r for r in own if r["state"] == "actual"]), "rows":public}
+    if remote:
+        output["provider"] = "deepseek-api"
+        output["actual_provider_receipts"] = len(upstream_ids)
+        output["token_usage"] = {k: sum(r[k] for r in actual) for k in ("input_tokens", "output_tokens")}
+        output["estimated_tokens"] = sum(r["estimated_tokens"] for r in rows if r["state"] == "estimated")
+    else:
+        output["actual_local_receipts"] = sum(r["actual_local_receipts"] for r in output["per_owner"].values())
     output["sessions_with_rows"] = sum(bool(r["rows"]) for r in output["per_owner"].values())
     print(json.dumps(output))
 

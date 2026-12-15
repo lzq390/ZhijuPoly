@@ -13,6 +13,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -136,7 +137,7 @@ def workspace_overlay(args, state, transport):
         model_options = {"model_id": DEEPSEEK_ID} if getattr(args, "m4_deepseek_config", None) else {}
         if getattr(args, "m4_local_instruct_gpu", None):
             model_options["model_id"] = INSTRUCT_MODEL
-        if getattr(args, "m4_local_cpus", None):
+        if getattr(args, "m4_local_cpus", None) or getattr(args, "m4_deepseek_capacity_dir", None):
             model_options["queued_model"] = True
             if getattr(args, "m4_public_prefix", False):
                 model_options["cache_public"] = True
@@ -477,6 +478,47 @@ def instruct_gpu_options(gpu, placement, weights):
             "-e", "CUDA_VISIBLE_DEVICES=0", "-e", f"M4_LOCAL_MODEL={INSTRUCT_MODEL}"]
 
 
+def deepseek_capacity(args):
+    directory = getattr(args, "m4_deepseek_capacity_dir", None)
+    budget = getattr(args, "m4_deepseek_daily_budget", None)
+    if directory is None:
+        if budget is not None:
+            raise ValueError("A dedicated model budget requires the DeepSeek capacity trial")
+        return None
+    if (args.environment != "deploy-m6" or not args.capacity_twenty or not args.platform_dir
+            or not args.m4 or not args.m4_deepseek_config or args.verify_retries):
+        raise ValueError("The DeepSeek capacity trial requires the complete twenty-workspace station")
+    if (not directory.is_absolute() or directory.resolve(strict=True) != directory
+            or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(directory))
+            or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or stat.S_IMODE(directory.stat().st_mode) != 0o700):
+        raise ValueError("Expected an owner-only 0700 DeepSeek capacity directory")
+    path = directory / "streams"
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 3 or not re.fullmatch(rb"(?:3|5|10|20|30)\n?", path.read_bytes())):
+        raise ValueError("Expected a private 0600 streams file containing 3, 5, 10, 20 or 30")
+    return path
+
+
+def m3_entitlement_policy(capacity_platform=None):
+    policy = json.loads((ROOT / "config/examples/entitlements-example-v1.json").read_bytes())
+    policy["version"] = "dev-m1-adapters-v1"
+    policy["tiers"]["member"]["pools"].update(generation=50, chemistry_small=50)
+    if capacity_platform is not None:
+        # The portal API and the assistant's native RF service debit the same
+        # monthly ledger. Only accept the dedicated station's bounded variation.
+        portal = json.loads(read_private_path(capacity_platform / "policy.json"))
+        limit = portal["tiers"]["member"]["pools"]["chemistry_small"]
+        if type(limit) is not int or not 50 <= limit <= 200:
+            raise ValueError("Unexpected capacity station chemistry quota")
+        policy["version"] = portal["version"]
+        policy["tiers"]["member"]["pools"]["chemistry_small"] = limit
+        if portal != policy:
+            raise ValueError("Unexpected changes to the capacity station entitlement policy")
+    return policy
+
+
 def run_stack(args, stack):
     environment = args.environment
     capacity_five = getattr(args, "capacity_five", False)
@@ -493,6 +535,7 @@ def run_stack(args, stack):
             raise ValueError("The complete platform requires an owner-private twenty-workspace platform directory")
         if not (platform / "www/index.html").is_file():
             raise ValueError("Build the isolated NexPoly frontend in the platform directory before launch")
+    capacity_file = deepseek_capacity(args)
     placement = None
     if getattr(args, "m4_local_cpus", None):
         if not platform or not args.m4 or args.m4_deepseek_config or args.verify_retries:
@@ -861,11 +904,7 @@ def run_stack(args, stack):
             USAGE_ENTITLEMENTS_POLICY_FILE="/m3policy.json",
             USAGE_METERING_ENABLED="true",
         )
-        # Both gateway modes use the same retained accounts and monthly ledger.
-        # Keep their established development limits when starting either mode.
-        policy_data = json.loads((ROOT / "config/examples/entitlements-example-v1.json").read_bytes())
-        policy_data["version"] = "dev-m1-adapters-v1"
-        policy_data["tiers"]["member"]["pools"].update(generation=50, chemistry_small=50)
+        policy_data = m3_entitlement_policy(platform if capacity_file else None)
         policy = transport / "m3-policy.json"
         file(policy, json.dumps(policy_data), 0o444)
         common += mount(policy, "/m3policy.json")
@@ -937,6 +976,14 @@ def run_stack(args, stack):
             env["M4_EXTERNAL_MODEL"] = DEEPSEEK_ID
             worker_args = start_deepseek_egress(stack, logs, transport, remote)
             worker_module = "app.auth.openscience_m4_provider_deepseek:create_app"
+            if capacity_file:
+                # Bind the directory so an atomic replacement between idle waves is visible to both readers.
+                m3_api += mount(capacity_file.parent, "/m4-capacity")
+                env["M4_DEEPSEEK_CAPACITY_FILE"] = "/m4-capacity/streams"
+                if args.m4_deepseek_daily_budget:
+                    env["M4_DEEPSEEK_DAILY_BUDGET"] = str(args.m4_deepseek_daily_budget)
+                m4_config.update(deepseek_capacity_file=str(capacity_file), stream_answers=True)
+                worker_args += ["-e", "M4_DEEPSEEK_TIMING=1"]
         else:
             worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
             worker_module = "app.auth.openscience_m4_provider:create_app"
@@ -1374,6 +1421,11 @@ http {{
             if gpu:
                 ready["local_model_queue"].update(device="cuda:0", gpu_uuid=gpu, streams=batch_size, stream_answers=True)
         if remote:
+            if capacity_file:
+                ready["deepseek_model_queue"] = {
+                    "owners": len(members) - 1, "per_owner_streams": 2, "stream_answers": True,
+                    "capacity_file": str(capacity_file), "daily_budget": args.m4_deepseek_daily_budget or 131072,
+                }
             route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
             ready["model_route_sha256"] = hashlib.sha256(
                 json.dumps(route, sort_keys=True, separators=(",", ":")).encode()
@@ -1477,6 +1529,10 @@ def main():
                         help="Opt in to the immutable public Qwen research prefix after local quality validation")
     parser.add_argument("--m4-deepseek-config", type=Path,
                         help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
+    parser.add_argument("--m4-deepseek-capacity-dir", type=Path,
+                        help="Enable the twenty-owner DeepSeek queue with a private streams file, replaced only at idle")
+    parser.add_argument("--m4-deepseek-daily-budget", type=int, choices=(131072, 262144, 524288),
+                        help="Explicit per-owner UTC-day token budget for the dedicated DeepSeek capacity trial")
     args = parser.parse_args()
     if (args.capacity_five or args.capacity_ten or args.capacity_twenty) and (args.environment != "deploy-m6" or not args.state_dir or not args.registry
                                or not args.candidate_members or args.recovery_authority_vm or args.m6_operator_id
