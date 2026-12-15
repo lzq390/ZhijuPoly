@@ -42,9 +42,11 @@ class Connection:
             assert "LOCK TABLE governance.schema_migrations IN ACCESS SHARE MODE" in sql
 
 
+@pytest.mark.parametrize("pipeline", [False, True])
 @pytest.mark.parametrize("passes", [True, False])
-def test_simultaneous_owners_only_share_the_public_check(monkeypatch, passes):
+def test_simultaneous_owners_only_share_the_public_check(monkeypatch, passes, pipeline):
     monkeypatch.setenv("NEXPOLY_CAPACITY20_CATALOG", "1")
+    monkeypatch.setenv("NEXPOLY_CAPACITY20_PIPELINE", "1" if pipeline else "0")
     monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED", raising=False)
     monkeypatch.setattr(catalog, "check_catalog", catalog._Batches(window=1).check)
     tiers = {str(uuid4()): "member" if i % 2 else "free" for i in range(20)}
@@ -60,9 +62,9 @@ def test_simultaneous_owners_only_share_the_public_check(monkeypatch, passes):
         finally:
             assert conn.identity["actor"] == current_owner_id()
 
-    def public(conn):
+    def public(conn, **options):
         assert conn.identity["actor"] is None
-        checks.append(True)
+        checks.append(options)
         return passes
 
     def resolve(conn, *, owner_user_id):
@@ -87,10 +89,11 @@ def test_simultaneous_owners_only_share_the_public_check(monkeypatch, passes):
             assert all(isinstance(job.exception(timeout=5), entitlements.EntitlementPolicyError)
                        for job in outcomes)
             assert not reads
-    assert checks == [True]
+    assert checks == [{"pipeline": True} if pipeline else {}]
 
 
 def test_arrivals_during_or_after_validation_always_start_fresh_checks(monkeypatch):
+    monkeypatch.delenv("NEXPOLY_CAPACITY20_PIPELINE", raising=False)
     entered, release = Event(), Event()
     batches = catalog._Batches(window=0.001)
     first, second = Connection(None), Connection(None)

@@ -47,7 +47,8 @@ async def prepare_prediction(request: Request, arguments):
             if not authorize_prediction_start(owner):
                 raise HTTPException(403, "此账号已无法使用性质预测。")
             if slot.timings is not None:
-                slot.timings.authorization_ms += (monotonic() - before) * 1000
+                slot.timings.dispatch_auth_ms = (monotonic() - before) * 1000
+                slot.timings.authorization_ms += slot.timings.dispatch_auth_ms
         await run_in_threadpool(confirm_access)
         request.state.prediction_slot = slot
         yield

@@ -216,7 +216,9 @@ class AuthService:
         from app.services.entitlement_catalog import check_catalog
         from task_usage.entitlements import resolve_access_tier
 
+        requested = time.perf_counter()
         with self.connection(service=True) as connection:
+            connected = time.perf_counter()
             check_catalog(connection, owner=None)
             # This grant never upgrades its lock. A workspace grant can share
             # it, while disable, tier changes and payments still serialize here.
@@ -234,7 +236,9 @@ class AuthService:
         # includes the transaction commit and return of the borrowed connection.
         finished = time.perf_counter()
         logging.getLogger("uvicorn.error").info(json.dumps({
-            "event": "rf_start_check", "lock_select_ms": round((acquired - started) * 1000, 3),
+            "event": "rf_start_check", "connection_ms": round((connected - requested) * 1000, 3),
+            "catalog_ms": round((started - connected) * 1000, 3),
+            "lock_select_ms": round((acquired - started) * 1000, 3),
             "tier_ms": round((checked - acquired) * 1000, 3),
             "select_to_commit_ms": round((finished - started) * 1000, 3),
         }, separators=(",", ":")))

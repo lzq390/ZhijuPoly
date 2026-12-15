@@ -7,6 +7,7 @@ Only completion is shared. No owner, connection or entitlement enters a batch.
 from dataclasses import dataclass, field
 import json
 import logging
+import os
 from threading import Condition, Event
 from time import monotonic
 
@@ -43,7 +44,8 @@ def _validate(conn, key, owner):
             SELECT relkind='r' AND NOT relrowsecurity AS common FROM pg_catalog.pg_class
             WHERE oid='governance.schema_migrations'::regclass
         """).fetchone()
-        if not ledger or not ledger["common"] or not validate_access_tier_schema(conn):
+        options = {"pipeline": True} if os.getenv("NEXPOLY_CAPACITY20_PIPELINE") == "1" else {}
+        if not ledger or not ledger["common"] or not validate_access_tier_schema(conn, **options):
             raise EntitlementPolicyError("A shared release ledger and completed cutover are required")
     if _identity(conn, owner) != key:
         raise EntitlementPolicyError("Portal catalog transaction changed")

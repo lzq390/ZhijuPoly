@@ -29,7 +29,7 @@ for _name in ("lookup", "reserve", "bind_native", "begin_dispatch", "claim_runni
               "list_operations", "summary", "set_owner_tier", "get_owner_tier", "get_policy", "record_request", "list_request_counts"):
     setattr(EntitlementRepository, _name, _method(_name))
 
-def validate_access_tier_schema(active):
+def validate_access_tier_schema(active, *, pipeline=False):
     """Full owner-independent catalog contract; False denotes a pre-cutover database."""
     from app.auth.isolation_ledger import validate_application_migration_ledger, ENTITLEMENT_VERSION
     from psycopg.rows import dict_row
@@ -42,11 +42,12 @@ def validate_access_tier_schema(active):
                 if cursor.fetchone():
                     raise ValueError('Entitlement migration claims a missing access-tier table')
             return False
-    ledger=validate_application_migration_ledger(active, require_usage=False, require_entitlements=False)
+    options = {"pipeline": True} if pipeline else {}
+    ledger=validate_application_migration_ledger(active, require_usage=False, require_entitlements=False, **options)
     if not any(row["version"] == ENTITLEMENT_VERSION for row in ledger):
         raise ValueError('Access-tier table has no exact entitlement migration')
     from app.services.entitlement_schema import validate_entitlement_schema
-    validate_entitlement_schema(active)
+    validate_entitlement_schema(active, **options)
     return True
 
 

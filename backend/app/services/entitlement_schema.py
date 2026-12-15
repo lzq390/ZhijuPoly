@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 from psycopg.rows import dict_row
+from app.services.catalog_queries import catalog_reader
 from task_usage.entitlements import MIGRATION_VERSION as VERSION
 from app.services.usage_schema import _require, _expression
 _ROLES=('nexpoly_api','nexpoly_service','nexpoly_mutable_audit')
@@ -24,7 +25,28 @@ _TRIGGERS={
  'request_observations':{'entitlement_request_immutable':('reject_mutation',27),'entitlement_request_no_truncate':('reject_mutation',34)},
 }
 
-def validate_entitlement_schema(connection):
+def _table_queries(table):
+ oid=table['oid']
+ return {
+  'ownership': ("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s) AND pg_has_role(oid,%s,'MEMBER')",(list(_ROLES),table['relowner'])),
+  'policies': ("""SELECT p.polname,p.polcmd,p.polpermissive,
+    ARRAY(SELECT r.rolname FROM unnest(p.polroles) x JOIN pg_roles r ON r.oid=x ORDER BY r.rolname) AS roles,
+    pg_get_expr(p.polqual,p.polrelid) AS using_expr,pg_get_expr(p.polwithcheck,p.polrelid) AS check_expr
+    FROM pg_policy p WHERE p.polrelid=%s""",(oid,)),
+  'table_acl': ("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_class c
+    CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE c.oid=%s AND a.grantee<>c.relowner""",(oid,)),
+  'column_acl': ("SELECT 1 FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND attacl IS NOT NULL",(oid,)),
+  'primary_key': ("""SELECT ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(attnum,n)
+     JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.attnum ORDER BY k.n) AS columns
+     FROM pg_constraint c WHERE c.conrelid=%s AND c.contype='p'""",(oid,)),
+  'foreign_key': ("SELECT 1 FROM pg_constraint WHERE conrelid=%s AND contype='f'",(oid,)),
+  'triggers': ("""SELECT t.tgname,t.tgtype,t.tgenabled,t.tgnargs,t.tgqual,p.proname,n.nspname
+     FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
+     WHERE t.tgrelid=%s AND NOT t.tgisinternal""",(oid,)),
+ }
+
+def validate_entitlement_schema(connection, *, pipeline=False):
  source=(Path(__file__).resolve().parents[2]/'migrations/postgres'/f'{VERSION}.sql').read_text()
  functions=dict(re.findall(r'CREATE FUNCTION usage_entitlements\.(\w+)\(\) RETURNS trigger\s+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog,usage_entitlements AS \$\$(.*?)\$\$;',source,re.S))
  _require(set(functions)=={'reject_mutation','validate_event','guard_projection','project_event'},'entitlement release functions')
@@ -42,39 +64,25 @@ def validate_entitlement_schema(connection):
   _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in c}=={(r,'USAGE',False) for r in _ROLES},'entitlement exact schema ACL')
   c.execute("SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')",(schema['oid'],))
   tables=c.fetchall();_require({r['relname'] for r in tables}==set(_ACL),'entitlement relations')
+  queries={t['oid']:_table_queries(t) for t in tables}
+  rows=catalog_reader(connection,c,queries,pipeline=pipeline)
   for table in tables:
    name,oid=table['relname'],table['oid']
    _require(table['relkind']=='r' and table['relrowsecurity'] and table['relforcerowsecurity'],name+' forced RLS')
-   c.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s) AND pg_has_role(oid,%s,'MEMBER')",(list(_ROLES),table['relowner']))
-   _require(not c.fetchall(),name+' ownership')
-   c.execute("""SELECT p.polname,p.polcmd,p.polpermissive,
-    ARRAY(SELECT r.rolname FROM unnest(p.polroles) x JOIN pg_roles r ON r.oid=x ORDER BY r.rolname) AS roles,
-    pg_get_expr(p.polqual,p.polrelid) AS using_expr,pg_get_expr(p.polwithcheck,p.polrelid) AS check_expr
-    FROM pg_policy p WHERE p.polrelid=%s""",(oid,))
-   policies={r['polname']:r for r in c};_require(set(policies)=={'owner_access','service_access','audit_access'},name+' policy names')
+   _require(not rows(oid,'ownership'),name+' ownership')
+   policies={r['polname']:r for r in rows(oid,'policies')};_require(set(policies)=={'owner_access','service_access','audit_access'},name+' policy names')
    owner_expr=_expression("owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid")
    for key,role,cmd,expr in [('owner_access','nexpoly_api','r' if name=='policy_versions' else '*','true' if name=='policy_versions' else owner_expr),
      ('service_access','nexpoly_service','*','true'),('audit_access','nexpoly_mutable_audit','r','true')]:
     r=policies[key]
     _require(r['roles']==[role] and r['polcmd']==cmd and r['polpermissive'] and _expression(r['using_expr'])==expr
       and (r['check_expr'] is None if cmd=='r' else _expression(r['check_expr'])==expr),name+' '+key)
-   c.execute("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_class c
-    CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
-    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE c.oid=%s AND a.grantee<>c.relowner""",(oid,))
-   _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in c}
+   _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in rows(oid,'table_acl')}
      =={(role,p,False) for role,privileges in _ACL[name].items() for p in privileges},name+' exact ACL')
-   c.execute("SELECT 1 FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND attacl IS NOT NULL",(oid,))
-   _require(not c.fetchone(),name+' column ACL')
-   c.execute("""SELECT ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(attnum,n)
-     JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.attnum ORDER BY k.n) AS columns
-     FROM pg_constraint c WHERE c.conrelid=%s AND c.contype='p'""",(oid,))
-   keys=c.fetchall();_require(len(keys)==1 and keys[0]['columns']==_PKS[name],name+' primary key')
-   c.execute("SELECT 1 FROM pg_constraint WHERE conrelid=%s AND contype='f'",(oid,))
-   _require(not c.fetchone(),name+' no native FK')
-   c.execute("""SELECT t.tgname,t.tgtype,t.tgenabled,t.tgnargs,t.tgqual,p.proname,n.nspname
-     FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
-     WHERE t.tgrelid=%s AND NOT t.tgisinternal""",(oid,))
-   triggers=c.fetchall();_require(len(triggers)==len(_TRIGGERS[name]),name+' trigger count')
+   _require(not rows(oid,'column_acl'),name+' column ACL')
+   keys=rows(oid,'primary_key');_require(len(keys)==1 and keys[0]['columns']==_PKS[name],name+' primary key')
+   _require(not rows(oid,'foreign_key'),name+' no native FK')
+   triggers=rows(oid,'triggers');_require(len(triggers)==len(_TRIGGERS[name]),name+' trigger count')
    for t in triggers:
     _require((t['proname'],t['tgtype'])==_TRIGGERS[name].get(t['tgname']) and t['nspname']=='usage_entitlements'
       and t['tgenabled']=='O' and t['tgnargs']==0 and t['tgqual'] is None,name+' '+t['tgname'])

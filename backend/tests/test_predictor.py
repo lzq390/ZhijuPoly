@@ -327,6 +327,53 @@ def test_split_requires_queue_and_pool(monkeypatch):
             rf.configured_queue()
 
 
+def test_split_dispatch_configuration(monkeypatch):
+    monkeypatch.setenv("RF_PREDICTION_NUMERIC_PROCESSES", "8")
+    monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", "12")
+    monkeypatch.setenv("RF_PREDICTION_SPLIT", "1")
+    monkeypatch.delenv("RF_PREDICTION_DISPATCH_LIMIT", raising=False)
+    monkeypatch.delenv("RF_PREDICTION_EARLY_HANDOFF", raising=False)
+    default = rf.configured_queue()
+    assert default.dispatch_limit == 8 and not default.early_handoff
+    for limit in ("8", "10", "12", "20"):
+        monkeypatch.setenv("RF_PREDICTION_DISPATCH_LIMIT", limit)
+        monkeypatch.setenv("RF_PREDICTION_EARLY_HANDOFF", "1")
+        queue = rf.configured_queue()
+        assert queue.dispatch_limit == int(limit) and queue.workers == 8 and queue.early_handoff
+    for split, limit, early in [("1", "7", "0"), ("1", "21", "0"), ("1", "8.5", "0"),
+                                ("1", "8", "yes"), ("0", "8", "0"), ("0", None, "1")]:
+        monkeypatch.setenv("RF_PREDICTION_SPLIT", split)
+        monkeypatch.setenv("RF_PREDICTION_EARLY_HANDOFF", early)
+        if limit is None:
+            monkeypatch.delenv("RF_PREDICTION_DISPATCH_LIMIT")
+        else:
+            monkeypatch.setenv("RF_PREDICTION_DISPATCH_LIMIT", limit)
+        with pytest.raises(ValueError):
+            rf.configured_queue()
+
+
+def test_wider_dispatch_keeps_numeric_limit_capacity_and_fifo_after_cancel():
+    queue = rf.PredictionQueue(3, 3, workers=1, split=True, dispatch_limit=2)
+    a, b, c, d = [queue.register(owner) for owner in "abcd"]
+    assert a.state == b.state == "running" and c.state == d.state == "queued"
+    with queue.compute_slots:
+        assert not queue.compute_slots.acquire(blocking=False)
+    with pytest.raises(HTTPException, match="channel_capacity"):
+        queue.register("overflow")
+    assert not queue.cancel("b", b.request_id)
+    assert queue.cancel("c", c.request_id)
+    e = queue.register("e")
+    queue.handoff(a)
+    assert c.state == "cancelled" and d.state == "running" and e.state == "queued"
+    queue.release(a)
+    assert e.state == "queued"
+    queue.release(b)
+    assert e.state == "running"
+    queue.release(d)
+    queue.release(e)
+    assert not queue._owners and not queue._running
+
+
 def test_split_handoff_keeps_owner_and_overall_bounds():
     queue = rf.PredictionQueue(1, 2, workers=1, split=True)
     a, b = queue.register("a"), queue.register("b")
@@ -401,12 +448,15 @@ def test_split_metering_does_not_hold_compute_permit_or_release_owner(monkeypatc
     assert not queue._owners and queue._running == 0
 
 
-def test_split_failed_permission_or_worker_never_leaks_a_permit(monkeypatch):
-    queue = rf.PredictionQueue(1, 1, workers=1, split=True)
+@pytest.mark.parametrize("early", [False, True])
+def test_split_failed_permission_or_worker_never_leaks_a_permit(monkeypatch, early):
+    queue = rf.PredictionQueue(1, 1, workers=1, split=True, early_handoff=early)
     monkeypatch.setattr(rf, "prediction_queue", queue)
     calls = []
 
     def fail(fn, *args):
+        assert queue._running == int(not early)
+        assert not queue.compute_slots.acquire(blocking=False)
         calls.append(fn)
         raise RuntimeError("broken numeric call")
 
@@ -441,9 +491,41 @@ def test_split_first_permit_timeout_is_distinct_from_fifo_timeout(monkeypatch):
     queue.compute_slots.release()
 
 
-@pytest.mark.parametrize("revoked", ["session", "membership"])
-def test_split_rechecks_after_waiting_for_first_permit(monkeypatch, revoked):
-    queue = rf.PredictionQueue(1, 3, workers=1, split=True)
+def test_split_expired_wait_does_not_start_after_slow_recheck(monkeypatch):
+    queue = rf.PredictionQueue(1, 1, workers=1, split=True, early_handoff=True)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    acquire = queue.compute_slots.acquire
+    now = 0
+    ticket = queue.register("owner")
+    pool = SimpleNamespace(call=lambda *args: pytest.fail("expired request reached a worker"))
+
+    def contend(*args, **kwargs):
+        if "timeout" in kwargs:
+            queue.compute_slots.release()
+        return acquire(*args, **kwargs)
+
+    def slow_recheck():
+        nonlocal now
+        now += 1_100_000_000
+
+    assert acquire(blocking=False)
+    monkeypatch.setattr(queue.compute_slots, "acquire", contend)
+    monkeypatch.setattr(predictor, "monotonic_ns", lambda: now)
+    with pytest.raises(HTTPException) as failure:
+        predictor._compute(pool, ticket, predictor.smiles_to_features, "CC", renew=slow_recheck)
+    assert failure.value.status_code == 429
+    assert failure.value.detail["code"] == "prediction_compute_queue_timeout"
+    assert ticket.timings.renew_count == 1 and not ticket.handed_off
+    assert acquire(blocking=False)
+    queue.compute_slots.release()
+    queue.release(ticket)
+
+
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("revoked", ["session", "membership", None])
+def test_split_rechecks_after_waiting_for_first_permit(monkeypatch, revoked, early):
+    queue = rf.PredictionQueue(1, 3, workers=1, split=True, early_handoff=early)
+    owner, prop = str(uuid4()), "Glass transition temperature"
     waiting = Event()
     acquire = queue.compute_slots.acquire
     checks, sessions = [], []
@@ -455,19 +537,34 @@ def test_split_rechecks_after_waiting_for_first_permit(monkeypatch, revoked):
 
     def confirm():
         sessions.append(True)
-        if revoked == "session" and len(sessions) == 2:
-            raise HTTPException(401, "revoked")
+        if len(sessions) == 2:
+            # The wake-up permit was returned before the new authorization.
+            assert not ticket.handed_off and follower.state == "queued"
+            assert acquire(blocking=False)
+            queue.compute_slots.release()
+            if revoked == "session":
+                raise HTTPException(401, "revoked")
 
     def authorize(owner):
         checks.append(owner)
-        return len(checks) == 1
+        return len(checks) == 1 or revoked != "membership"
 
     def submit():
-        with user_context(Identity(str(uuid4()))):
-            predictor.predict("CCO", ["Glass transition temperature"], confirm_session=confirm)
+        with user_context(Identity(owner)):
+            return predictor.predict("CCO", [prop], confirm_session=confirm)
 
-    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None),
-                           call=lambda *args: pytest.fail("revoked request reached a worker"))
+    def call(fn, *args):
+        assert revoked is None and checks == [owner, owner]
+        assert not acquire(blocking=False)
+        if fn is predictor.smiles_to_features:
+            assert ticket.handed_off == early
+            assert follower.state == ("running" if early else "queued")
+            return object()
+        assert ticket.handed_off and follower.state == "running"
+        return 42.0, 1
+
+    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None), call=call)
+    monkeypatch.setattr(predictor, "get_available_properties", lambda _: [prop])
     monkeypatch.setattr(prediction_workers, "workers", pool)
     monkeypatch.setattr(rf, "prediction_queue", queue)
     monkeypatch.setattr("app.task_control.authorize_prediction_start", authorize)
@@ -477,12 +574,27 @@ def test_split_rechecks_after_waiting_for_first_permit(monkeypatch, revoked):
         pending = clients.submit(submit)
         try:
             assert waiting.wait(2)
+            ticket = queue._owners[owner]
+            follower = queue.register("next")
+            assert follower.state == "queued"
         finally:
             queue.compute_slots.release()
-        with pytest.raises(HTTPException) as denied:
-            pending.result(timeout=3)
-    assert denied.value.status_code == (401 if revoked == "session" else 403)
+        if revoked:
+            with pytest.raises(HTTPException) as denied:
+                pending.result(timeout=3)
+            assert denied.value.status_code == (401 if revoked == "session" else 403)
+            assert not ticket.handed_off
+        else:
+            assert pending.result(timeout=3) == {prop: 42.0}
+            t = ticket.timings
+            assert t.renew_count == 1 and t.authorization_ms == t.start_auth_ms > 0
+            assert 0 < t.first_compute_queue_ms <= t.compute_queue_ms
+            assert 0 < t.feature_slot_ms <= t.compute_slot_ms
+            assert t.dispatch_hold_ms >= t.pre_compute_ms >= t.first_compute_queue_ms
+            assert (t.dispatch_hold_ms < t.pre_compute_ms + t.feature_slot_ms) == early
     assert len(sessions) == 2 and len(checks) == (1 if revoked == "session" else 2)
+    assert follower.state == "running" and queue._running == 1
+    queue.release(follower)
     assert not queue._owners and not queue._running
 
 

@@ -19,16 +19,31 @@ PROPERTY = "Glass transition temperature"
 SMILES = ("CCC", "CCO", "CCCC", "CCOC", "CCCO")
 # Fixed, hydrogen-capped chains for sustained mixed load; independent Tg uses the original five inputs.
 MIXED_SMILES = ("CC" * 84, "CCO" * 56, "CC(C)" * 56, "CO" * 84, "CC(C)C" * 42)
+BASE_TIMINGS = ("query_time_ms", "queue_wait_ms", "execution_ms")
 SPLIT_TIMINGS = ("compute_slot_ms", "compute_queue_ms", "authorization_ms", "metering_ms")
+DISPATCH_TIMINGS = ("dispatch_auth_ms", "start_auth_ms", "feature_slot_ms", "first_compute_queue_ms",
+                    "dispatch_hold_ms", "pre_compute_ms")
+DISPATCH_FIELDS = (*DISPATCH_TIMINGS, "renew_count")
+TIMING_FIELDS = (*BASE_TIMINGS, *SPLIT_TIMINGS, *DISPATCH_FIELDS)
+TOLERANCE_MS = 0.01
 RECEIPTS = """
 SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM (
   SELECT o.owner_user_id,o.operation_id,o.key_hash,o.state,o.qualified,
     o.result_json->'payload'->'predictions' AS predictions,
-    o.result_json->'payload'->'query_time_ms' AS server_ms,
+    o.result_json->'payload'->'query_time_ms' AS query_time_ms,
+    o.result_json->'payload'->'queue_wait_ms' AS queue_wait_ms,
+    o.result_json->'payload'->'execution_ms' AS execution_ms,
     o.result_json->'payload'->'compute_slot_ms' AS compute_slot_ms,
     o.result_json->'payload'->'compute_queue_ms' AS compute_queue_ms,
     o.result_json->'payload'->'authorization_ms' AS authorization_ms,
     o.result_json->'payload'->'metering_ms' AS metering_ms,
+    o.result_json->'payload'->'dispatch_auth_ms' AS dispatch_auth_ms,
+    o.result_json->'payload'->'start_auth_ms' AS start_auth_ms,
+    o.result_json->'payload'->'feature_slot_ms' AS feature_slot_ms,
+    o.result_json->'payload'->'first_compute_queue_ms' AS first_compute_queue_ms,
+    o.result_json->'payload'->'dispatch_hold_ms' AS dispatch_hold_ms,
+    o.result_json->'payload'->'pre_compute_ms' AS pre_compute_ms,
+    o.result_json->'payload'->'renew_count' AS renew_count,
     (SELECT jsonb_object_agg(e.action, floor(1000*extract(epoch FROM e.recorded_at)))
      FROM usage_entitlements.operation_events e WHERE e.owner_user_id=o.owner_user_id AND e.operation_id=o.operation_id) AS events,
     (SELECT count(*) FROM usage_entitlements.operation_events e WHERE e.owner_user_id=o.owner_user_id
@@ -56,39 +71,93 @@ def is_duration_ms(value):
     return type(value) in (int, float) and 0 <= value < math.inf
 
 
-def reconcile_timings(row, receipt, require_split):
+def valid_field(key, value):
+    if key == "renew_count":
+        return type(value) is int and value >= 0
+    return is_duration_ms(value)
+
+
+def match_fields(timings, receipt, keys, group):
+    if not all(valid_field(key, timings.get(key)) for key in keys):
+        return f"invalid_{group}_timing"
+    if not all(valid_field(key, receipt.get(key)) and timings[key] == receipt[key] for key in keys):
+        return f"{group}_timing_mismatch"
+    return None
+
+
+def reconcile_timings(row, receipt, require_split, require_dispatch=False):
     # Compare the raw response with its own settled result before rounding.
     timings = row.pop("_timings")
-    server = receipt.get("server_ms")
-    if not all(is_duration_ms(x) for x in (server, timings.get("queue_wait_ms"), timings.get("execution_ms"))):
-        return "invalid_prediction_timing"
+    error = match_fields(timings, receipt, BASE_TIMINGS, "prediction")
+    if error:
+        return error
+    server, fifo, execution = (timings[k] for k in BASE_TIMINGS)
     row["server_query_time_ms"] = server
     for key in ("queue_wait_ms", "execution_ms"):
         row[key] = round(timings[key], 3)
     # Keep the original FIFO wait distinct from any wait for the arithmetic pool.
-    if server < timings["queue_wait_ms"]:
+    occupied = server - fifo
+    if occupied < 0:
         return "negative_occupied_ms"
-    row["occupied_ms"] = round(server - timings["queue_wait_ms"], 3)
+    if execution > occupied + TOLERANCE_MS:
+        return "execution_exceeds_occupied"
+    row["occupied_ms"] = round(occupied, 3)
+    dispatch = require_dispatch or any(k in timings or receipt.get(k) is not None for k in DISPATCH_FIELDS)
     if not any(key in timings for key in SPLIT_TIMINGS):
-        if require_split or any(receipt.get(key) is not None for key in SPLIT_TIMINGS):
+        if require_split or dispatch or any(receipt.get(key) is not None for key in SPLIT_TIMINGS):
             return "missing_split_timing"
         return None
-    if not all(is_duration_ms(timings.get(key)) for key in SPLIT_TIMINGS):
-        return "invalid_split_timing"
-    if not all(is_duration_ms(receipt.get(key)) and timings[key] == receipt[key] for key in SPLIT_TIMINGS):
-        return "split_timing_mismatch"
+    error = match_fields(timings, receipt, SPLIT_TIMINGS, "split")
+    if error:
+        return error
+    # Authorization spans both sides of the execution boundary. Worker calls,
+    # permit waits and per-property metering are disjoint parts of execution.
+    numeric_and_metering = timings["compute_slot_ms"] + timings["compute_queue_ms"] + timings["metering_ms"]
+    if (numeric_and_metering > execution + TOLERANCE_MS
+            or numeric_and_metering + timings["authorization_ms"] > occupied + TOLERANCE_MS):
+        return "inconsistent_split_timing"
     row.update({key: round(timings[key], 3) for key in SPLIT_TIMINGS})
+    row["combined_wait_ms"] = round(fifo + timings["compute_queue_ms"], 3)
+    if not dispatch:
+        return None
+    if not any(k in timings for k in DISPATCH_FIELDS):
+        return "missing_dispatch_timing"
+    error = match_fields(timings, receipt, DISPATCH_FIELDS, "dispatch")
+    if error:
+        return error
+    auth = timings["dispatch_auth_ms"] + timings["start_auth_ms"]
+    before = timings["pre_compute_ms"]
+    first_wait = timings["first_compute_queue_ms"]
+    # pre_compute already includes both grants and the first permit wait.
+    # Early handoff follows the first permit, normal handoff the feature call.
+    # Both lie within the query, but neither interval is additive.
+    if (abs(auth - timings["authorization_ms"]) > TOLERANCE_MS + 1e-9
+            or timings["feature_slot_ms"] > timings["compute_slot_ms"]
+            or first_wait > timings["compute_queue_ms"]
+            or before > timings["dispatch_hold_ms"] + TOLERANCE_MS
+            or timings["dispatch_hold_ms"] > occupied + TOLERANCE_MS
+            or timings["dispatch_auth_ms"] + execution > occupied + TOLERANCE_MS
+            or timings["start_auth_ms"] + numeric_and_metering > execution + TOLERANCE_MS
+            or auth + first_wait > before + TOLERANCE_MS
+            or before + numeric_and_metering - first_wait > occupied + TOLERANCE_MS):
+        return "inconsistent_dispatch_timing"
+    row.update({key: round(timings[key], 3) for key in DISPATCH_TIMINGS})
+    row["renew_count"] = timings["renew_count"]
+    row["time_to_first_compute_ms"] = round(fifo + before, 3)
     return None
 
 
-def timing_summary(rows, require_split):
+def timing_summary(rows, require_split, require_dispatch=False):
     valid = [row for row in rows if row["ok"]]
     summary = {
-        "require_split": require_split,
+        "require_split": require_split or require_dispatch,
+        "require_dispatch": require_dispatch,
         "split_rows": sum("compute_slot_ms" in row for row in valid),
+        "dispatch_rows": sum("renew_count" in row for row in valid),
         "timing_errors": dict(Counter(row["timing_error"] for row in rows if row.get("timing_error"))),
     }
-    for key in ("ms", "queue_wait_ms", "execution_ms", "server_query_time_ms", "occupied_ms", *SPLIT_TIMINGS):
+    for key in ("ms", "queue_wait_ms", "execution_ms", "server_query_time_ms", "occupied_ms",
+                *SPLIT_TIMINGS, *DISPATCH_FIELDS, "combined_wait_ms", "time_to_first_compute_ms"):
         times = sorted(row[key] for row in valid if key in row)
         for p in (50, 95):
             # Use all planned attempts as the denominator, including failures.
@@ -159,8 +228,7 @@ def run_wave(args, pool, actors, pg, label, references, mixed=False, heavy=False
             if response.status == 200:
                 values = payload["predictions"]
                 row["predictions"] = values
-                row["_timings"] = {key: payload[key] for key in ("queue_wait_ms", "execution_ms", *SPLIT_TIMINGS)
-                                   if key in payload}
+                row["_timings"] = {key: payload[key] for key in TIMING_FIELDS if key in payload}
                 row["result_matches_reference"] = (set(values)==set(expected) and all(
                     type(value) in (int, float) and math.isfinite(value)
                     and math.isclose(value, expected[name], rel_tol=1e-10, abs_tol=1e-10)
@@ -217,15 +285,16 @@ def run_wave(args, pool, actors, pg, label, references, mixed=False, heavy=False
     by_key={item["key_hash"]:item for item in ledger}
     receipt_counts = Counter(item["key_hash"] for item in ledger)
     require_split = getattr(args, "require_split", False)
+    require_dispatch = getattr(args, "require_dispatch", False)
     for actor,row,key_hash in zip(actors,rows,hashes,strict=True):
         receipt=by_key.get(key_hash,{})
         operation=row.pop("receipt_id",None)
         row["settlement"]=receipt.get("state")
         if receipt.get("events"):
             row["events_epoch_ms"]=receipt["events"]
-            row["server_query_time_ms"]=receipt.get("server_ms")
+            row["server_query_time_ms"]=receipt.get("query_time_ms")
         if "_timings" in row:
-            error = reconcile_timings(row, receipt, require_split)
+            error = reconcile_timings(row, receipt, require_split, require_dispatch)
             if error:
                 row["timing_error"] = error
         row["charged_once"]=bool(operation and receipt_counts[key_hash] == 1 and receipt.get("owner_user_id")==actor.owner and
@@ -238,7 +307,7 @@ def run_wave(args, pool, actors, pg, label, references, mixed=False, heavy=False
              "verified_predicted_values":sum(len(r["predictions"]) for r in valid),
              "complete_within_30_seconds":sum(r["ms"] <= 30000 for r in valid),
              "operations_for_queue_timeouts":sum(r.get("error") == "prediction_queue_timeout" and r["settlement"] is not None for r in rows)}
-    summary.update(timing_summary(rows, require_split))
+    summary.update(timing_summary(rows, require_split, require_dispatch))
     if heavy:
         polls=[item for row in rows for item in row["drawer_polls"]]
         summary["drawer_polls"]=len(polls)
@@ -263,6 +332,8 @@ def main():
     parser.add_argument("--model-gate-prefix",type=Path)
     parser.add_argument("--require-split", action="store_true",
                         help="Require four split RF timings on every response and its settled operation")
+    parser.add_argument("--require-dispatch", action="store_true",
+                        help="Require split timings, dispatch stages and renewal count on every response and receipt")
     args=parser.parse_args()
     args.clients=20
     actors=actors_for(args)

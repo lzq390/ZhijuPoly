@@ -96,9 +96,10 @@ def authorize_prediction_start(owner_user_id: str) -> bool:
     from task_usage.entitlements import EntitlementPolicyError
     try:
         return AuthService(settings).authorize_prediction_start(owner_user_id)
-    except EntitlementPolicyError as exc:
-        # This read-only check precedes the first numeric call. A rejected
-        # catalog check is a known local failure even after claim_running.
+    except (EntitlementPolicyError, ValueError) as exc:
+        # The catalog leader can see a schema ValueError directly, while
+        # followers see EntitlementPolicyError. Both fail before any numeric
+        # call. Only this read-only check has a known non-execution outcome.
         raise HTTPException(503, {"code": "prediction_authorization_unavailable",
                                   "message": "暂时无法核验预测权限，请稍后重试。"}) from exc
 

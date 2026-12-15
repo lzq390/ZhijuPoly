@@ -210,22 +210,37 @@ def _compute(pool, ticket, fn, *args, renew=None):
         # rechecking this login and membership. No DB work holds a CPU slot.
         from fastapi import HTTPException
         deadline = before + rf.prediction_queue.timeout * 1e9
-        while not permits.acquire(blocking=False):
+        while True:
+            # A slow recheck can exhaust the deadline even if a permit is
+            # now free. Check the time before every attempt to start.
             remaining = (deadline - monotonic_ns()) / 1e9
+            if remaining > 0 and permits.acquire(blocking=False):
+                break
             if remaining <= 0 or not permits.acquire(timeout=remaining):
                 raise HTTPException(429, {"code": "prediction_compute_queue_timeout",
                                           "message": "性质预测等待计算资源超时，请重试。"})
             permits.release()
             ticket.timings.compute_queue_ms += (monotonic_ns() - before) / 1e6
+            ticket.timings.renew_count += 1
             renew()
             before = monotonic_ns()
     started = monotonic_ns()
     try:
         ticket.timings.compute_queue_ms += (started - before) / 1e6
+        if renew is not None:
+            ticket.timings.first_compute_queue_ms = ticket.timings.compute_queue_ms
+            ticket.timings.pre_compute_ms = (started / 1e9 - ticket.started) * 1000
         with admission("cpu"):
+            # The next owner's own checks may overlap this feature call.
+            # Never hand off on a wake-up permit or on a forest call.
+            if renew is not None and rf.prediction_queue.early_handoff:
+                rf.prediction_queue.handoff(ticket)
             return pool.call(fn, *args)
     finally:
-        ticket.timings.compute_slot_ms += (monotonic_ns() - started) / 1e6
+        elapsed = (monotonic_ns() - started) / 1e6
+        ticket.timings.compute_slot_ms += elapsed
+        if renew is not None:
+            ticket.timings.feature_slot_ms = elapsed
         permits.release()
 
 
@@ -248,7 +263,7 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
                 if pool is not None else smiles_to_features(smiles))
     if timed:
         feature_ns = monotonic_ns() - started
-    if split_ticket is not None:
+    if split_ticket is not None and not split_ticket.handed_off:
         rf.prediction_queue.handoff(split_ticket)
     available_properties = set(get_available_properties(model_dir))
     predictions: dict[str, float] = {}
@@ -317,7 +332,9 @@ def predict(smiles: str, properties: list[str], model_dir: Path | None = None, *
                     confirm_session()
                 if not authorize_prediction_start(owner):
                     raise HTTPException(403, "Account disabled before execution")
-                ticket.timings.authorization_ms += (monotonic_ns() - before) / 1e6
+                elapsed = (monotonic_ns() - before) / 1e6
+                ticket.timings.start_auth_ms += elapsed
+                ticket.timings.authorization_ms += elapsed
             authorize()
             return _predict_unbounded(smiles, properties, model_dir, split_ticket=ticket, renew=authorize)
         with admission("cpu"):

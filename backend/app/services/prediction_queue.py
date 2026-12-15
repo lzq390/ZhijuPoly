@@ -21,6 +21,13 @@ class SplitTimings:
     compute_queue_ms: float = 0
     authorization_ms: float = 0
     metering_ms: float = 0
+    dispatch_auth_ms: float = 0
+    start_auth_ms: float = 0
+    feature_slot_ms: float = 0
+    first_compute_queue_ms: float = 0
+    dispatch_hold_ms: float = 0
+    pre_compute_ms: float = 0
+    renew_count: int = 0
 
 
 @dataclass(eq=False)
@@ -36,10 +43,17 @@ class Ticket:
 
 
 class PredictionQueue:
-    def __init__(self, capacity: int, timeout: float, workers: int = 2, *, split: bool = False):
+    def __init__(self, capacity: int, timeout: float, workers: int = 2, *, split: bool = False,
+                 dispatch_limit: int | None = None, early_handoff: bool = False):
+        if not split and (dispatch_limit is not None or early_handoff):
+            raise ValueError("RF dispatch tuning requires split execution")
+        if dispatch_limit is not None and not workers <= dispatch_limit <= workers + capacity:
+            raise ValueError("Invalid RF initial dispatch limit")
         self.capacity = capacity
         self.timeout = timeout
         self.workers = workers
+        self.dispatch_limit = workers if dispatch_limit is None else dispatch_limit
+        self.early_handoff = early_handoff
         # The FIFO bounds the first-start pipeline. Numeric work has a
         # separate limit, shared by feature extraction and all properties.
         self.compute_slots = BoundedSemaphore(workers) if split else None
@@ -63,7 +77,7 @@ class PredictionQueue:
             return ticket
 
     def _dispatch_locked(self) -> None:
-        while self._pending and self._running < self.workers:
+        while self._pending and self._running < self.dispatch_limit:
             ticket = self._pending.popleft()
             now = monotonic()
             if now - ticket.submitted >= self.timeout:
@@ -122,12 +136,13 @@ class PredictionQueue:
         self._check_start(ticket)
 
     def handoff(self, ticket: Ticket) -> None:
-        """Let the next owner authorize while this one meters its properties."""
+        """Open an initial dispatch place without releasing the owner or CPU permit."""
         with self._lock:
             if (self.compute_slots is None or self._owners.get(ticket.owner) is not ticket
                     or ticket.state != "running" or ticket.handed_off):
                 raise RuntimeError("Invalid RF queue handoff")
             ticket.handed_off = True
+            ticket.timings.dispatch_hold_ms = (monotonic() - ticket.started) * 1000
             self._running -= 1
             self._dispatch_locked()
 
@@ -151,7 +166,13 @@ def configured_queue() -> PredictionQueue | None:
     split = getenv("RF_PREDICTION_SPLIT") == "1"
     if split and (not capacity or not numeric_processes()):
         raise ValueError("Split RF execution requires a bounded queue and numeric processes")
-    return PredictionQueue(capacity, timeout, workers=execution_slots(), split=split) if capacity else None
+    limit = getenv("RF_PREDICTION_DISPATCH_LIMIT")
+    early = getenv("RF_PREDICTION_EARLY_HANDOFF", "0")
+    if early not in ("0", "1") or (not split and (limit is not None or early == "1")):
+        raise ValueError("Invalid RF dispatch settings")
+    return PredictionQueue(capacity, timeout, workers=execution_slots(), split=split,
+                           dispatch_limit=int(limit) if limit is not None else None,
+                           early_handoff=early == "1") if capacity else None
 
 
 prediction_queue = configured_queue()

@@ -17,6 +17,7 @@ from app.auth.policy import capabilities
 from app.auth.service import csrf_token
 from app.models import OnlineKnowledgeSearchResponse
 from app.services.entitlement_sync import _facts, _request_data
+from task_usage.entitlements import EntitlementPolicyError
 from task_usage.entitlement_policy import qualify, normalize_spec
 from test_entitlement_http import OWNER, setup
 
@@ -272,12 +273,13 @@ def test_existing_guest_free_member_access_is_not_upgraded_by_counts(setup,monke
         assert capabilities(False)["examples.view"]
 
 
-def test_catalog_failure_before_first_compute_releases_claim_and_replays(setup, monkeypatch):
+@pytest.mark.parametrize("failure", [EntitlementPolicyError("Portal catalog queue timeout"),
+                                     ValueError("Membership schema contract mismatch: subscriptions table ACL")])
+def test_catalog_failure_before_first_compute_releases_claim_and_replays(setup, monkeypatch, failure):
     from app import task_control
     from app.auth.service import AuthService
     from app.routers import predict
     from app.services import prediction_queue as rf, predictor
-    from task_usage.entitlements import EntitlementPolicyError
 
     app, repo = setup
     mount_predict(app, monkeypatch)
@@ -293,7 +295,7 @@ def test_catalog_failure_before_first_compute_releases_claim_and_replays(setup, 
         if len(checks) == 1:
             return True
         assert next(iter(repo.ops.values()))["state"] == "running"
-        raise EntitlementPolicyError("Portal catalog queue timeout")
+        raise failure
 
     monkeypatch.setattr(AuthService, "authorize_prediction_start", authorize)
     monkeypatch.setattr(predictor, "_predict_unbounded", lambda *a, **kw: pytest.fail("ran prediction"))

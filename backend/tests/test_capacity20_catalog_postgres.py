@@ -19,14 +19,15 @@ from task_usage import _entitlement_store, entitlements
 from test_billing_migration import _register, auth_database, billing_db
 
 
-@pytest.fixture
-def member(billing_db, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["serial", "pipeline"])
+def member(billing_db, monkeypatch, request):
     # The existing fixture creates distinct temporary roles and a new database.
     # Keep the identity checks in force against those actual login roles.
     monkeypatch.setattr(catalog, "_DATABASE", conninfo_to_dict(billing_db["admin"])["dbname"])
     for role in ("api", "service"):
         monkeypatch.setattr(catalog, f"_{role.upper()}_LOGIN", conninfo_to_dict(billing_db[role])["user"])
     monkeypatch.setenv("NEXPOLY_CAPACITY20_CATALOG", "1")
+    monkeypatch.setenv("NEXPOLY_CAPACITY20_PIPELINE", "1" if request.param else "0")
     monkeypatch.delenv("NEXPOLY_DB_POOL_ENABLED", raising=False)
     monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED", raising=False)
     owner = _register(billing_db)
@@ -65,10 +66,10 @@ def test_twenty_concurrent_mixed_tiers_are_resolved_for_each_role(member, billin
     public, barrier = [], Barrier(20, timeout=6)
     original = catalog.validate_access_tier_schema
 
-    def count_checks(conn):
+    def count_checks(conn, **kwargs):
         assert not conn.execute("SELECT current_setting('app.user_id',true) AS actor").fetchone()["actor"]
         public.append(conn.info.user)
-        return original(conn)
+        return original(conn, **kwargs)
 
     # Allow all test connections to open before the fixed-size group closes.
     monkeypatch.setattr(catalog, "check_catalog", catalog._Batches(window=2, timeout=5).check)
@@ -85,6 +86,23 @@ def test_twenty_concurrent_mixed_tiers_are_resolved_for_each_role(member, billin
     with ThreadPoolExecutor(max_workers=20) as pool:
         assert list(pool.map(check, owners)) == [("member", True), ("free", False)] * 10
     assert public == [catalog._API_LOGIN, catalog._SERVICE_LOGIN]
+
+
+@pytest.mark.parametrize("relation", ["billing.subscriptions", "usage_entitlements.owner_entitlements"])
+def test_catalog_checks_each_tables_privileges_after_a_successful_grant(member, billing_db, relation):
+    owner, auth = member
+    assert auth.authorize_prediction_start(owner)
+    table = psycopg.sql.Identifier(*relation.split("."))
+    # The disposable database is module-scoped. Restore its original grant
+    # even if an assertion fails, before the next independent scenario.
+    with psycopg.connect(billing_db["admin"], autocommit=True) as conn:
+        conn.execute(psycopg.sql.SQL("REVOKE SELECT ON {} FROM nexpoly_api").format(table))
+        try:
+            with pytest.raises(ValueError, match="ACL"):
+                auth.authorize_prediction_start(owner)
+        finally:
+            conn.execute(psycopg.sql.SQL("GRANT SELECT ON {} TO nexpoly_api").format(table))
+    assert auth.authorize_prediction_start(owner)
 
 
 @pytest.mark.parametrize("action", ["disable", "downgrade"])
