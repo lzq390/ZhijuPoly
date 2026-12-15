@@ -194,7 +194,43 @@ def _predict_property(property_name: str, features: np.ndarray, model_dir: Path)
     return value, (monotonic_ns() - started) // 1_000_000
 
 
-def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None) -> dict[str, float]:
+def _compute(pool, ticket, fn, *args, renew=None):
+    if ticket is None:
+        return pool.call(fn, *args)
+    from app.task_control import admission
+
+    # Only the numerical call holds a CPU permit. The owner ticket is still
+    # live across waits, independent metering transactions and all nine calls.
+    permits = rf.prediction_queue.compute_slots
+    before = monotonic_ns()
+    if renew is None:
+        permits.acquire()
+    else:
+        # If first start had to wait, release the wake-up permit before
+        # rechecking this login and membership. No DB work holds a CPU slot.
+        from fastapi import HTTPException
+        deadline = before + rf.prediction_queue.timeout * 1e9
+        while not permits.acquire(blocking=False):
+            remaining = (deadline - monotonic_ns()) / 1e9
+            if remaining <= 0 or not permits.acquire(timeout=remaining):
+                raise HTTPException(429, {"code": "prediction_compute_queue_timeout",
+                                          "message": "性质预测等待计算资源超时，请重试。"})
+            permits.release()
+            ticket.timings.compute_queue_ms += (monotonic_ns() - before) / 1e6
+            renew()
+            before = monotonic_ns()
+    started = monotonic_ns()
+    try:
+        ticket.timings.compute_queue_ms += (started - before) / 1e6
+        with admission("cpu"):
+            return pool.call(fn, *args)
+    finally:
+        ticket.timings.compute_slot_ms += (monotonic_ns() - started) / 1e6
+        permits.release()
+
+
+def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None, *,
+                       split_ticket: rf.Ticket | None = None, renew=None) -> dict[str, float]:
     if not properties:
         raise UnsupportedPredictionPropertyError("at least one property must be requested")
 
@@ -202,13 +238,18 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
     pool = prediction_workers.workers
     if pool is not None and pool.model_dir != directory:
         pool = None
+    if split_ticket is not None and (pool is None or pool.count != rf.prediction_queue.workers):
+        raise RuntimeError("Split RF execution requires the configured numeric pool")
     timed = pool is not None and os.getenv("RF_PREDICTION_TIMING") == "1"
     if timed:
         started = monotonic_ns()
         model_ms = worker_ns = 0
-    features = pool.call(smiles_to_features, smiles) if pool is not None else smiles_to_features(smiles)
+    features = (_compute(pool, split_ticket, smiles_to_features, smiles, renew=renew)
+                if pool is not None else smiles_to_features(smiles))
     if timed:
         feature_ns = monotonic_ns() - started
+    if split_ticket is not None:
+        rf.prediction_queue.handoff(split_ticket)
     available_properties = set(get_available_properties(model_dir))
     predictions: dict[str, float] = {}
     for property_name in properties:
@@ -222,15 +263,21 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
                 predictions[property_name] = float(model.predict(features)[0])
         else:
             # Commit this property's admission before its actual numerical call; finish in the same owner context.
+            if split_ticket is not None:
+                enter = monotonic_ns()
             with usage_span("predict") as span:
-                if timed:
+                if timed or split_ticket is not None:
                     before_call = monotonic_ns()
-                value, elapsed_ms = pool.call(_predict_property, property_name, features, directory)
+                value, elapsed_ms = _compute(pool, split_ticket, _predict_property, property_name, features, directory)
+                if timed or split_ticket is not None:
+                    after_call = monotonic_ns()
                 if timed:
-                    worker_ns += monotonic_ns() - before_call
+                    worker_ns += after_call - before_call
                     model_ms += elapsed_ms
                 span.set_metrics({"execution_ms": elapsed_ms})
                 predictions[property_name] = value
+            if split_ticket is not None:
+                split_ticket.timings.metering_ms += (before_call - enter + monotonic_ns() - after_call) / 1e6
 
     if timed:
         # Worker wall time includes IPC and process scheduling. Never log
@@ -245,8 +292,8 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
 
 
 def predict(smiles: str, properties: list[str], model_dir: Path | None = None, *,
-            slot: rf.Ticket | None = None) -> dict[str, float]:
-    from app.task_control import admission, authorize_memory_start
+            slot: rf.Ticket | None = None, confirm_session=None) -> dict[str, float]:
+    from app.task_control import admission, authorize_prediction_start
     from app.auth.context import current_owner_id
     from fastapi import HTTPException
     from app.services.private_quotas import PrivateQuotaSettings
@@ -260,8 +307,21 @@ def predict(smiles: str, properties: list[str], model_dir: Path | None = None, *
     try:
         if local_slot is not None:
             queue.wait(local_slot)
+        ticket = local_slot or slot
+        if ticket is not None and ticket.timings is not None:
+            if ticket.owner != owner or ticket.state != "running":
+                raise HTTPException(403, "Invalid prediction admission")
+            def authorize():
+                before = monotonic_ns()
+                if confirm_session is not None:
+                    confirm_session()
+                if not authorize_prediction_start(owner):
+                    raise HTTPException(403, "Account disabled before execution")
+                ticket.timings.authorization_ms += (monotonic_ns() - before) / 1e6
+            authorize()
+            return _predict_unbounded(smiles, properties, model_dir, split_ticket=ticket, renew=authorize)
         with admission("cpu"):
-            if not authorize_memory_start(owner):
+            if not authorize_prediction_start(owner):
                 raise HTTPException(403, "Account disabled before execution")
             return _predict_unbounded(smiles, properties, model_dir)
     finally:

@@ -6,13 +6,21 @@ from collections import deque
 from concurrent.futures import Future, TimeoutError
 from dataclasses import dataclass, field
 from os import getenv
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 
-from app.services.prediction_workers import execution_slots
+from app.services.prediction_workers import execution_slots, numeric_processes
+
+
+@dataclass
+class SplitTimings:
+    compute_slot_ms: float = 0
+    compute_queue_ms: float = 0
+    authorization_ms: float = 0
+    metering_ms: float = 0
 
 
 @dataclass(eq=False)
@@ -23,13 +31,18 @@ class Ticket:
     started: float | None = None
     state: str = "queued"
     notification: Future = field(default_factory=Future)
+    timings: SplitTimings | None = None
+    handed_off: bool = False
 
 
 class PredictionQueue:
-    def __init__(self, capacity: int, timeout: float, workers: int = 2):
+    def __init__(self, capacity: int, timeout: float, workers: int = 2, *, split: bool = False):
         self.capacity = capacity
         self.timeout = timeout
         self.workers = workers
+        # The FIFO bounds the first-start pipeline. Numeric work has a
+        # separate limit, shared by feature extraction and all properties.
+        self.compute_slots = BoundedSemaphore(workers) if split else None
         self._pending: deque[Ticket] = deque()
         self._owners: dict[str, Ticket] = {}
         self._running = 0
@@ -39,9 +52,11 @@ class PredictionQueue:
         with self._lock:
             if owner in self._owners:
                 raise HTTPException(429, {"code":"user_capacity", "message":"本账号已有等待或运行中的性质预测。"})
-            if self._running >= self.workers and len(self._pending) >= self.capacity:
+            if len(self._owners) >= self.workers + self.capacity:
                 raise HTTPException(429, {"code":"channel_capacity", "message":"性质预测队列已满，请稍后重试。"})
             ticket = Ticket(owner, request_id or uuid4())
+            if self.compute_slots is not None:
+                ticket.timings = SplitTimings()
             self._owners[owner] = ticket
             self._pending.append(ticket)
             self._dispatch_locked()
@@ -106,13 +121,23 @@ class PredictionQueue:
             await asyncio.wait([notification], timeout=min(0.25, remaining))
         self._check_start(ticket)
 
+    def handoff(self, ticket: Ticket) -> None:
+        """Let the next owner authorize while this one meters its properties."""
+        with self._lock:
+            if (self.compute_slots is None or self._owners.get(ticket.owner) is not ticket
+                    or ticket.state != "running" or ticket.handed_off):
+                raise RuntimeError("Invalid RF queue handoff")
+            ticket.handed_off = True
+            self._running -= 1
+            self._dispatch_locked()
+
     def release(self, ticket: Ticket) -> None:
         with self._lock:
             if self._owners.get(ticket.owner) is not ticket:
                 return
             if ticket.state == "queued":
                 self._pending.remove(ticket)
-            else:
+            elif not ticket.handed_off:
                 self._running -= 1
             del self._owners[ticket.owner]
             self._dispatch_locked()
@@ -123,7 +148,10 @@ def configured_queue() -> PredictionQueue | None:
     timeout = float(getenv("RF_PREDICTION_QUEUE_TIMEOUT_SECONDS", "30"))
     if not 0 <= capacity <= 64 or not 0 < timeout <= 300:
         raise ValueError("Invalid RF prediction queue capacity or timeout")
-    return PredictionQueue(capacity, timeout, workers=execution_slots()) if capacity else None
+    split = getenv("RF_PREDICTION_SPLIT") == "1"
+    if split and (not capacity or not numeric_processes()):
+        raise ValueError("Split RF execution requires a bounded queue and numeric processes")
+    return PredictionQueue(capacity, timeout, workers=execution_slots(), split=split) if capacity else None
 
 
 prediction_queue = configured_queue()

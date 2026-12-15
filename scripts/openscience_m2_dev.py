@@ -540,7 +540,13 @@ def m3_entitlement_policy(capacity_platform=None):
         # monthly ledger. Only accept the dedicated station's bounded variation.
         portal = json.loads(read_private_path(capacity_platform / "policy.json"))
         limit = portal["tiers"]["member"]["pools"]["chemistry_small"]
-        if type(limit) is not int or not 50 <= limit <= 200:
+        if portal["version"] == "capacity20-deepseek-direct-1215-rf-v2":
+            # This station keeps its existing monthly debits and all historical
+            # operations. The immutable ledger also limits retained rows per owner.
+            if type(limit) is not int or limit != 256 or type(portal["operation_max_rows"]) is not int:
+                raise ValueError("Unexpected capacity station RF quota")
+            policy["operation_max_rows"] = 320
+        elif type(limit) is not int or not 50 <= limit <= 200:
             raise ValueError("Unexpected capacity station chemistry quota")
         policy["version"] = portal["version"]
         policy["tiers"]["member"]["pools"]["chemistry_small"] = limit

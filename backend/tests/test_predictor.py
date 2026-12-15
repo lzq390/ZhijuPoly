@@ -318,6 +318,174 @@ def test_numeric_processes_preserve_usage_order_and_isolate_requests(monkeypatch
         pool.stop()
 
 
+def test_split_requires_queue_and_pool(monkeypatch):
+    monkeypatch.setenv("RF_PREDICTION_SPLIT", "1")
+    for processes, capacity in [(0, 12), (8, 0)]:
+        monkeypatch.setenv("RF_PREDICTION_NUMERIC_PROCESSES", str(processes))
+        monkeypatch.setenv("RF_PREDICTION_QUEUE_CAPACITY", str(capacity))
+        with pytest.raises(ValueError, match="Split RF execution"):
+            rf.configured_queue()
+
+
+def test_split_handoff_keeps_owner_and_overall_bounds():
+    queue = rf.PredictionQueue(1, 2, workers=1, split=True)
+    a, b = queue.register("a"), queue.register("b")
+    assert a.state == "running" and b.state == "queued"
+    queue.handoff(a)
+    assert b.state == "running" and queue.status("a", a.request_id)["state"] == "running"
+    with pytest.raises(HTTPException, match="user_capacity"):
+        queue.register("a")
+    with pytest.raises(HTTPException, match="channel_capacity"):
+        queue.register("c")
+    with pytest.raises(RuntimeError, match="handoff"):
+        queue.handoff(a)
+    queue.release(a)
+    queue.release(a)
+    c = queue.register("c")
+    assert c.state == "queued"
+    queue.release(b)
+    assert c.state == "running"
+    queue.release(c)
+    assert not queue._owners and queue._running == 0
+
+
+def test_split_metering_does_not_hold_compute_permit_or_release_owner(monkeypatch):
+    from contextlib import contextmanager
+    from app.auth.context import current_owner_id
+
+    queue = rf.PredictionQueue(2, 3, workers=1, split=True)
+    first, second = str(uuid4()), str(uuid4())
+    paused, resume = Event(), Event()
+    properties = ["Glass transition temperature"]
+    issued, computed = [], []
+
+    def call(fn, *args):
+        assert not queue.compute_slots.acquire(blocking=False)
+        if fn is predictor.smiles_to_features:
+            return object()
+        computed.append(current_owner_id())
+        return 42.0, 1
+
+    @contextmanager
+    def meter(module):
+        if current_owner_id() == first:
+            paused.set()
+            assert resume.wait(5)
+        yield SimpleNamespace(set_metrics=lambda metrics: None)
+
+    def check(owner):
+        issued.append(owner)
+        return True
+
+    def request(owner):
+        with user_context(Identity(owner)):
+            return predictor.predict("CCO", properties)
+
+    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None), call=call)
+    monkeypatch.setattr(prediction_workers, "workers", pool)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(predictor, "usage_span", meter)
+    monkeypatch.setattr("app.task_control.authorize_prediction_start", check)
+    with ThreadPoolExecutor(2) as clients:
+        pending = clients.submit(request, first)
+        try:
+            assert paused.wait(3)
+            with pytest.raises(HTTPException, match="user_capacity"):
+                queue.register(first)
+            assert clients.submit(request, second).result(timeout=3) == {properties[0]: 42.0}
+            assert computed == [second]
+        finally:
+            resume.set()
+        assert pending.result(timeout=3) == {properties[0]: 42.0}
+    assert issued == [first, second] and computed == [second, first]
+    assert not queue._owners and queue._running == 0
+
+
+def test_split_failed_permission_or_worker_never_leaks_a_permit(monkeypatch):
+    queue = rf.PredictionQueue(1, 1, workers=1, split=True)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    calls = []
+
+    def fail(fn, *args):
+        calls.append(fn)
+        raise RuntimeError("broken numeric call")
+
+    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None), call=fail)
+    monkeypatch.setattr(prediction_workers, "workers", pool)
+    monkeypatch.setattr("app.task_control.authorize_prediction_start", lambda owner: False)
+    with pytest.raises(HTTPException, match="Account disabled"):
+        predictor.predict("CCO", ["Glass transition temperature"])
+    assert not calls and not queue._owners
+    monkeypatch.setattr("app.task_control.authorize_prediction_start", lambda owner: True)
+    with pytest.raises(RuntimeError, match="broken numeric"):
+        predictor.predict("CCO", ["Glass transition temperature"])
+    assert calls == [predictor.smiles_to_features]
+    assert not queue._owners and queue._running == 0
+    assert queue.compute_slots.acquire(blocking=False)
+    queue.compute_slots.release()
+
+
+def test_split_first_permit_timeout_is_distinct_from_fifo_timeout(monkeypatch):
+    queue = rf.PredictionQueue(1, .02, workers=1, split=True)
+    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None),
+                           call=lambda *args: pytest.fail("timed-out request reached a worker"))
+    monkeypatch.setattr(prediction_workers, "workers", pool)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr("app.task_control.authorize_prediction_start", lambda owner: True)
+    with queue.compute_slots, pytest.raises(HTTPException) as failure:
+        predictor.predict("CCO", ["Glass transition temperature"])
+    assert failure.value.status_code == 429
+    assert failure.value.detail["code"] == "prediction_compute_queue_timeout"
+    assert not queue._owners and queue._running == 0
+    assert queue.compute_slots.acquire(blocking=False)
+    queue.compute_slots.release()
+
+
+@pytest.mark.parametrize("revoked", ["session", "membership"])
+def test_split_rechecks_after_waiting_for_first_permit(monkeypatch, revoked):
+    queue = rf.PredictionQueue(1, 3, workers=1, split=True)
+    waiting = Event()
+    acquire = queue.compute_slots.acquire
+    checks, sessions = [], []
+
+    def observe(*args, **kwargs):
+        if "timeout" in kwargs:
+            waiting.set()
+        return acquire(*args, **kwargs)
+
+    def confirm():
+        sessions.append(True)
+        if revoked == "session" and len(sessions) == 2:
+            raise HTTPException(401, "revoked")
+
+    def authorize(owner):
+        checks.append(owner)
+        return len(checks) == 1
+
+    def submit():
+        with user_context(Identity(str(uuid4()))):
+            predictor.predict("CCO", ["Glass transition temperature"], confirm_session=confirm)
+
+    pool = SimpleNamespace(count=1, model_dir=predictor._get_model_dir(None),
+                           call=lambda *args: pytest.fail("revoked request reached a worker"))
+    monkeypatch.setattr(prediction_workers, "workers", pool)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr("app.task_control.authorize_prediction_start", authorize)
+    monkeypatch.setattr(queue.compute_slots, "acquire", observe)
+    with ThreadPoolExecutor(1) as clients:
+        assert acquire(blocking=False)
+        pending = clients.submit(submit)
+        try:
+            assert waiting.wait(2)
+        finally:
+            queue.compute_slots.release()
+        with pytest.raises(HTTPException) as denied:
+            pending.result(timeout=3)
+    assert denied.value.status_code == (401 if revoked == "session" else 403)
+    assert len(sessions) == 2 and len(checks) == (1 if revoked == "session" else 2)
+    assert not queue._owners and not queue._running
+
+
 def test_numeric_process_failure_fails_current_call_and_recovers_next_request():
     from concurrent.futures.process import BrokenProcessPool
     from os import _exit, getpid

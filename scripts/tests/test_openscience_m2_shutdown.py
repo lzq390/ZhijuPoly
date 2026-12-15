@@ -66,6 +66,27 @@ class PostgresCapacityTrialTest(TestCase):
                 with self.assertRaises(ValueError):
                     stack.m3_entitlement_policy(platform)
 
+    def test_rf_top_up_accepts_only_the_pinned_station_limits(self):
+        with TemporaryDirectory() as tmp:
+            platform = Path(tmp)
+            path = platform / "policy.json"
+            policy = stack.m3_entitlement_policy()
+            policy["version"] = "capacity20-deepseek-direct-1215-rf-v2"
+            policy["tiers"]["member"]["pools"]["chemistry_small"] = 256
+            policy["operation_max_rows"] = 320
+            path.write_text(json.dumps(policy))
+            path.chmod(0o600)
+            self.assertEqual(stack.m3_entitlement_policy(platform), policy)
+            for change in ({"operation_max_rows": 321}, {"operation_max_rows": 320.0},
+                           {"version": "unrelated-v2"}, {"active_operations_per_owner": 999}):
+                path.write_text(json.dumps({**policy, **change}))
+                with self.assertRaises(ValueError):
+                    stack.m3_entitlement_policy(platform)
+            policy["tiers"]["member"]["pools"]["chemistry_small"] = 257
+            path.write_text(json.dumps(policy))
+            with self.assertRaises(ValueError):
+                stack.m3_entitlement_policy(platform)
+
     def test_connection_limit_is_opt_in_and_scoped_to_the_complete_twenty_owner_station(self):
         site = Path("/test/platform")
         for value in ("", "0", "1"):

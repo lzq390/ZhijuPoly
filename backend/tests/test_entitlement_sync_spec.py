@@ -272,6 +272,41 @@ def test_existing_guest_free_member_access_is_not_upgraded_by_counts(setup,monke
         assert capabilities(False)["examples.view"]
 
 
+def test_catalog_failure_before_first_compute_releases_claim_and_replays(setup, monkeypatch):
+    from app import task_control
+    from app.auth.service import AuthService
+    from app.routers import predict
+    from app.services import prediction_queue as rf, predictor
+    from task_usage.entitlements import EntitlementPolicyError
+
+    app, repo = setup
+    mount_predict(app, monkeypatch)
+    queue = rf.PredictionQueue(2, 1, workers=1, split=True)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(predict, "confirm_http_identity", lambda request: None)
+    monkeypatch.setattr(predict, "predict_properties", predictor.predict)
+    monkeypatch.setattr(task_control, "database_settings", object)
+    checks = []
+
+    def authorize(self, owner):
+        checks.append(owner)
+        if len(checks) == 1:
+            return True
+        assert next(iter(repo.ops.values()))["state"] == "running"
+        raise EntitlementPolicyError("Portal catalog queue timeout")
+
+    monkeypatch.setattr(AuthService, "authorize_prediction_start", authorize)
+    monkeypatch.setattr(predictor, "_predict_unbounded", lambda *a, **kw: pytest.fail("ran prediction"))
+    with user_context(Identity(OWNER)), TestClient(app) as client:
+        for _ in range(2):
+            reply = client.post("/api/v1/predict", json={"smiles":"CC","properties":["Tg"]}, headers=KEY)
+            assert reply.status_code == 503 and reply.json()["detail"]["code"] == "prediction_authorization_unavailable"
+        assert reply.headers["X-Usage-Replayed"] == "true"
+    assert checks == [OWNER, OWNER] and not queue._owners
+    op, = repo.ops.values()
+    assert op["state"] == "released" and not op["qualified"]
+
+
 @pytest.mark.parametrize("action, status", [("cancel",409), ("logout",401), ("timeout",429)])
 def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action, status):
     import time
@@ -294,7 +329,7 @@ def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action,
         return await call_next(request)
     queue = rf.PredictionQueue(2, .5 if action == "timeout" else 5, workers=1)
     monkeypatch.setattr(rf, "prediction_queue", queue)
-    monkeypatch.setattr(predict, "authorize_memory_start", lambda owner: True)
+    monkeypatch.setattr(predict, "authorize_prediction_start", lambda owner: True)
     busy = queue.register("already-running")
     request_id = uuid4()
     url = f"/api/v1/predict/queue/{request_id}"

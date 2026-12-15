@@ -1,5 +1,6 @@
 """Backend connection adapter for worker-safe entitlement functions."""
 from contextlib import nullcontext
+import os
 
 from task_usage import entitlements as core
 from app.postgres_database import runtime_postgres_connection as postgres_connection
@@ -64,6 +65,12 @@ def _resolve_access_tier(self, *, owner_user_id, connection=None):
     if connection is not None:
         return read_access_tier(connection, owner_user_id=owner_user_id)
     with postgres_connection(self.dsn) as active:
+        if os.getenv("NEXPOLY_CAPACITY20_CATALOG") == "1":
+            from app.auth.context import current_owner_id, is_service_context
+            if not is_service_context() and current_owner_id(required=False) == str(owner_user_id):
+                from app.services.entitlement_catalog import check_catalog
+                check_catalog(active, owner=str(owner_user_id))
+                return core.resolve_access_tier(active, owner_user_id=owner_user_id)
         return read_access_tier(active, owner_user_id=owner_user_id)
 
 EntitlementRepository.resolve_access_tier = _resolve_access_tier

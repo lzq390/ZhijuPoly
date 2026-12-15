@@ -88,6 +88,21 @@ def authorize_memory_start(owner_user_id: str) -> bool:
     return bool(_start_checker(owner_user_id))
 
 
+def authorize_prediction_start(owner_user_id: str) -> bool:
+    settings = database_settings()
+    if settings is None:
+        return authorize_memory_start(owner_user_id)
+    from app.auth.service import AuthService
+    from task_usage.entitlements import EntitlementPolicyError
+    try:
+        return AuthService(settings).authorize_prediction_start(owner_user_id)
+    except EntitlementPolicyError as exc:
+        # This read-only check precedes the first numeric call. A rejected
+        # catalog check is a known local failure even after claim_running.
+        raise HTTPException(503, {"code": "prediction_authorization_unavailable",
+                                  "message": "暂时无法核验预测权限，请稍后重试。"}) from exc
+
+
 _START_TARGETS = {
     ("retrosynthesis.jobs", "job_id"),
     ("md.monomer_md_jobs", "job_id"),

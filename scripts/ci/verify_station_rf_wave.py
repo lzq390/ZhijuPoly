@@ -19,11 +19,16 @@ PROPERTY = "Glass transition temperature"
 SMILES = ("CCC", "CCO", "CCCC", "CCOC", "CCCO")
 # Fixed, hydrogen-capped chains for sustained mixed load; independent Tg uses the original five inputs.
 MIXED_SMILES = ("CC" * 84, "CCO" * 56, "CC(C)" * 56, "CO" * 84, "CC(C)C" * 42)
+SPLIT_TIMINGS = ("compute_slot_ms", "compute_queue_ms", "authorization_ms", "metering_ms")
 RECEIPTS = """
 SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]') FROM (
   SELECT o.owner_user_id,o.operation_id,o.key_hash,o.state,o.qualified,
     o.result_json->'payload'->'predictions' AS predictions,
     o.result_json->'payload'->'query_time_ms' AS server_ms,
+    o.result_json->'payload'->'compute_slot_ms' AS compute_slot_ms,
+    o.result_json->'payload'->'compute_queue_ms' AS compute_queue_ms,
+    o.result_json->'payload'->'authorization_ms' AS authorization_ms,
+    o.result_json->'payload'->'metering_ms' AS metering_ms,
     (SELECT jsonb_object_agg(e.action, floor(1000*extract(epoch FROM e.recorded_at)))
      FROM usage_entitlements.operation_events e WHERE e.owner_user_id=o.owner_user_id AND e.operation_id=o.operation_id) AS events,
     (SELECT count(*) FROM usage_entitlements.operation_events e WHERE e.owner_user_id=o.owner_user_id
@@ -45,6 +50,51 @@ def publish(path, document):
 
 def epoch_ms():
     return time.time_ns() // 1_000_000
+
+
+def is_duration_ms(value):
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
+def reconcile_timings(row, receipt, require_split):
+    # Compare the raw response with its own settled result before rounding.
+    timings = row.pop("_timings")
+    server = receipt.get("server_ms")
+    if not all(is_duration_ms(x) for x in (server, timings.get("queue_wait_ms"), timings.get("execution_ms"))):
+        return "invalid_prediction_timing"
+    row["server_query_time_ms"] = server
+    for key in ("queue_wait_ms", "execution_ms"):
+        row[key] = round(timings[key], 3)
+    # Keep the original FIFO wait distinct from any wait for the arithmetic pool.
+    if server < timings["queue_wait_ms"]:
+        return "negative_occupied_ms"
+    row["occupied_ms"] = round(server - timings["queue_wait_ms"], 3)
+    if not any(key in timings for key in SPLIT_TIMINGS):
+        if require_split or any(receipt.get(key) is not None for key in SPLIT_TIMINGS):
+            return "missing_split_timing"
+        return None
+    if not all(is_duration_ms(timings.get(key)) for key in SPLIT_TIMINGS):
+        return "invalid_split_timing"
+    if not all(is_duration_ms(receipt.get(key)) and timings[key] == receipt[key] for key in SPLIT_TIMINGS):
+        return "split_timing_mismatch"
+    row.update({key: round(timings[key], 3) for key in SPLIT_TIMINGS})
+    return None
+
+
+def timing_summary(rows, require_split):
+    valid = [row for row in rows if row["ok"]]
+    summary = {
+        "require_split": require_split,
+        "split_rows": sum("compute_slot_ms" in row for row in valid),
+        "timing_errors": dict(Counter(row["timing_error"] for row in rows if row.get("timing_error"))),
+    }
+    for key in ("ms", "queue_wait_ms", "execution_ms", "server_query_time_ms", "occupied_ms", *SPLIT_TIMINGS):
+        times = sorted(row[key] for row in valid if key in row)
+        for p in (50, 95):
+            # Use all planned attempts as the denominator, including failures.
+            rank = math.ceil(p * len(rows) / 100)
+            summary[f"{key}_p{p}"] = times[rank - 1] if 0 < rank <= len(times) else None
+    return summary
 
 
 def observe_drawer(actor, request_id, finished):
@@ -108,9 +158,12 @@ def run_wave(args, pool, actors, pg, label, references, mixed=False, heavy=False
             row.update(status=response.status, completed_epoch_ms=epoch_ms(), ms=round((time.monotonic()-begin)*1000,2))
             if response.status == 200:
                 values = payload["predictions"]
-                row.update(predictions=values, queue_wait_ms=round(payload["queue_wait_ms"],3), execution_ms=round(payload["execution_ms"],3))
+                row["predictions"] = values
+                row["_timings"] = {key: payload[key] for key in ("queue_wait_ms", "execution_ms", *SPLIT_TIMINGS)
+                                   if key in payload}
                 row["result_matches_reference"] = (set(values)==set(expected) and all(
-                    math.isfinite(value) and math.isclose(value, expected[name], rel_tol=1e-10, abs_tol=1e-10)
+                    type(value) in (int, float) and math.isfinite(value)
+                    and math.isclose(value, expected[name], rel_tol=1e-10, abs_tol=1e-10)
                     for name,value in values.items()))
                 row["receipt_id"] = response.getheader("X-Usage-Operation-ID")
             else:
@@ -162,27 +215,30 @@ def run_wave(args, pool, actors, pg, label, references, mixed=False, heavy=False
     hashes=[hashlib.sha256(key.encode()).hexdigest() for key in keys]
     ledger=query(pg,RECEIPTS,{"hashes":hashes},"nexpoly_deploy_m6")[0]
     by_key={item["key_hash"]:item for item in ledger}
+    receipt_counts = Counter(item["key_hash"] for item in ledger)
+    require_split = getattr(args, "require_split", False)
     for actor,row,key_hash in zip(actors,rows,hashes,strict=True):
         receipt=by_key.get(key_hash,{})
         operation=row.pop("receipt_id",None)
         row["settlement"]=receipt.get("state")
         if receipt.get("events"):
             row["events_epoch_ms"]=receipt["events"]
-            row["server_query_time_ms"]=receipt["server_ms"]
-        row["charged_once"]=bool(operation and receipt.get("owner_user_id")==actor.owner and
+            row["server_query_time_ms"]=receipt.get("server_ms")
+        if "_timings" in row:
+            error = reconcile_timings(row, receipt, require_split)
+            if error:
+                row["timing_error"] = error
+        row["charged_once"]=bool(operation and receipt_counts[key_hash] == 1 and receipt.get("owner_user_id")==actor.owner and
             receipt.get("operation_id")==operation and receipt.get("state")=="succeeded" and
             receipt.get("qualified") and receipt.get("settlements")==1 and receipt.get("predictions")==row.get("predictions"))
-        row["ok"]=bool(row.get("result_matches_reference") and row["charged_once"])
+        row["ok"]=bool(row.get("result_matches_reference") and row["charged_once"] and not row.get("timing_error"))
     valid=[r for r in rows if r["ok"]]
     summary={"planned":len(rows),"ok":len(valid),"http":dict(Counter(str(r.get("status")) for r in rows)),
              "matched_settlements":sum(r["charged_once"] for r in rows),
              "verified_predicted_values":sum(len(r["predictions"]) for r in valid),
              "complete_within_30_seconds":sum(r["ms"] <= 30000 for r in valid),
              "operations_for_queue_timeouts":sum(r.get("error") == "prediction_queue_timeout" and r["settlement"] is not None for r in rows)}
-    for key in ("ms","queue_wait_ms","execution_ms"):
-        times=sorted(r[key] for r in valid)
-        rank=math.ceil(.95*len(rows))
-        summary[key+"_p95"]=times[rank-1] if len(times)>=rank else None
+    summary.update(timing_summary(rows, require_split))
     if heavy:
         polls=[item for row in rows for item in row["drawer_polls"]]
         summary["drawer_polls"]=len(polls)
@@ -205,6 +261,8 @@ def main():
     modes.add_argument("--heavy",action="store_true",help="Standalone 20-owner nine-property wave with the live drawer polling cadence")
     parser.add_argument("--mixed-references",type=Path)
     parser.add_argument("--model-gate-prefix",type=Path)
+    parser.add_argument("--require-split", action="store_true",
+                        help="Require four split RF timings on every response and its settled operation")
     args=parser.parse_args()
     args.clients=20
     actors=actors_for(args)
