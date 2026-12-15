@@ -88,6 +88,7 @@ export function PolymerMdFormalPage({
   });
   const [runMode, setRunMode] = useState<"formal" | "demo">("formal");
   const [hasOpenedDemo, setHasOpenedDemo] = useState(false);
+  const [serviceToolbar, setServiceToolbar] = useState<HTMLDivElement | null>(null);
   const [configuration, setConfiguration] = useState(readPolymerMdUserConfiguration);
   const [configurationError, setConfigurationError] = useState<string | null>(null);
   const identity = useRef(getSessionEpoch());
@@ -110,7 +111,9 @@ export function PolymerMdFormalPage({
     if (id) url.searchParams.set("job", id);else url.searchParams.delete("job");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   }, []);
-  const simulation = usePolymerMdSimulation(!guest && (runMode === "formal" || view === "tasks"), selectedId, selectJob);
+  const demoActive = runMode === "demo" && view !== "tasks";
+  const showDemoService = demoActive && !guest;
+  const simulation = usePolymerMdSimulation(!guest && !demoActive, selectedId, selectJob);
   const {
     capabilities,
     status
@@ -217,14 +220,14 @@ export function PolymerMdFormalPage({
   const changeDemoView = useCallback((next: "input" | "results") => setView(next === "results" ? "results" : "config"), []);
 
   return <div className="np-pmd-page np-module-page-body">
-    <div className="np-pmd-module-toolbar" aria-label="聚合物 MD 模拟工具栏">
-      <div className="np-pmd-service-status">
+    <div ref={setServiceToolbar} className="np-pmd-module-toolbar" aria-label="聚合物 MD 模拟工具栏">
+      {!showDemoService && <div className="np-pmd-service-status">
         <span className={`is-${serviceTone}`} role="status" title={reason}>
           {ready ? <i className="np-pmd-ready-dot" aria-hidden="true" /> : <StatusIcon className={serviceTone === "loading" ? "np-sw-spin" : undefined} aria-hidden="true" />}
           <span className="np-pmd-service-copy"><strong>{service.label}</strong>{!ready ? <small>{reason}</small> : null}</span>
         </span>
         <button type="button" onClick={() => { if (requestServiceAccess()) void simulation.refresh(); }}><RefreshCw aria-hidden="true" />刷新</button>
-      </div>
+      </div>}
     </div>
     <div className="np-pmd-scroll-region">
       <div className="np-pmd-content-column">
@@ -278,7 +281,15 @@ export function PolymerMdFormalPage({
       </footer>
               </form> : null}
             </div> : null}
-            {hasOpenedDemo ? <div hidden={runMode !== "demo" || view === "tasks"} className="np-pmd-demo-slot"><MdSimulationDemoPage structure={structure} onEditStructure={onEditStructure} embedded active={runMode === "demo" && view !== "tasks"} workspaceView={view === "results" ? "results" : "input"} onWorkspaceViewChange={changeDemoView} /></div> : null}
+            {hasOpenedDemo ? <div hidden={!demoActive} className="np-pmd-demo-slot"><MdSimulationDemoPage
+              structure={structure}
+              onEditStructure={onEditStructure}
+              embedded
+              active={demoActive}
+              serviceToolbar={showDemoService ? serviceToolbar : null}
+              workspaceView={view === "results" ? "results" : "input"}
+              onWorkspaceViewChange={changeDemoView}
+            /></div> : null}
             {view === "tasks" ? <PolymerMdTaskCenter history={simulation.history} page={simulation.page} error={simulation.historyError} busy={simulation.busy} guest={guest} selectedId={selectedId}
               onSelect={selectJob} onCancel={jobId => setConfirmation({ action: "cancel", jobId })} onPageChange={simulation.setPage}
               onRefresh={() => void simulation.refresh()} onLogin={() => { requestServiceAccess(); }} /> : null}
