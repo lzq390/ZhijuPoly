@@ -374,6 +374,44 @@ def test_wider_dispatch_keeps_numeric_limit_capacity_and_fifo_after_cancel():
     assert not queue._owners and not queue._running
 
 
+def test_finished_compute_frees_the_dispatch_place_but_keeps_the_owner():
+    queue = rf.PredictionQueue(1, 2, workers=1)
+    a, b = queue.register("a"), queue.register("b")
+    assert a.state == "running" and b.state == "queued"
+    queue.finish_compute(a)
+    queue.finish_compute(a)
+    assert b.state == "running" and queue._running == 1
+    assert queue.status("a", a.request_id)["state"] == "running"
+    with pytest.raises(HTTPException, match="user_capacity"):
+        queue.register("a")
+    with pytest.raises(HTTPException, match="channel_capacity"):
+        queue.register("c")
+    queue.release(a)
+    assert queue._running == 1
+    c = queue.register("c")
+    assert c.state == "queued"
+    queue.release(b)
+    assert c.state == "running"
+    queue.release(c)
+    assert not queue._owners and queue._running == 0
+
+
+def test_finished_compute_leaves_split_and_queued_tickets_alone():
+    split = rf.PredictionQueue(1, 2, workers=1, split=True)
+    a, b = split.register("a"), split.register("b")
+    split.finish_compute(a)
+    assert not a.handed_off and b.state == "queued"
+    split.release(a)
+    split.release(b)
+    queue = rf.PredictionQueue(1, 2, workers=1)
+    a, b = queue.register("a"), queue.register("b")
+    queue.finish_compute(b)
+    assert not b.handed_off and b.state == "queued" and queue._running == 1
+    queue.release(a)
+    queue.release(b)
+    assert not queue._owners and queue._running == 0
+
+
 def test_split_handoff_keeps_owner_and_overall_bounds():
     queue = rf.PredictionQueue(1, 2, workers=1, split=True)
     a, b = queue.register("a"), queue.register("b")

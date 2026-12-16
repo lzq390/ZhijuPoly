@@ -62,13 +62,17 @@ def predict_for_request(request: Request, smiles: str, properties: list[str]) ->
     model_dir = request.app.state.settings.model_dir_path
     if slot is None:
         return predict_properties(smiles, properties, model_dir=model_dir)
-    if slot.timings is None:
-        confirm_http_identity(request)
-        return predict_properties(smiles, properties, model_dir=model_dir, slot=slot)
-    return predict_properties(
-        smiles, properties, model_dir=model_dir, slot=slot,
-        confirm_session=lambda: confirm_http_identity(request),
-    )
+    try:
+        if slot.timings is None:
+            confirm_http_identity(request)
+            return predict_properties(smiles, properties, model_dir=model_dir, slot=slot)
+        return predict_properties(
+            smiles, properties, model_dir=model_dir, slot=slot,
+            confirm_session=lambda: confirm_http_identity(request),
+        )
+    finally:
+        # Free the RF dispatch place before any later database work in this request.
+        rf.prediction_queue.finish_compute(slot)
 
 
 @router.post("/predict", response_model=PredictResponse, response_model_exclude_none=True)

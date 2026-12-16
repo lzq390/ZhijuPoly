@@ -40,6 +40,10 @@ REQUEST_BINDING = (
 )
 
 
+# Set only when a reservation was refused for shared stream capacity alone.
+GLOBAL_CAPACITY_HEADER = "x-nexpoly-model-capacity"
+
+
 def deepseek_streams(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -128,19 +132,21 @@ class ModelLedger:
                 (owner,),
             ).fetchone()
             if self.capacity_file:
-                # The same transaction lock serializes both quota checks and idle capacity changes.
-                streams = deepseek_streams(self.capacity_file)
-                if limits["active"] and streams != self.global_streams:
-                    raise HTTPException(503, "Cannot change model stream capacity during inference")
-                self.global_streams = streams
+                # A new tier applies at once under the same transaction lock. After a
+                # lower one, admitted streams finish and the count below admits no
+                # new stream until fewer than the new limit are reserved.
+                self.global_streams = deepseek_streams(self.capacity_file)
             used = self.totals(conn, owner)
-            if (
-                sum(used.values()) + input_tokens + max_output > self.budget
-                or limits["owner_active"] >= self.per_owner_streams
-                or limits["active"] >= self.global_streams
-            ):
+            if sum(used.values()) + input_tokens + max_output > self.budget:
+                raise HTTPException(429, "Model token budget reached", headers={"Retry-After": "5"})
+            if limits["owner_active"] >= self.per_owner_streams:
+                raise HTTPException(429, "Owner concurrent stream limit reached", headers={"Retry-After": "5"})
+            if limits["active"] >= self.global_streams:
+                # Nothing was reserved or sent, and only shared capacity is short.
+                # The station router may queue this exact request again.
                 raise HTTPException(
-                    429, "Model token budget or concurrent stream limit reached", headers={"Retry-After": "5"}
+                    429, "Global concurrent stream limit reached",
+                    headers={"Retry-After": "5", GLOBAL_CAPACITY_HEADER: "global"},
                 )
             if existing:
                 # This particular request was never started by the worker.

@@ -146,6 +146,22 @@ class PredictionQueue:
             self._running -= 1
             self._dispatch_locked()
 
+    def finish_compute(self, ticket: Ticket) -> None:
+        """Return a non-split request's dispatch place once its RF work is over.
+
+        The place bounds RF execution only. The owner stays registered until
+        release, so a caller's remaining database work, such as a property
+        query's similarity search or entitlement settlement, never delays other
+        owners. Split execution hands off after feature extraction instead.
+        """
+        with self._lock:
+            if (self.compute_slots is not None or self._owners.get(ticket.owner) is not ticket
+                    or ticket.state != "running" or ticket.handed_off):
+                return
+            ticket.handed_off = True
+            self._running -= 1
+            self._dispatch_locked()
+
     def release(self, ticket: Ticket) -> None:
         with self._lock:
             if self._owners.get(ticket.owner) is not ticket:

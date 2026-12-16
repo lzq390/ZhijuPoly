@@ -1598,7 +1598,7 @@ def main():
     parser.add_argument("--m4-deepseek-config", type=Path,
                         help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
     parser.add_argument("--m4-deepseek-capacity-dir", type=Path,
-                        help="Enable the twenty-owner DeepSeek queue with a private streams file, replaced only at idle")
+                        help="Enable the twenty-owner DeepSeek queue with a private streams file, replaced atomically; a new limit applies while busy")
     parser.add_argument("--m4-deepseek-daily-budget", type=int, choices=(131072, 262144, 524288),
                         help="Explicit per-owner UTC-day token budget for the dedicated DeepSeek capacity trial")
     args = parser.parse_args()

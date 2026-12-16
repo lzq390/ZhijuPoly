@@ -1,11 +1,15 @@
 // One in-memory queue belongs to one station router. No prompt or credential is stored here.
 const refused = (status, message) => Object.assign(new Error(message), { status });
 
-export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgroundDelayMs = 0 } = {}) {
+export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
+                                { backgroundDelayMs = 0, capacityPollMs = 250 } = {}) {
   if (!Number.isInteger(maxOwners) || maxOwners < 1 || ![1, 2].includes(perOwner))
     throw Error("Invalid local model capacity");
   if (!Number.isSafeInteger(backgroundDelayMs) || backgroundDelayMs < 0 || backgroundDelayMs > 60000)
     throw Error("Invalid background delay");
+  if (!Number.isSafeInteger(capacityPollMs) || capacityPollMs < 10 || capacityPollMs > 60000)
+    throw Error("Invalid capacity poll interval");
+  const dynamic = typeof capacity === "function";
   function streamLimit() {
     const limit = typeof capacity === "function" ? capacity() : capacity;
     if (!Number.isInteger(limit) || limit < 1 || limit > maxOwners * perOwner)
@@ -17,7 +21,31 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
   let slots = streamLimit(),
     active = 0,
     activeBackground = 0,
-    foregroundRun = 0;
+    foregroundRun = 0,
+    poll;
+
+  // Read the tier before every dispatch, not only when a request arrives. An
+  // unreadable tier admits nothing until it recovers; running streams go on.
+  function refresh() {
+    if (!dynamic) return true;
+    try {
+      slots = streamLimit();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // While work waits, a bounded timer applies a higher or recovered tier
+  // without waiting for a new request or a finished stream. It stops once
+  // nothing waits.
+  function watch() {
+    if (!dynamic || poll || ![...owners.values()].some(state => state.waiting.length)) return;
+    poll = setTimeout(() => {
+      poll = undefined;
+      dispatch();
+    }, capacityPollMs).unref();
+  }
 
   function available(background) {
     if (background && backgroundDelayMs) {
@@ -36,9 +64,11 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
   }
 
   function dispatch() {
-    while (active < slots) {
+    // After a lower tier, no stream starts until fewer than the new limit are active.
+    const usable = refresh();
+    while (usable && active < slots) {
       const selected = (foregroundRun >= maxOwners && available(true)) || available(false) || available(true);
-      if (!selected) return;
+      if (!selected) break;
       const [owner, state, index] = selected;
       const [job] = state.waiting.splice(index, 1);
       job.clear();
@@ -54,34 +84,88 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
       active++;
       if (job.background) activeBackground++;
       foregroundRun = job.background ? 0 : Math.min(maxOwners, foregroundRun + 1);
-      let finished = false;
-      job.resolve(() => {
-        if (finished) return;
-        finished = true;
-        active--;
-        if (job.background) activeBackground--;
-        state.active.delete(job);
-        requests.delete(job.id);
-        owners.delete(owner);
-        if (state.active.size || state.waiting.length) owners.set(owner, state);
-        dispatch();
-      });
+      job.resolve(grant(owner, state, job));
     }
+    watch();
+  }
+
+  function grant(owner, state, job) {
+    let finished = false;
+    function leave() {
+      finished = true;
+      active--;
+      if (job.background) activeBackground--;
+      state.active.delete(job);
+    }
+    function release() {
+      if (finished) return;
+      leave();
+      requests.delete(job.id);
+      owners.delete(owner);
+      if (state.active.size || state.waiting.length) owners.set(owner, state);
+      dispatch();
+    }
+    // Give back the shared stream alone. The call keeps its request ID, its
+    // place within the owner's limit and its turn ahead of the owner's later
+    // work, and may run again after delayMs. Cancellation or expiry while it
+    // waits removes it like any waiting call.
+    release.requeue = delayMs => {
+      if (finished) throw Error("Model queue job already released");
+      if (job.signal.aborted || Date.now() >= job.expires) {
+        release();
+        return Promise.reject(refused(401, "model_queue_expired"));
+      }
+      leave();
+      return wait(owner, state, job, delayMs);
+    };
+    return release;
+  }
+
+  function wait(owner, state, job, delayMs) {
+    return new Promise((resolve, reject) => {
+      let wake;
+      job.resolve = resolve;
+      job.reject = reject;
+      job.deferred = delayMs > 0;
+      if (job.deferred)
+        wake = setTimeout(() => {
+          job.deferred = false;
+          dispatch();
+        }, delayMs).unref();
+      const timer = setTimeout(cancel, job.expires - Date.now()).unref();
+      function cancel() {
+        const index = state.waiting.indexOf(job);
+        if (index === -1) return;
+        state.waiting.splice(index, 1);
+        requests.delete(job.id);
+        if (!state.active.size && !state.waiting.length) owners.delete(owner);
+        job.clear();
+        reject(refused(401, "model_queue_expired"));
+      }
+      job.clear = () => {
+        clearTimeout(wake);
+        clearTimeout(timer);
+        job.signal.removeEventListener("abort", cancel);
+      };
+      job.signal.addEventListener("abort", cancel, { once: true });
+      // Two streams may be refused in either order. Keep the owner's original
+      // arrival order across retries. available() still filters by priority and backoff.
+      state.waiting.push(job);
+      state.waiting.sort((a, b) => a.order - b.order);
+      dispatch();
+    });
   }
 
   function acquire(owner, id, background, signal, expires) {
     if (!owner || !id || !Number.isSafeInteger(expires) || signal.aborted || expires <= Date.now())
       throw refused(401, "model_queue_expired");
     if (requests.has(id)) throw refused(409, "model_request_already_queued");
-    if (typeof capacity === "function") {
-      const requested = streamLimit();
-      if (requests.size && requested !== slots) throw refused(503, "model_capacity_changed_while_busy");
-      slots = requested;
-    }
+    // Refuse a new request while the tier is unreadable. dispatch() rereads it.
+    if (dynamic) slots = streamLimit();
     let state = owners.get(owner);
     if (!state && owners.size >= maxOwners) throw refused(429, "model_queue_full");
     if (!state) {
-      state = { active: new Set(), waiting: [] };
+      state = { active: new Set(), waiting: [], nextOrder: 0 };
       owners.set(owner, state);
     }
     const count = state.active.size + state.waiting.length;
@@ -91,35 +175,8 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
     if (count >= 2 && (background || count > 2 || !titlesOnly || state.waiting.some(job => !job.background)))
       throw Object.assign(refused(429, "model_owner_queue_full"), {owner_jobs: count});
     requests.add(id);
-    return new Promise((resolve, reject) => {
-      const job = { id, background, expires, signal, resolve, reject, clear };
-      let wake;
-      if (background && backgroundDelayMs) {
-        job.deferred = true;
-        wake = setTimeout(() => {
-          job.deferred = false;
-          dispatch();
-        }, backgroundDelayMs).unref();
-      }
-      function clear() {
-        clearTimeout(wake);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", cancel);
-      }
-      function cancel() {
-        const index = state.waiting.indexOf(job);
-        if (index === -1) return;
-        state.waiting.splice(index, 1);
-        requests.delete(id);
-        if (!state.active.size && !state.waiting.length) owners.delete(owner);
-        clear();
-        reject(refused(401, "model_queue_expired"));
-      }
-      const timer = setTimeout(cancel, expires - Date.now()).unref();
-      signal.addEventListener("abort", cancel, { once: true });
-      state.waiting.push(job);
-      dispatch();
-    });
+    return wait(owner, state, { id, background, expires, signal, order: state.nextOrder++ },
+      background ? backgroundDelayMs : 0);
   }
   acquire.streams = () => slots;
   return acquire;
