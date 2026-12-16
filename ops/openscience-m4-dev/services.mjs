@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { localModelQueue } from "./model-queue.mjs";
 
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -15,6 +16,9 @@ const webRead = new RegExp(
 );
 const webWrite = new RegExp("^(?:/kbs|" + kb + "/documents|/search|/mcp)$");
 const deny = (status, msg) => Object.assign(Error(msg), { status });
+// The model authority sets this only when it refused a reservation for shared
+// stream capacity alone, before reserving or sending anything.
+const CAPACITY = "x-nexpoly-model-capacity";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 function deepseekStreams(path) {
@@ -35,7 +39,9 @@ function deepseekStreams(path) {
   throw deny(503, "model_capacity_unavailable");
 }
 
-export async function services(config, validate) {
+export async function services(config, validate, { requeueDelayMs = 500 } = {}) {
+  if (!Number.isSafeInteger(requeueDelayMs) || requeueDelayMs < 10 || requeueDelayMs > 60000)
+    throw Error("Invalid model requeue delay");
   const remote = config.deepseek_capacity_file !== undefined;
   const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2, {backgroundDelayMs:750})
     : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
@@ -80,48 +86,68 @@ export async function services(config, validate) {
           close();
         }
       }, 3000).unref();
-      if (queue && modelHeaders) {
-        const arriving = performance.now();
-        const id = modelHeaders["x-m4-request"];
-        trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
-        if (remote) {
-          trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
-          console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+      let source,
+        requeueWait = requeueDelayMs;
+      for (;;) {
+        if (queue && modelHeaders) {
+          const arriving = performance.now();
+          const id = modelHeaders["x-m4-request"];
+          trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+          if (remote) {
+            trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
+            console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+          }
+          try {
+            release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+          } catch (error) {
+            if (error.status === 429 || (remote && error.status))
+              console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
+                ...(remote && {streams:queue.streams(), status:error.status}),
+                reason:error.message, owner_jobs:error.owner_jobs}));
+            throw error;
+          }
+          if (remote) trace.streams = queue.streams();
+          const granted = performance.now();
+          await validate(page);
+          if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
+            throw deny(401, "workspace_generation_changed");
+          controller.signal.throwIfAborted();
+          if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
+          const dispatched = performance.now();
+          console.info(JSON.stringify({event:"local_model_dispatch", ...trace, at_ms:Date.now(),
+            wait_ms:Math.round(dispatched-arriving), queue_only_ms:Math.round(granted-arriving),
+            recheck_ms:Math.round(dispatched-granted)}));
         }
-        try {
-          release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
-        } catch (error) {
-          if (error.status === 429 || (remote && error.status))
-            console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
-              ...(remote && {streams:queue.streams(), status:error.status}),
-              reason:error.message, owner_jobs:error.owner_jobs}));
-          throw error;
-        }
-        if (remote) trace.streams = queue.streams();
-        const granted = performance.now();
-        await validate(page);
-        if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
-          throw deny(401, "workspace_generation_changed");
-        controller.signal.throwIfAborted();
-        if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
-        const dispatched = performance.now();
-        console.info(JSON.stringify({event:"local_model_dispatch", ...trace, at_ms:Date.now(),
-          wait_ms:Math.round(dispatched-arriving), queue_only_ms:Math.round(granted-arriving),
-          recheck_ms:Math.round(dispatched-granted)}));
+        source = await request(
+          service,
+          path,
+          method,
+          page,
+          generation,
+          data,
+          type,
+          controller.signal,
+          modelHeaders,
+        );
+        if (remote && trace)
+          console.info(JSON.stringify({event:"local_model_response", ...trace, at_ms:Date.now(), status:source.statusCode}));
+        // A lower tier can land between this queue grant and the authority's
+        // reservation. Queue the same request again instead of failing a call
+        // that already waited its turn. Pass any other 429 through, and also this
+        // one when the turn would expire before another attempt.
+        if (!remote || !release || source.statusCode !== 429 || source.headers[CAPACITY] !== "global" ||
+            Date.now() + requeueWait >= Number(modelHeaders["x-m4-turn-expires-ms"]))
+          break;
+        source.resume();
+        release();
+        release = undefined;
+        console.info(JSON.stringify({event:"local_model_requeue", ...trace, streams:queue.streams(),
+          wait_ms:requeueWait, at_ms:Date.now()}));
+        await delay(requeueWait, undefined, {signal:controller.signal});
+        // Reservations this router cannot see, such as one left by a stopped
+        // process, keep refusing. Back off up to the authority's Retry-After.
+        requeueWait = Math.min(requeueWait * 2, 5000);
       }
-      const source = await request(
-        service,
-        path,
-        method,
-        page,
-        generation,
-        data,
-        type,
-        controller.signal,
-        modelHeaders,
-      );
-      if (remote && trace)
-        console.info(JSON.stringify({event:"local_model_response", ...trace, at_ms:Date.now(), status:source.statusCode}));
       await validate(page);
       if (source.statusCode >= 300 && source.statusCode < 400) {
         source.destroy();

@@ -245,6 +245,89 @@ def test_deepseek_trial_rechecks_after_a_429(ledger, monkeypatch, tmp_path):
     asyncio.run(exercise())
 
 
+def test_ledger_names_each_limit_and_marks_only_shared_capacity(ledger, tmp_path):
+    from app.auth.openscience_m4_model import GLOBAL_CAPACITY_HEADER
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    trial = ModelLedger(ledger.connect, budget=1000, capacity_file=path)
+
+    def reserve(row, tokens=30):
+        trial.reserve({**row, "model": DEEPSEEK_MODEL}, "chat.completions", tokens, 20, os.urandom(32))
+        return row
+
+    def refusal(row, tokens=30):
+        with pytest.raises(HTTPException) as exc:
+            reserve(row, tokens)
+        return exc.value.status_code, exc.value.detail, (exc.value.headers or {}).get(GLOBAL_CAPACITY_HEADER)
+
+    owner = uuid4()
+    rows = [reserve(actor(owner)) for _ in range(2)]
+    assert refusal(actor(owner)) == (429, "Owner concurrent stream limit reached", None)
+    assert refusal(actor(), tokens=1000) == (429, "Model token budget reached", None)
+    rows.append(reserve(actor()))
+    assert refusal(actor()) == (429, "Global concurrent stream limit reached", "global")
+    # An owner at its own limit is never told to queue again, even when all streams are busy.
+    assert refusal(actor(owner))[2] is None
+    for row in rows:
+        trial.settle(row["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
+
+
+def test_global_capacity_refusal_reserves_and_sends_nothing_until_the_same_request_fits(ledger, monkeypatch, tmp_path):
+    from app.auth.openscience_m4_model import GLOBAL_CAPACITY_HEADER
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    monkeypatch.setenv("M4_EXTERNAL_MODEL", DEEPSEEK_MODEL)
+    current = actor()
+    attempts = []
+
+    def principal(request: Request):
+        return current
+
+    def worker(req):
+        if req.url.path == "/tokenize":
+            return httpx.Response(200, json={"input_tokens": 500})
+        if req.url.path == "/receipts":
+            return httpx.Response(200, json={})
+        attempts.append(json.loads(req.content)["request_id"])
+        return httpx.Response(200, text='{"text":"OK"}\n{"usage":{"input_tokens":12,"output_tokens":2},"finish":"stop"}\n')
+
+    app = FastAPI()
+    trial = ModelLedger(ledger.connect, capacity_file=path)
+    install_model(app, principal, request_key=b"test", ledger=trial, transport=httpx.MockTransport(worker))
+    busy = [actor() for _ in range(3)]
+    for row in busy:
+        trial.reserve({**row, "model": DEEPSEEK_MODEL}, "chat.completions", 30, 20, os.urandom(32))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            body = {"model": DEEPSEEK_MODEL, "input": "Question?"}
+            refused = await client.post(BASE + "/v1/responses", json=body)
+            assert refused.status_code == 429
+            assert refused.headers[GLOBAL_CAPACITY_HEADER] == "global"
+            assert attempts == []
+            with ledger.connect() as conn:
+                assert not conn.execute(
+                    "SELECT 1 FROM openscience_m4.model_requests WHERE request_id=%s", (current["request_id"],)
+                ).fetchone()
+            trial.settle(busy[0]["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
+            accepted = await client.post(BASE + "/v1/responses", json=body)
+            assert accepted.status_code == 200
+            assert GLOBAL_CAPACITY_HEADER not in accepted.headers
+            assert attempts == [current["request_id"]]
+            current["scope"] = "model.usage"
+            usage = (await client.get(BASE + "/usage")).json()
+            assert usage["used_tokens"] == 14 and len(usage["records"]) == 1
+
+    asyncio.run(exercise())
+    for row in busy[1:]:
+        trial.settle(row["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
+
+
 def test_atomic_admission_retry_and_owner_budgets(ledger):
     a, b = actor(), actor()
     rows = [{**a, "request_id": str(uuid4())} for _ in range(3)]
