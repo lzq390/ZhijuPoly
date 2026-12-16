@@ -161,6 +161,22 @@ def mount_predict(app,monkeypatch):
     return calls
 
 
+def test_prediction_replay_omits_unmeasured_timings(setup, monkeypatch):
+    app, repo = setup
+    calls = mount_predict(app, monkeypatch)
+    body = {"smiles": "CC", "properties": ["Tg"]}
+    with user_context(Identity(OWNER)), TestClient(app) as client:
+        first = client.post("/api/v1/predict", json=body, headers=KEY)
+        replay = client.post("/api/v1/predict", json=body, headers=KEY)
+    assert first.status_code == replay.status_code == 200
+    assert set(first.json()) == {"predictions", "query_time_ms"}
+    assert first.json()["predictions"] == {"Tg": 12.0}
+    assert replay.headers["X-Usage-Replayed"] == "true"
+    operation, = repo.ops.values()
+    assert first.json() == replay.json() == operation["result_json"]["payload"]
+    assert len(calls) == 1
+
+
 def test_prediction_distinct_properties_cannot_exceed_policy_with_duplicates(setup,monkeypatch):
     app,repo=setup;calls=mount_predict(app,monkeypatch)
     repo.policy["modules"]["predict"]["variants"]["default"]["fields"]["property_count"]["max"]=2

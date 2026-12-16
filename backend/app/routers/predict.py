@@ -59,7 +59,7 @@ async def prepare_prediction(request: Request, arguments):
 @router.post("/predict", response_model=PredictResponse, response_model_exclude_none=True)
 @entitled_sync("predict", prepare=prepare_prediction)
 async def predict(request_body: PredictRequest, request: Request,
-                  x_prediction_request_id: UUID | None = Header(default=None)) -> dict:
+                  x_prediction_request_id: UUID | None = Header(default=None)) -> PredictResponse:
     slot = getattr(request.state, "prediction_slot", None)
     started_at = slot.submitted if slot is not None else monotonic()
     settings = request.app.state.settings
@@ -96,7 +96,11 @@ async def predict(request_body: PredictRequest, request: Request,
     except ModelArtifactError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    return {"predictions":predictions, "query_time_ms":(monotonic() - started_at) * 1000, **timings}
+    return PredictResponse(
+        predictions=predictions,
+        query_time_ms=(monotonic() - started_at) * 1000,
+        **timings,
+    )
 
 
 @router.get("/predict/queue/{request_id}")

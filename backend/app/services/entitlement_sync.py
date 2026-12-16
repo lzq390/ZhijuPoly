@@ -250,7 +250,8 @@ def entitled_sync(module, *, prepare=None):
                     request.state.usage_operation_state = "released"
                     exc.headers = {**(exc.headers or {}), **operation_header(operation)}
                     raise
-                data = jsonable_encoder(result)
+                # The stored response bypasses FastAPI's response model on both delivery and replay.
+                data = jsonable_encoder(result, exclude_none=module == "predict")
                 frozen = await _call(repository, "get_policy", policy_version=operation["policy_version"])
                 decision = qualify(frozen, module, operation["spec"], _facts(module, body, data, request), "completed")
                 if not decision["terminal"]:
