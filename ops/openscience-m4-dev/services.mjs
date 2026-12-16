@@ -5,7 +5,6 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { localModelQueue } from "./model-queue.mjs";
 
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -87,18 +86,26 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
         }
       }, 3000).unref();
       let source,
+        arriving,
+        waiting,
         requeueWait = requeueDelayMs;
+      // One logical call enters and leaves the queue once. Internal requeues
+      // are traced as local_model_requeue and keep the call counted as active.
       for (;;) {
         if (queue && modelHeaders) {
-          const arriving = performance.now();
           const id = modelHeaders["x-m4-request"];
-          trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
-          if (remote) {
-            trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
-            console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+          if (!trace) {
+            arriving = performance.now();
+            trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+            if (remote) {
+              trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
+              console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+            }
           }
           try {
-            release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+            release = await (waiting ?? queue(page.user, id, background, controller.signal,
+              Number(modelHeaders["x-m4-turn-expires-ms"])));
+            waiting = undefined;
           } catch (error) {
             if (error.status === 429 || (remote && error.status))
               console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
@@ -129,21 +136,21 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
           controller.signal,
           modelHeaders,
         );
-        if (remote && trace)
-          console.info(JSON.stringify({event:"local_model_response", ...trace, at_ms:Date.now(), status:source.statusCode}));
         // A lower tier can land between this queue grant and the authority's
         // reservation. Queue the same request again instead of failing a call
         // that already waited its turn. Pass any other 429 through, and also this
         // one when the turn would expire before another attempt.
-        if (!remote || !release || source.statusCode !== 429 || source.headers[CAPACITY] !== "global" ||
-            Date.now() + requeueWait >= Number(modelHeaders["x-m4-turn-expires-ms"]))
-          break;
+        const requeue = remote && release && source.statusCode === 429 && source.headers[CAPACITY] === "global" &&
+          Date.now() + requeueWait < Number(modelHeaders["x-m4-turn-expires-ms"]);
+        if (remote && trace)
+          console.info(JSON.stringify({event:requeue ? "local_model_requeue" : "local_model_response", ...trace,
+            at_ms:Date.now(), status:source.statusCode, ...(requeue && {wait_ms:requeueWait})}));
+        if (!requeue) break;
         source.resume();
-        release();
+        // The queue keeps this call's ID, owner place and turn while it waits.
+        arriving = performance.now();
+        waiting = release.requeue(requeueWait);
         release = undefined;
-        console.info(JSON.stringify({event:"local_model_requeue", ...trace, streams:queue.streams(),
-          wait_ms:requeueWait, at_ms:Date.now()}));
-        await delay(requeueWait, undefined, {signal:controller.signal});
         // Reservations this router cannot see, such as one left by a stopped
         // process, keep refusing. Back off up to the authority's Retry-After.
         requeueWait = Math.min(requeueWait * 2, 5000);

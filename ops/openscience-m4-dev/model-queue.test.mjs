@@ -344,3 +344,49 @@ test("aborting deferred work clears the wake-up and leaves the tier changeable",
   (await enter(queue, "a", "title"))();
   assert.equal(queue.streams(), 30);
 });
+
+test("a requeued call gives back only its stream and keeps its ID, owner place and turn", async () => {
+  const queue = localModelQueue(20, () => 2, 2, {capacityPollMs:10});
+  const first = await enter(queue, "X", "x1");
+  const second = await enter(queue, "X", "x2");
+  let y;
+  const other = enter(queue, "Y", "y1").then(done => { y = done; });
+  const again = second.requeue(30);
+  // The freed stream goes to another owner at once; X keeps both of its places.
+  await other;
+  assert.equal(typeof y, "function");
+  assert.throws(() => enter(queue, "X", "title", {background:true}), error => error.status === 429 &&
+    error.message === "model_owner_queue_full" && error.owner_jobs === 2);
+  assert.throws(() => enter(queue, "X", "x3"), error => error.status === 429);
+  assert.throws(() => enter(queue, "Z", "x2"), error => error.status === 409);
+  // The handle from before the requeue no longer releases anything.
+  second();
+  assert.throws(() => enter(queue, "X", "title", {background:true}), error => error.status === 429);
+  await sleep(40);
+  first();
+  const resumed = await again;
+  y();
+  // The same handle releases fully once the call ends.
+  resumed();
+  (await enter(queue, "X", "x2"))();
+});
+
+for (const ending of ["abort", "expiry", "aborted before"]) {
+  test(`a requeued call ${ending === "aborted before" ? "already aborted" : "ending by " + ending} frees its owner place`, async () => {
+    const queue = localModelQueue(20, () => 2, 2, {capacityPollMs:10});
+    const controller = new AbortController();
+    const until = Date.now() + (ending === "expiry" ? 60 : 10000);
+    const call = await enter(queue, "X", "x1", {controller, until});
+    if (ending === "aborted before") controller.abort();
+    const again = call.requeue(ending === "expiry" ? 1000 : 30);
+    if (ending === "abort") controller.abort();
+    // The queue's own timers never hold the process open; this test's timer does.
+    await Promise.all([sleep(100),
+      assert.rejects(again, error => error.status === 401 && error.message === "model_queue_expired")]);
+    // Nothing of the call remains: its ID and both owner places are free.
+    const reused = await enter(queue, "X", "x1");
+    const title = await enter(queue, "X", "title", {background:true});
+    reused();
+    title();
+  });
+}

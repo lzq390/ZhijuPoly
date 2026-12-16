@@ -84,20 +84,74 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
       active++;
       if (job.background) activeBackground++;
       foregroundRun = job.background ? 0 : Math.min(maxOwners, foregroundRun + 1);
-      let finished = false;
-      job.resolve(() => {
-        if (finished) return;
-        finished = true;
-        active--;
-        if (job.background) activeBackground--;
-        state.active.delete(job);
-        requests.delete(job.id);
-        owners.delete(owner);
-        if (state.active.size || state.waiting.length) owners.set(owner, state);
-        dispatch();
-      });
+      job.resolve(grant(owner, state, job));
     }
     watch();
+  }
+
+  function grant(owner, state, job) {
+    let finished = false;
+    function leave() {
+      finished = true;
+      active--;
+      if (job.background) activeBackground--;
+      state.active.delete(job);
+    }
+    function release() {
+      if (finished) return;
+      leave();
+      requests.delete(job.id);
+      owners.delete(owner);
+      if (state.active.size || state.waiting.length) owners.set(owner, state);
+      dispatch();
+    }
+    // Give back the shared stream alone. The call keeps its request ID, its
+    // place within the owner's limit and its turn ahead of the owner's later
+    // work, and may run again after delayMs. Cancellation or expiry while it
+    // waits removes it like any waiting call.
+    release.requeue = delayMs => {
+      if (finished) throw Error("Model queue job already released");
+      if (job.signal.aborted || Date.now() >= job.expires) {
+        release();
+        return Promise.reject(refused(401, "model_queue_expired"));
+      }
+      leave();
+      return wait(owner, state, job, {front:true, delayMs});
+    };
+    return release;
+  }
+
+  function wait(owner, state, job, { front = false, delayMs = 0 } = {}) {
+    return new Promise((resolve, reject) => {
+      let wake;
+      job.resolve = resolve;
+      job.reject = reject;
+      job.deferred = delayMs > 0;
+      if (job.deferred)
+        wake = setTimeout(() => {
+          job.deferred = false;
+          dispatch();
+        }, delayMs).unref();
+      const timer = setTimeout(cancel, job.expires - Date.now()).unref();
+      function cancel() {
+        const index = state.waiting.indexOf(job);
+        if (index === -1) return;
+        state.waiting.splice(index, 1);
+        requests.delete(job.id);
+        if (!state.active.size && !state.waiting.length) owners.delete(owner);
+        job.clear();
+        reject(refused(401, "model_queue_expired"));
+      }
+      job.clear = () => {
+        clearTimeout(wake);
+        clearTimeout(timer);
+        job.signal.removeEventListener("abort", cancel);
+      };
+      job.signal.addEventListener("abort", cancel, { once: true });
+      if (front) state.waiting.unshift(job);
+      else state.waiting.push(job);
+      dispatch();
+    });
   }
 
   function acquire(owner, id, background, signal, expires) {
@@ -119,35 +173,8 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
     if (count >= 2 && (background || count > 2 || !titlesOnly || state.waiting.some(job => !job.background)))
       throw Object.assign(refused(429, "model_owner_queue_full"), {owner_jobs: count});
     requests.add(id);
-    return new Promise((resolve, reject) => {
-      const job = { id, background, expires, signal, resolve, reject, clear };
-      let wake;
-      if (background && backgroundDelayMs) {
-        job.deferred = true;
-        wake = setTimeout(() => {
-          job.deferred = false;
-          dispatch();
-        }, backgroundDelayMs).unref();
-      }
-      function clear() {
-        clearTimeout(wake);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", cancel);
-      }
-      function cancel() {
-        const index = state.waiting.indexOf(job);
-        if (index === -1) return;
-        state.waiting.splice(index, 1);
-        requests.delete(id);
-        if (!state.active.size && !state.waiting.length) owners.delete(owner);
-        clear();
-        reject(refused(401, "model_queue_expired"));
-      }
-      const timer = setTimeout(cancel, expires - Date.now()).unref();
-      signal.addEventListener("abort", cancel, { once: true });
-      state.waiting.push(job);
-      dispatch();
-    });
+    return wait(owner, state, { id, background, expires, signal },
+      { delayMs: background ? backgroundDelayMs : 0 });
   }
   acquire.streams = () => slots;
   return acquire;
