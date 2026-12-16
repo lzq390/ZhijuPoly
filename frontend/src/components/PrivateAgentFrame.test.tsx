@@ -135,6 +135,41 @@ it("preserves a cached tab and releases its own page on unload once", async () =
   } finally { vi.unstubAllGlobals(); }
 });
 
+it.each(["visibility", "bfcache"])("offers a retry if the same workspace is silent after %s restore", async restore => {
+  vi.useFakeTimers();
+  try {
+    issue.mockResolvedValue(ticket());
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    render(<PrivateAgentFrame url={origin} homeRequest={0} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const frame = screen.getByTitle("智聚万物智能体工作台") as HTMLIFrameElement;
+    const tell = (data: object) => fireEvent(window, new MessageEvent("message", {
+      origin, source: frame.contentWindow, data: { page_context: "page", ...data },
+    }));
+    tell({ type: "nexpoly:openscience:ready", handoff_id: "current" });
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    fireEvent.load(frame);
+    tell({ type: "nexpoly:openscience:verified", nonce: post.mock.calls.at(-1)![0].nonce });
+    expect(frame.hidden).toBe(false);
+
+    if (restore === "visibility") {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      fireEvent(document, new Event("visibilitychange"));
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+    } else {
+      fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+      fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    }
+    expect(frame.hidden).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(60_001));
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.queryByTitle("智聚万物智能体工作台")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("opens the scoped cleanup document on request and clears it on expiry", async () => {
   issue.mockResolvedValue(ticket());
   const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});

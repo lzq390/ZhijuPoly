@@ -270,7 +270,8 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
         checkingRequest === pendingEntry.prior + 1 && getSessionEpoch() === epoch;
       if (!usePrepared) discardEntry();
       visibilityNonce = (usePrepared && pendingEntry) ? pendingEntry.nonce : randomId();
-      if (!cleanupOnly && checkingRequest !== lastHomeRequest) {
+      // Returning to the same tab or a cached page also hides the frame until a fresh reply.
+      if (reusable && !cleanupOnly) {
         clearTimeout(timeout);
         timeout = window.setTimeout(timedOut, 60_000);
       }
