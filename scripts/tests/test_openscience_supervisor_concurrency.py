@@ -1950,4 +1950,3 @@ class SupervisorWorkerTest(unittest.TestCase):
                 self.assertIsNone(thread.error)
         self.assertEqual(calls, [("ensure", "test-user-b"), ("touch", "test-user-a"), ("status", "test-user-b")])
         self.assertEqual(service._WORKSPACE_WORKERS, {})
-
