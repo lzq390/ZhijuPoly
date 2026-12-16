@@ -97,7 +97,7 @@ def test_private_capacity_source_rejects_invalid_values_and_symlinks(tmp_path):
             deepseek_streams(path)
 
 
-def test_deepseek_dynamic_capacity_enforced_at_ledger_and_only_between_waves(ledger, tmp_path):
+def test_deepseek_dynamic_capacity_enforced_at_ledger_for_each_tier(ledger, tmp_path):
     from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
     path = tmp_path / "streams"
     path.write_text("3")
@@ -120,13 +120,48 @@ def test_deepseek_dynamic_capacity_enforced_at_ledger_and_only_between_waves(led
         with pytest.raises(HTTPException) as exc:
             reserve(actor(owners[-1]))
         assert exc.value.status_code == 429
-        path.write_text("5" if count == 3 else "3")
-        with pytest.raises(HTTPException) as exc:
-            reserve(actor())
-        assert exc.value.status_code == 503
         for row in rows:
             trial.settle(row["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
         assert trial.summary(owners[0])["used_tokens"] == (38 if count > 20 else 19)
+
+
+def test_deepseek_capacity_change_applies_while_streams_are_reserved(ledger, tmp_path):
+    from app.auth.openscience_m4_provider import DEEPSEEK_MODEL
+    path = tmp_path / "streams"
+    path.write_text("3")
+    path.chmod(0o600)
+    trial = ModelLedger(ledger.connect, capacity_file=path)
+
+    def reserve(row):
+        trial.reserve({**row, "model": DEEPSEEK_MODEL}, "chat.completions", 30, 20, os.urandom(32))
+        return row
+
+    def refused():
+        with pytest.raises(HTTPException) as exc:
+            reserve(actor())
+        return exc.value.status_code
+
+    def settle(row):
+        trial.settle(row["request_id"], {"input_tokens": 12, "output_tokens": 7}, None)
+
+    first = [reserve(actor()) for _ in range(3)]
+    assert refused() == 429
+    # A higher tier admits new streams at once, without waiting for a drain.
+    path.write_text("5")
+    later = [reserve(actor()) for _ in range(2)]
+    assert trial.global_streams == 5
+    assert refused() == 429
+    # A lower tier never interrupts admitted streams. It admits a new one only
+    # once fewer than the new limit are reserved.
+    path.write_text("3")
+    settle(first[0])
+    settle(first[1])
+    assert refused() == 429
+    assert trial.global_streams == 3
+    settle(first[2])
+    settle(reserve(actor()))
+    for row in later:
+        settle(row)
 
 
 def test_deepseek_trial_budget_requires_twenty(ledger, monkeypatch, tmp_path):

@@ -96,7 +96,7 @@ test("two outstanding titles leave room for one foreground without increasing sa
   neighbor();
 });
 
-test("remote capacity changes only between drained waves and each owner stays within two streams", async () => {
+test("each remote capacity tier bounds a 20-owner wave and each owner stays within two streams", async () => {
   let limit = 3;
   const queue = localModelQueue(20, () => limit, 2);
   for (const n of [3, 5, 10, 20, 30]) {
@@ -109,8 +109,6 @@ test("remote capacity changes only between drained waves and each owner stays wi
     assert.equal(queue.streams(), n);
     assert.equal(running.length, n);
     assert.throws(() => enter(queue, "0", "extra"), error => error.status === 429);
-    limit = n === 3 ? 5 : 3;
-    assert.throws(() => enter(queue, "0", "changed"), error => error.status === 503);
     while (running.length) {
       running.pop()();
       await Promise.resolve();
@@ -118,6 +116,47 @@ test("remote capacity changes only between drained waves and each owner stays wi
     }
     await Promise.all(jobs);
   }
+});
+
+test("a remote capacity change applies to new admissions while streams are running", async () => {
+  let limit = 3;
+  const queue = localModelQueue(20, () => limit, 2);
+  const running = new Map();
+  const pending = [];
+  const join = owner => pending.push(enter(queue, owner, owner).then(done => running.set(owner, done)));
+  const finish = async owner => {
+    running.get(owner)();
+    running.delete(owner);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  for (const owner of ["a", "b", "c", "d", "e", "f"]) join(owner);
+  await Promise.resolve();
+  assert.deepEqual([...running.keys()], ["a", "b", "c"]);
+
+  // Raising the tier lets the next admission dispatch waiting owners at once.
+  limit = 5;
+  join("g");
+  await Promise.resolve();
+  assert.equal(queue.streams(), 5);
+  assert.deepEqual([...running.keys()], ["a", "b", "c", "d", "e"]);
+
+  // Lowering it never interrupts a stream, and no new one starts until fewer
+  // than three are active.
+  limit = 3;
+  join("h");
+  await Promise.resolve();
+  assert.equal(queue.streams(), 3);
+  await finish("a");
+  await finish("b");
+  assert.equal(running.size, 3);
+  assert.ok(!running.has("f"));
+  await finish("c");
+  assert.deepEqual([...running.keys()], ["d", "e", "f"]);
+  for (const owner of ["d", "e", "f"]) await finish(owner);
+  for (const owner of ["g", "h"]) await finish(owner);
+  await Promise.all(pending);
+  assert.equal(running.size, 0);
 });
 
 test("a second remote title waits while a foreground stream uses the owner's second slot", async () => {

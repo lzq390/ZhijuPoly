@@ -391,6 +391,54 @@ def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action,
 
 
 @pytest.mark.parametrize("entitled", [True, False])
+def test_property_query_frees_the_rf_place_before_its_database_search(setup, monkeypatch, entitled):
+    from contextlib import contextmanager
+    from uuid import uuid4
+    from app import task_control
+    from app.routers import predict, query
+    from app.services import prediction_queue as rf, predictor
+    from test_entitlement_http import OTHER
+
+    app, repo = setup
+    if not entitled:
+        monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED")
+    login = str(uuid4())
+    queue = rf.PredictionQueue(1, 2, workers=1)
+    searched = []
+
+    @app.middleware("http")
+    async def test_login(request, call_next):
+        request.state.auth_token = "test"
+        return await call_next(request)
+
+    @contextmanager
+    def connect(_dsn):
+        # Another owner starts at once while this request still searches.
+        other = queue.register(OTHER)
+        searched.append((other.state, OWNER in queue._owners))
+        queue.release(other)
+        yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+
+    app.state.settings = SimpleNamespace(model_enabled=True, model_dir_path=None,
+        structured_data_backend="postgres", app_postgres_dsn="offline")
+    app.state.auth = SimpleNamespace(resolve=lambda token: {
+        "session_id": login, "user_id": OWNER, "must_change_password": False
+    } if token == "test" else None)
+    app.state.postgres_connection_factory = connect
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(task_control, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predict, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predictor, "_predict_unbounded", lambda smiles, properties, *a, **k: {properties[0]: 0.0})
+    app.include_router(query.router)
+    with user_context(Identity(OWNER, login)), TestClient(app) as client:
+        response = client.post("/api/v1/query/smiles", headers={"Idempotency-Key": "offline-query-place"},
+            json={"smiles": "CC", "match_mode": "property", "property_name": "Glass transition temperature"})
+    assert response.status_code == 200
+    assert searched == [("running", True)]
+    assert not queue._owners and queue._running == 0
+
+
+@pytest.mark.parametrize("entitled", [True, False])
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("logout", [True, False])
 def test_property_query_waits_before_claim_and_rechecks_login(setup, monkeypatch, entitled, split, logout):

@@ -73,11 +73,10 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
     if (!owner || !id || !Number.isSafeInteger(expires) || signal.aborted || expires <= Date.now())
       throw refused(401, "model_queue_expired");
     if (requests.has(id)) throw refused(409, "model_request_already_queued");
-    if (typeof capacity === "function") {
-      const requested = streamLimit();
-      if (requests.size && requested !== slots) throw refused(503, "model_capacity_changed_while_busy");
-      slots = requested;
-    }
+    // A new tier applies at once. A higher one dispatches waiting work below;
+    // after a lower one, running streams finish and dispatch() admits no more
+    // until fewer than the new limit are active.
+    if (typeof capacity === "function") slots = streamLimit();
     let state = owners.get(owner);
     if (!state && owners.size >= maxOwners) throw refused(429, "model_queue_full");
     if (!state) {

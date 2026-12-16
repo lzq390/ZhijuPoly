@@ -128,11 +128,10 @@ class ModelLedger:
                 (owner,),
             ).fetchone()
             if self.capacity_file:
-                # The same transaction lock serializes both quota checks and idle capacity changes.
-                streams = deepseek_streams(self.capacity_file)
-                if limits["active"] and streams != self.global_streams:
-                    raise HTTPException(503, "Cannot change model stream capacity during inference")
-                self.global_streams = streams
+                # A new tier applies at once under the same transaction lock. After a
+                # lower one, admitted streams finish and the count below admits no
+                # new stream until fewer than the new limit are reserved.
+                self.global_streams = deepseek_streams(self.capacity_file)
             used = self.totals(conn, owner)
             if (
                 sum(used.values()) + input_tokens + max_output > self.budget
