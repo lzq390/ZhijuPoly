@@ -55,7 +55,7 @@ def test_real_login_delegation_scope_replay_expiration_and_logout(monkeypatch, t
     # Separate E2E exercises the six real routes, workers and entitlement accounting.
     retire_before_delivery = asyncio.Event()
 
-    def install_probe(app):
+    def install_probe(app, *, admission_timer=None):
         @app.post("/api/v1/conditional-generation/polytao/jobs")
         @app.post("/api/v1/predict")
         async def predict(request: Request):
