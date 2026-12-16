@@ -160,8 +160,15 @@ def test_deepseek_capacity_change_applies_while_streams_are_reserved(ledger, tmp
     assert trial.global_streams == 3
     settle(first[2])
     settle(reserve(actor()))
-    for row in later:
-        settle(row)
+    # An unreadable tier refuses new admissions but never blocks settlement.
+    path.write_text("4")
+    with pytest.raises(HTTPException) as exc:
+        reserve(actor())
+    assert exc.value.status_code == 503
+    settle(later[0])
+    path.write_text("3")
+    settle(reserve(actor()))
+    settle(later[1])
 
 
 def test_deepseek_trial_budget_requires_twenty(ledger, monkeypatch, tmp_path):

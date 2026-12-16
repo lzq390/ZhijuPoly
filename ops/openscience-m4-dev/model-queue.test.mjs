@@ -118,45 +118,180 @@ test("each remote capacity tier bounds a 20-owner wave and each owner stays with
   }
 });
 
-test("a remote capacity change applies to new admissions while streams are running", async () => {
-  let limit = 3;
-  const queue = localModelQueue(20, () => limit, 2);
-  const running = new Map();
-  const pending = [];
-  const join = owner => pending.push(enter(queue, owner, owner).then(done => running.set(owner, done)));
-  const finish = async owner => {
-    running.get(owner)();
-    running.delete(owner);
-    await Promise.resolve();
-    await Promise.resolve();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Records every dispatched stream. Nothing below submits a request to apply a tier.
+function tracked(queue) {
+  const running = new Map(), outcomes = new Map(), controllers = new Map();
+  return {
+    running,
+    outcomes,
+    join(owner, id, background = false) {
+      const controller = new AbortController();
+      controllers.set(id, controller);
+      outcomes.set(id, enter(queue, owner, id, {background, controller})
+        .then(done => { running.set(id, done); return "ran"; }, error => error));
+    },
+    abort: id => controllers.get(id).abort(),
+    async finish(id) {
+      const done = running.get(id);
+      running.delete(id);
+      done();
+      await sleep(0);
+    },
   };
-  for (const owner of ["a", "b", "c", "d", "e", "f"]) join(owner);
-  await Promise.resolve();
-  assert.deepEqual([...running.keys()], ["a", "b", "c"]);
+}
 
-  // Raising the tier lets the next admission dispatch waiting owners at once.
-  limit = 5;
-  join("g");
-  await Promise.resolve();
-  assert.equal(queue.streams(), 5);
-  assert.deepEqual([...running.keys()], ["a", "b", "c", "d", "e"]);
-
-  // Lowering it never interrupts a stream, and no new one starts until fewer
-  // than three are active.
+test("a lower tier admits nothing new until fewer than the new limit are active", async () => {
+  let limit = 5;
+  const queue = localModelQueue(20, () => limit, 2, {capacityPollMs:10});
+  const q = tracked(queue);
+  for (const owner of "abcdefgh") q.join(owner, owner);
+  await sleep(0);
+  assert.deepEqual([...q.running.keys()], [..."abcde"]);
   limit = 3;
-  join("h");
-  await Promise.resolve();
-  assert.equal(queue.streams(), 3);
-  await finish("a");
-  await finish("b");
-  assert.equal(running.size, 3);
-  assert.ok(!running.has("f"));
-  await finish("c");
-  assert.deepEqual([...running.keys()], ["d", "e", "f"]);
-  for (const owner of ["d", "e", "f"]) await finish(owner);
-  for (const owner of ["g", "h"]) await finish(owner);
+  await q.finish("a");
+  await sleep(30);
+  assert.deepEqual([...q.running.keys()], [..."bcde"]);
+  await q.finish("b");
+  await sleep(30);
+  assert.deepEqual([...q.running.keys()], [..."cde"]);
+  await q.finish("c");
+  assert.deepEqual([...q.running.keys()], [..."def"]);
+  await sleep(30);
+  assert.equal(q.running.size, 3);
+  while (q.running.size) await q.finish(q.running.keys().next().value);
+  assert.deepEqual(new Set(await Promise.all(q.outcomes.values())), new Set(["ran"]));
+});
+
+test("a higher tier fills waiting streams without a new request or a finished stream", async () => {
+  for (const pollMs of [10, undefined]) {
+    let limit = 3;
+    const queue = localModelQueue(20, () => limit, 2, pollMs ? {capacityPollMs:pollMs} : {});
+    const q = tracked(queue);
+    for (const owner of "abcdef") q.join(owner, owner);
+    await sleep(0);
+    assert.equal(q.running.size, 3);
+    limit = 5;
+    // The default bounded poll applies a new tier within a quarter second.
+    await sleep(pollMs ? 40 : 300);
+    assert.equal(queue.streams(), 5);
+    assert.deepEqual([...q.running.keys()], [..."abcde"]);
+    while (q.running.size) await q.finish(q.running.keys().next().value);
+    await Promise.all(q.outcomes.values());
+  }
+});
+
+test("tiers 20, 30 and 20 keep owner, foreground, title and cancel rules with no new request", async () => {
+  let slots = 20;
+  const queue = localModelQueue(20, () => slots, 2, {backgroundDelayMs:15, capacityPollMs:10});
+  const q = tracked(queue);
+  const owners = Array.from({length:20}, (_, i) => String(i));
+  const titles = () => [...q.running.keys()].filter(id => id.startsWith("t"));
+  for (const owner of owners) q.join(owner, "t" + owner, true);
+  for (const owner of owners) q.join(owner, "a" + owner);
+  await sleep(40);
+  assert.equal(q.running.size, 20);
+  assert.equal(titles().length, 0);
+
+  // At 30 streams, ten titles start beside the twenty answers.
+  slots = 30;
+  await sleep(40);
+  assert.equal(queue.streams(), 30);
+  assert.equal(q.running.size, 30);
+  assert.equal(titles().length, 10);
+  const busy = owners.find(owner => q.running.has("t" + owner));
+  assert.throws(() => enter(queue, busy, "extra"), error => error.status === 429);
+  const waiting = owners.filter(owner => !q.running.has("t" + owner));
+  const cancelled = "t" + waiting.pop();
+  q.abort(cancelled);
+  assert.equal((await q.outcomes.get(cancelled)).status, 401);
+
+  // Back at 20, running streams go on and nothing starts at 25 or 20 active.
+  slots = 20;
+  for (const owner of owners.slice(0, 5)) await q.finish("a" + owner);
+  await sleep(30);
+  assert.equal(q.running.size, 25);
+  for (const owner of owners.slice(5, 11)) await q.finish("a" + owner);
+  await sleep(30);
+  // 19 active, but ten titles exceed the title share of five at 20 streams.
+  assert.equal(q.running.size, 19);
+  assert.equal(titles().length, 10);
+  // A new answer still starts at once.
+  q.join(owners[0], "b0");
+  await sleep(0);
+  assert.ok(q.running.has("b0"));
+  const before = new Set(titles());
+  for (const id of [...before].slice(0, 5)) await q.finish(id);
+  await sleep(30);
+  assert.equal(titles().length, 5);
+  assert.ok(titles().every(id => before.has(id)));
+  await q.finish(titles()[0]);
+  await sleep(30);
+  assert.equal(titles().length, 5);
+  assert.ok(titles().some(id => !before.has(id)));
+  while (q.running.size) await q.finish(q.running.keys().next().value);
+  const outcomes = await Promise.all(q.outcomes.values());
+  assert.equal(outcomes.filter(outcome => outcome === "ran").length, 40);
+});
+
+test("an unreadable tier refuses new requests and starts nothing until it recovers", async () => {
+  let limit = 3;
+  const queue = localModelQueue(20, () => {
+    if (limit === null) throw Object.assign(Error("model_capacity_unavailable"), {status:503});
+    return limit;
+  }, 2, {capacityPollMs:10});
+  const q = tracked(queue);
+  for (const owner of "abcde") q.join(owner, owner);
+  await sleep(0);
+  assert.equal(q.running.size, 3);
+  limit = null;
+  assert.throws(() => enter(queue, "x", "x"), error => error.status === 503);
+  // Neither a finished stream nor the timer may throw or admit.
+  await q.finish("a");
+  await sleep(30);
+  assert.deepEqual([...q.running.keys()], [..."bc"]);
+  limit = 5;
+  await sleep(30);
+  assert.deepEqual([...q.running.keys()], [..."bcde"]);
+  while (q.running.size) await q.finish(q.running.keys().next().value);
+  await Promise.all(q.outcomes.values());
+});
+
+test("queue and ledger share each tier without extra refusals", async () => {
+  let limit = 5;
+  const reserved = new Set(), refusals = [];
+  // Mirrors ModelLedger.reserve: it reads the same tier and counts open reservations.
+  const ledger = id => {
+    if (reserved.size >= limit) refusals.push([id, reserved.size, limit]);
+    else reserved.add(id);
+  };
+  const queue = localModelQueue(20, () => limit, 2, {capacityPollMs:10});
+  const running = new Map(), pending = [];
+  for (const owner of "abcdefghij")
+    pending.push(enter(queue, owner, owner).then(done => { ledger(owner); running.set(owner, done); }));
+  const finish = async () => {
+    const [id, done] = running.entries().next().value;
+    running.delete(id);
+    reserved.delete(id);
+    done();
+    await sleep(15);
+  };
+  await sleep(0);
+  let started = 5;
+  for (const [tier, finished] of [[3, 3], [5, 1], [3, 2], [5, 0]]) {
+    const left = running.size - finished;
+    limit = tier;
+    for (let n = 0; n < finished; n++) await finish();
+    await sleep(30);
+    // A lower tier never refills above itself; a higher one fills up to it.
+    const expected = Math.min(left + 10 - started, Math.max(left, tier));
+    assert.equal(running.size, expected);
+    started += expected - left;
+  }
+  while (running.size) await finish();
   await Promise.all(pending);
-  assert.equal(running.size, 0);
+  assert.deepEqual(refusals, []);
 });
 
 test("a second remote title waits while a foreground stream uses the owner's second slot", async () => {

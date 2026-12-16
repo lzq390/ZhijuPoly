@@ -1,11 +1,15 @@
 // One in-memory queue belongs to one station router. No prompt or credential is stored here.
 const refused = (status, message) => Object.assign(new Error(message), { status });
 
-export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgroundDelayMs = 0 } = {}) {
+export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
+                                { backgroundDelayMs = 0, capacityPollMs = 250 } = {}) {
   if (!Number.isInteger(maxOwners) || maxOwners < 1 || ![1, 2].includes(perOwner))
     throw Error("Invalid local model capacity");
   if (!Number.isSafeInteger(backgroundDelayMs) || backgroundDelayMs < 0 || backgroundDelayMs > 60000)
     throw Error("Invalid background delay");
+  if (!Number.isSafeInteger(capacityPollMs) || capacityPollMs < 10 || capacityPollMs > 60000)
+    throw Error("Invalid capacity poll interval");
+  const dynamic = typeof capacity === "function";
   function streamLimit() {
     const limit = typeof capacity === "function" ? capacity() : capacity;
     if (!Number.isInteger(limit) || limit < 1 || limit > maxOwners * perOwner)
@@ -17,7 +21,31 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
   let slots = streamLimit(),
     active = 0,
     activeBackground = 0,
-    foregroundRun = 0;
+    foregroundRun = 0,
+    poll;
+
+  // Read the tier before every dispatch, not only when a request arrives. An
+  // unreadable tier admits nothing until it recovers; running streams go on.
+  function refresh() {
+    if (!dynamic) return true;
+    try {
+      slots = streamLimit();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // While work waits, a bounded timer applies a higher or recovered tier
+  // without waiting for a new request or a finished stream. It stops once
+  // nothing waits.
+  function watch() {
+    if (!dynamic || poll || ![...owners.values()].some(state => state.waiting.length)) return;
+    poll = setTimeout(() => {
+      poll = undefined;
+      dispatch();
+    }, capacityPollMs).unref();
+  }
 
   function available(background) {
     if (background && backgroundDelayMs) {
@@ -36,9 +64,11 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
   }
 
   function dispatch() {
-    while (active < slots) {
+    // After a lower tier, no stream starts until fewer than the new limit are active.
+    const usable = refresh();
+    while (usable && active < slots) {
       const selected = (foregroundRun >= maxOwners && available(true)) || available(false) || available(true);
-      if (!selected) return;
+      if (!selected) break;
       const [owner, state, index] = selected;
       const [job] = state.waiting.splice(index, 1);
       job.clear();
@@ -67,16 +97,15 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1, { backgro
         dispatch();
       });
     }
+    watch();
   }
 
   function acquire(owner, id, background, signal, expires) {
     if (!owner || !id || !Number.isSafeInteger(expires) || signal.aborted || expires <= Date.now())
       throw refused(401, "model_queue_expired");
     if (requests.has(id)) throw refused(409, "model_request_already_queued");
-    // A new tier applies at once. A higher one dispatches waiting work below;
-    // after a lower one, running streams finish and dispatch() admits no more
-    // until fewer than the new limit are active.
-    if (typeof capacity === "function") slots = streamLimit();
+    // Refuse a new request while the tier is unreadable. dispatch() rereads it.
+    if (dynamic) slots = streamLimit();
     let state = owners.get(owner);
     if (!state && owners.size >= maxOwners) throw refused(429, "model_queue_full");
     if (!state) {
