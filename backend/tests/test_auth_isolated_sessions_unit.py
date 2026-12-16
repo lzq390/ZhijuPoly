@@ -329,3 +329,49 @@ def test_twenty_private_requests_share_only_the_schema_check_and_retry_after_fai
             assert (await fetch("2")).json()["owner"]==users["2"]
             assert len(resolutions)==42 and len(schema_checks)==2
     asyncio.run(exercise())
+
+
+def test_schema_preflight_wakes_other_event_loops_and_survives_follower_cancellation():
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.auth.middleware import AuthenticationMiddleware
+
+    entered, release = Event(), Event()
+    checks = []
+
+    def schema():
+        checks.append(1)
+        entered.set()
+        assert release.wait(5)
+
+    middleware = AuthenticationMiddleware(FastAPI(), SimpleNamespace(assert_application_ready=schema))
+
+    async def follow():
+        cancelled = asyncio.create_task(middleware._ensure_application_ready())
+        waiting = asyncio.create_task(middleware._ensure_application_ready())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        # Wake the leader only after both waiters have subscribed on this loop.
+        # A timer must not be what wakes the loop to complete the request.
+        overdue = Event()
+        watchdog = asyncio.get_running_loop().call_later(3, overdue.set)
+        try:
+            release.set()
+            done, _ = await asyncio.wait({waiting}, timeout=3)
+            assert waiting in done and not overdue.is_set()
+            await waiting
+        finally:
+            watchdog.cancel()
+
+    with ThreadPoolExecutor(1) as pool:
+        leader = pool.submit(asyncio.run, middleware._ensure_application_ready())
+        try:
+            assert entered.wait(3)
+            asyncio.run(follow(), debug=False)
+            leader.result(timeout=3)
+        finally:
+            release.set()
+    assert len(checks) == 1
