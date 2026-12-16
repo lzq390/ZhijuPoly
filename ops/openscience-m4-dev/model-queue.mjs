@@ -116,12 +116,12 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
         return Promise.reject(refused(401, "model_queue_expired"));
       }
       leave();
-      return wait(owner, state, job, {front:true, delayMs});
+      return wait(owner, state, job, delayMs);
     };
     return release;
   }
 
-  function wait(owner, state, job, { front = false, delayMs = 0 } = {}) {
+  function wait(owner, state, job, delayMs) {
     return new Promise((resolve, reject) => {
       let wake;
       job.resolve = resolve;
@@ -148,8 +148,10 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
         job.signal.removeEventListener("abort", cancel);
       };
       job.signal.addEventListener("abort", cancel, { once: true });
-      if (front) state.waiting.unshift(job);
-      else state.waiting.push(job);
+      // Two streams may be refused in either order. Keep the owner's original
+      // arrival order across retries. available() still filters by priority and backoff.
+      state.waiting.push(job);
+      state.waiting.sort((a, b) => a.order - b.order);
       dispatch();
     });
   }
@@ -163,7 +165,7 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
     let state = owners.get(owner);
     if (!state && owners.size >= maxOwners) throw refused(429, "model_queue_full");
     if (!state) {
-      state = { active: new Set(), waiting: [] };
+      state = { active: new Set(), waiting: [], nextOrder: 0 };
       owners.set(owner, state);
     }
     const count = state.active.size + state.waiting.length;
@@ -173,8 +175,8 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
     if (count >= 2 && (background || count > 2 || !titlesOnly || state.waiting.some(job => !job.background)))
       throw Object.assign(refused(429, "model_owner_queue_full"), {owner_jobs: count});
     requests.add(id);
-    return wait(owner, state, { id, background, expires, signal },
-      { delayMs: background ? backgroundDelayMs : 0 });
+    return wait(owner, state, { id, background, expires, signal, order: state.nextOrder++ },
+      background ? backgroundDelayMs : 0);
   }
   acquire.streams = () => slots;
   return acquire;

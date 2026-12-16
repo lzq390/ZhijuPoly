@@ -371,6 +371,32 @@ test("a requeued call gives back only its stream and keeps its ID, owner place a
   (await enter(queue, "X", "x2"))();
 });
 
+for (const refusals of [["first", "second"], ["second", "first"]]) {
+  test(`two retries for one owner keep arrival order when refused ${refusals.join(" then ")}`, async () => {
+    let limit = 5;
+    const queue = localModelQueue(20, () => limit, 2);
+    const [a, b, c] = await Promise.all(["A", "B", "C"].map(owner => enter(queue, owner, owner)));
+    const first = await enter(queue, "F", "first");
+    const second = await enter(queue, "F", "second");
+    const grants = { first, second };
+    limit = 3;
+    const resumed = [];
+    const pending = refusals.map(id => grants[id].requeue(10).then(release => resumed.push({id, release})));
+    // Both backoffs finish while A, B and C still occupy the lower tier.
+    await sleep(30);
+    assert.equal(resumed.length, 0);
+    a();
+    await Promise.resolve();
+    assert.deepEqual(resumed.map(call => call.id), ["first"]);
+    resumed[0].release();
+    await Promise.all(pending);
+    assert.deepEqual(resumed.map(call => call.id), ["first", "second"]);
+    resumed[1].release();
+    b();
+    c();
+  });
+}
+
 for (const ending of ["abort", "expiry", "aborted before"]) {
   test(`a requeued call ${ending === "aborted before" ? "already aborted" : "ending by " + ending} frees its owner place`, async () => {
     const queue = localModelQueue(20, () => 2, 2, {capacityPollMs:10});
