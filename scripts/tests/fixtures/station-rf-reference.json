@@ -1,0 +1,79 @@
+{
+  "runtime_image": "sha256:886fc49f0ad7a4a4922e9f820886a9b0f7e76829f6dfbc84a41b02fbd9a68961",
+  "asset_release": "0588cc6a9acd50efbcba49850bbea79ab44fa1752fa530b8537ccb21753ebc9b",
+  "weights_sha256": {
+    "rf_O2 Permeability Barrer_exp.pkl": "1a6e817a778b64024ca775c33812d1c5793b7c9dca3f355972dcc0b4bcbf3a68",
+    "rf_Thermal decomposition temperature_exp.pkl": "dbe64d222f7410ef12880e6dcabc1a8d490fc5791e5b94e5b86f545708a88763",
+    "rf_Co2 Permeability Barrer_exp.pkl": "8302ca43066a8d8ade0eedfd11662dd06dcccca89f71efdbc4febdb030708fec",
+    "rf_Tensile stress strength at break_exp.pkl": "9521d371fe7959442ef3c5327dbbec2eb984baae6fd3389c4e823976bd12d691",
+    "rf_Glass transition temperature_exp.pkl": "f8a207538832b1d1ecdf80cc380194dcf8f92d13d2381042022170c217559df2",
+    "rf_Elongation at break_exp.pkl": "ddaeb786b4f0acfb0c99de1905343af9ce8997ed65fd5ec3f0857f66ecf59600",
+    "rf_H2 Permeability Barrer_exp.pkl": "3fbcf58cd486dc4f02a548ea814cd899760f5a8c764a2b2578b7a17d0e18c8d0",
+    "rf_Melting temperature_exp.pkl": "e7ed96656fea6ddccfd7ce2aea4f061c5131b87fe590f4293b5f97d30fd32d1f",
+    "rf_Thermal decomposition weight loss_exp.pkl": "dda7514b8fe54bcac4db676fe78e5159751f20f17dd0e89820729b4477ace1de"
+  },
+  "original_single": {
+    "CCC": 80.71878666666669,
+    "CCO": 82.84145333333335,
+    "CCCC": 80.37208666666669,
+    "CCOC": 76.37422000000001,
+    "CCCO": 77.28625333333333
+  },
+  "oligomer_nine": {
+    "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC": {
+      "Glass transition temperature": 75.46383333333334,
+      "Melting temperature": 210.06266666666667,
+      "Thermal decomposition temperature": 402.88953333333336,
+      "Thermal decomposition weight loss": 21.419319999999995,
+      "Elongation at break": 48.468300000000006,
+      "Tensile stress strength at break": 0.04965390000000002,
+      "O2 Permeability Barrer": 1240.6865801435972,
+      "Co2 Permeability Barrer": 3306.343599103903,
+      "H2 Permeability Barrer": 3548.683200167725
+    },
+    "CCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCOCCO": {
+      "Glass transition temperature": 69.10529333333336,
+      "Melting temperature": 220.04529999999994,
+      "Thermal decomposition temperature": 361.19478333333336,
+      "Thermal decomposition weight loss": 16.843719999999994,
+      "Elongation at break": 75.75720000000003,
+      "Tensile stress strength at break": 0.05367700000000012,
+      "O2 Permeability Barrer": 1016.6799803699296,
+      "Co2 Permeability Barrer": 2281.0895991215825,
+      "H2 Permeability Barrer": 2504.5592001522814
+    },
+    "CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)CC(C)": {
+      "Glass transition temperature": 77.93637333333332,
+      "Melting temperature": 214.50363333333334,
+      "Thermal decomposition temperature": 428.41223333333335,
+      "Thermal decomposition weight loss": 23.444940000000003,
+      "Elongation at break": 45.05299999999999,
+      "Tensile stress strength at break": 0.04910700000000001,
+      "O2 Permeability Barrer": 2695.615240265001,
+      "Co2 Permeability Barrer": 7307.716196810549,
+      "H2 Permeability Barrer": 5668.460200610167
+    },
+    "COCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCOCO": {
+      "Glass transition temperature": 75.07758333333334,
+      "Melting temperature": 236.39933333333326,
+      "Thermal decomposition temperature": 355.3408666666668,
+      "Thermal decomposition weight loss": 16.010259999999995,
+      "Elongation at break": 62.7612,
+      "Tensile stress strength at break": 0.054846700000000095,
+      "O2 Permeability Barrer": 745.0593002377575,
+      "Co2 Permeability Barrer": 1823.3309993613195,
+      "H2 Permeability Barrer": 2449.563000476943
+    },
+    "CC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)CCC(C)C": {
+      "Glass transition temperature": 78.46797333333333,
+      "Melting temperature": 216.37163333333334,
+      "Thermal decomposition temperature": 426.5382333333333,
+      "Thermal decomposition weight loss": 23.25944,
+      "Elongation at break": 45.053,
+      "Tensile stress strength at break": 0.049145000000000015,
+      "O2 Permeability Barrer": 2577.7478404167896,
+      "Co2 Permeability Barrer": 6578.381597375487,
+      "H2 Permeability Barrer": 5458.147000663725
+    }
+  }
+}

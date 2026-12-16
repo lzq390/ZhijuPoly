@@ -9,6 +9,12 @@ export type ModuleNavigationRequest = {
   href: string;
   kind?: "module" | "command";
   source?: "navigation" | "state" | "history";
+  /** Start work once the leave guard approves. The disposer discards uncommitted work. */
+  prepare?: () => (() => void) | void;
+  /** A destination already mounted during login can be revealed without a blank intermission. */
+  hasPreparedView?: () => boolean;
+  /** Preserve a newer focus choice made while this triggered navigation was fading. */
+  focusTrigger?: HTMLElement;
 };
 type ModuleTransitionSnapshot = {
   phase: ModulePhase;
@@ -45,7 +51,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   currentModule.current = activeModule;
   const mounted = useRef(true);
   const sequence = useRef(0);
-  const pending = useRef<{ id: number; request: R; approved: boolean; committed: boolean } | null>(null);
+  const pending = useRef<{ id: number; request: R; approved: boolean; committed: boolean; discard?: (() => void) | void } | null>(null);
   const phaseRef = useRef<ModulePhase>("idle");
   // Only AppShell subscribes to visual changes. Running a fade must not render
   // all business pages again at every phase; App renders only on route commits.
@@ -129,6 +135,9 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   }
 
   function finish() {
+    const trigger = pending.current?.request.focusTrigger;
+    if (trigger && document.activeElement !== trigger && document.activeElement !== mainRef.current &&
+        document.activeElement !== document.body) focusOnFinish.current = false;
     stopVisual();
     writeOpacity(1);
     const element = contentRef.current;
@@ -161,11 +170,13 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     try {
       unseenEntry.current = options.current.commit(transaction.request, unseenEntry.current && transaction.request.source !== "history");
     } catch (error) {
+      transaction.discard?.();
       currentModule.current = from;
       console.error("Module navigation could not be committed", error);
       finish();
       return;
     }
+    transaction.discard = undefined; // The committed destination now owns its preparation.
     setCommitRevision((value) => value + 1);
   }
 
@@ -186,9 +197,10 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     if (!element || skipMotion()) { settleWithoutMotion(); return; }
     const id = sequence.current;
     try {
+      const duration = motionDuration(element, pending.current?.request.hasPreparedView?.() ? "control" : token);
       const instance = element.animate([{ opacity: opacity() }, { opacity: to }], {
         id: to === 0 ? "np-module-exit" : "np-module-enter",
-        duration: motionDuration(element, token), easing: motionEasing(element, "module"), fill: "forwards"
+        duration, easing: motionEasing(element, "module"), fill: "forwards"
       });
       animation.current = instance;
       const complete = () => {
@@ -209,7 +221,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       const armFallback = () => {
         if (animation.current !== instance || sequence.current !== id) return;
         window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(complete, motionDuration(element, token) + 80);
+        timer.current = window.setTimeout(complete, duration + 80);
       };
       armFallback();
       // WAAPI can remain pending until the first paint. Its startup delay must
@@ -248,6 +260,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
     const transaction = pending.current;
     if (!transaction) return;
     transaction.approved = true;
+    transaction.discard = transaction.request.prepare?.();
     setExitRevision((value) => value + 1);
     focusOnFinish.current = true;
     if (transaction.request.target.id === currentModule.current) {
@@ -298,6 +311,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       sequence.current += 1;
       cancelGuard.current?.();
       cancelGuard.current = null;
+      pending.current?.discard?.();
       pending.current = null;
       focusOnFinish.current = false;
       restore();
@@ -326,7 +340,9 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
           selectedCurrentModule();
           return;
         }
+        previous.discard?.();
         previous.request = request;
+        previous.discard = previous.approved ? request.prepare?.() : undefined;
         setPendingTarget(request.target);
         return;
       }
@@ -366,6 +382,12 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
   const phase = snapshot.current.phase;
   useLayoutEffect(() => {
     if (phase !== "blank" || !pending.current?.committed) return;
+    if (pending.current.request.hasPreparedView?.()) {
+      // The resident document is mounted. Start the reveal at this route's
+      // layout commit while the normal per-entry gate still owns visibility.
+      enter();
+      return;
+    }
     const id = sequence.current;
     let gapFrame: number | undefined;
     let gapTimer: number | undefined;
@@ -409,6 +431,7 @@ export function useModuleTransition<R extends ModuleNavigationRequest>({ activeM
       document.removeEventListener("visibilitychange", visibility);
       cancelGuard.current?.();
       cancelGuard.current = null;
+      pending.current?.discard?.();
       pending.current = null;
       window.clearTimeout(feedbackTimer.current);
       stopVisual();

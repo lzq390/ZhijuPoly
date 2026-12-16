@@ -1,0 +1,3340 @@
+{
+  "base": "4a221f1",
+  "unit": "ms",
+  "owners": 20,
+  "numeric_workers": 8,
+  "max_admitted": 20,
+  "extension": "independent ext4, PG160, no model calls",
+  "quantile": "nearest rank P95, arithmetic median of central pair",
+  "independent": {
+    "base-8": {
+      "sha256": "bcd529a55ca56923efe440cc77223d286b1b34b29be012b8157026cda51b13d7",
+      "p95_ms": {
+        "ms": 5846.86,
+        "outside_ms": 1656.879,
+        "queue_wait_ms": 2498.198,
+        "combined_wait_ms": 2498.282,
+        "time_to_first_compute_ms": 3320.728,
+        "pre_compute_ms": 1224.792,
+        "dispatch_hold_ms": 1661.219,
+        "dispatch_auth_ms": 831.605,
+        "start_auth_ms": 618.868,
+        "authorization_ms": 1009.972,
+        "other_pre_compute_ms": 239.571,
+        "first_compute_queue_ms": 0.02,
+        "compute_queue_ms": 0.095,
+        "feature_slot_ms": 461.053,
+        "forest_slot_ms": 250.743,
+        "compute_slot_ms": 693.299,
+        "metering_ms": 441.935,
+        "occupied_ms": 2236.885,
+        "execution_ms": 1478.916
+      },
+      "n": 20,
+      "http_median": 4625.66,
+      "total_renew": 0,
+      "max_renew": 0,
+      "renewed_requests": 0,
+      "check_p95_ms": {
+        "connection_ms": 33.151,
+        "catalog_ms": 781.883,
+        "select_to_commit_ms": 40.098
+      },
+      "service_groups": 16
+    },
+    "early-8": {
+      "sha256": "ce57ab1e0c996bbb864ed604e1414888abee387e87346da69b11234456bd5be2",
+      "p95_ms": {
+        "ms": 4994.0,
+        "outside_ms": 1648.121,
+        "queue_wait_ms": 1218.943,
+        "combined_wait_ms": 1222.562,
+        "time_to_first_compute_ms": 2703.372,
+        "pre_compute_ms": 1991.003,
+        "dispatch_hold_ms": 1991.141,
+        "dispatch_auth_ms": 477.18,
+        "start_auth_ms": 1414.477,
+        "authorization_ms": 1687.998,
+        "other_pre_compute_ms": 268.996,
+        "first_compute_queue_ms": 66.118,
+        "compute_queue_ms": 278.425,
+        "feature_slot_ms": 706.064,
+        "forest_slot_ms": 267.426,
+        "compute_slot_ms": 954.583,
+        "metering_ms": 538.767,
+        "occupied_ms": 2772.741,
+        "execution_ms": 2277.569
+      },
+      "n": 20,
+      "http_median": 4261.745,
+      "total_renew": 5,
+      "max_renew": 2,
+      "renewed_requests": 3,
+      "check_p95_ms": {
+        "connection_ms": 21.062,
+        "catalog_ms": 740.947,
+        "select_to_commit_ms": 42.276
+      },
+      "service_groups": 13
+    },
+    "late-10": {
+      "sha256": "6db54758f102bcc9ed7e90ce755db95de631cb20371250326fe8cc8ac9f19c4b",
+      "p95_ms": {
+        "ms": 5082.07,
+        "outside_ms": 1602.272,
+        "queue_wait_ms": 1410.699,
+        "combined_wait_ms": 1410.754,
+        "time_to_first_compute_ms": 2535.235,
+        "pre_compute_ms": 1321.535,
+        "dispatch_hold_ms": 1768.162,
+        "dispatch_auth_ms": 944.839,
+        "start_auth_ms": 722.431,
+        "authorization_ms": 1136.419,
+        "other_pre_compute_ms": 282.553,
+        "first_compute_queue_ms": 181.617,
+        "compute_queue_ms": 181.675,
+        "feature_slot_ms": 536.614,
+        "forest_slot_ms": 281.748,
+        "compute_slot_ms": 806.34,
+        "metering_ms": 587.274,
+        "occupied_ms": 2489.554,
+        "execution_ms": 1804.809
+      },
+      "n": 20,
+      "http_median": 4040.21,
+      "total_renew": 3,
+      "max_renew": 1,
+      "renewed_requests": 3,
+      "check_p95_ms": {
+        "connection_ms": 253.232,
+        "catalog_ms": 717.751,
+        "select_to_commit_ms": 30.097
+      },
+      "service_groups": 14
+    },
+    "late-12": {
+      "sha256": "59da29525e1e48b5e74531db534d1ca29755918e213e48fd2144e4ad61853e2a",
+      "p95_ms": {
+        "ms": 4809.7,
+        "outside_ms": 1606.197,
+        "queue_wait_ms": 1257.04,
+        "combined_wait_ms": 1271.453,
+        "time_to_first_compute_ms": 2541.285,
+        "pre_compute_ms": 1567.187,
+        "dispatch_hold_ms": 1999.157,
+        "dispatch_auth_ms": 750.574,
+        "start_auth_ms": 807.016,
+        "authorization_ms": 1448.126,
+        "other_pre_compute_ms": 266.758,
+        "first_compute_queue_ms": 151.053,
+        "compute_queue_ms": 151.119,
+        "feature_slot_ms": 499.699,
+        "forest_slot_ms": 249.533,
+        "compute_slot_ms": 740.608,
+        "metering_ms": 545.215,
+        "occupied_ms": 2669.352,
+        "execution_ms": 2067.164
+      },
+      "n": 20,
+      "http_median": 3997.505,
+      "total_renew": 7,
+      "max_renew": 2,
+      "renewed_requests": 5,
+      "check_p95_ms": {
+        "connection_ms": 236.261,
+        "catalog_ms": 708.782,
+        "select_to_commit_ms": 33.899
+      },
+      "service_groups": 14
+    },
+    "early-12": {
+      "sha256": "ff0e58a617a192cb90fb4eac21dfacd1ff1efe1aa0c92fb741daa89cdd26e047",
+      "p95_ms": {
+        "ms": 4718.57,
+        "outside_ms": 1663.413,
+        "queue_wait_ms": 742.49,
+        "combined_wait_ms": 742.567,
+        "time_to_first_compute_ms": 2274.783,
+        "pre_compute_ms": 1933.422,
+        "dispatch_hold_ms": 1933.599,
+        "dispatch_auth_ms": 655.974,
+        "start_auth_ms": 1107.919,
+        "authorization_ms": 1581.295,
+        "other_pre_compute_ms": 192.294,
+        "first_compute_queue_ms": 189.113,
+        "compute_queue_ms": 196.825,
+        "feature_slot_ms": 538.78,
+        "forest_slot_ms": 236.24,
+        "compute_slot_ms": 768.387,
+        "metering_ms": 408.526,
+        "occupied_ms": 2730.673,
+        "execution_ms": 2105.274
+      },
+      "n": 20,
+      "http_median": 4025.69,
+      "total_renew": 8,
+      "max_renew": 3,
+      "renewed_requests": 6,
+      "check_p95_ms": {
+        "connection_ms": 216.502,
+        "catalog_ms": 743.343,
+        "select_to_commit_ms": 34.756
+      },
+      "service_groups": 15
+    },
+    "early-12-warm": {
+      "sha256": "04f0c5d035b0341d9ae27c50803a6e23b930145bf961d211112a24c2bd76bb9e",
+      "p95_ms": {
+        "ms": 4047.49,
+        "outside_ms": 801.865,
+        "queue_wait_ms": 768.03,
+        "combined_wait_ms": 777.074,
+        "time_to_first_compute_ms": 2494.661,
+        "pre_compute_ms": 1964.712,
+        "dispatch_hold_ms": 1964.902,
+        "dispatch_auth_ms": 744.847,
+        "start_auth_ms": 1254.003,
+        "authorization_ms": 1598.634,
+        "other_pre_compute_ms": 225.585,
+        "first_compute_queue_ms": 217.934,
+        "compute_queue_ms": 217.992,
+        "feature_slot_ms": 604.076,
+        "forest_slot_ms": 244.673,
+        "compute_slot_ms": 824.31,
+        "metering_ms": 445.018,
+        "occupied_ms": 2955.673,
+        "execution_ms": 2155.62
+      },
+      "n": 20,
+      "http_median": 3065.215,
+      "total_renew": 6,
+      "max_renew": 2,
+      "renewed_requests": 4,
+      "check_p95_ms": {
+        "connection_ms": 253.691,
+        "catalog_ms": 609.585,
+        "select_to_commit_ms": 38.127
+      },
+      "service_groups": 13
+    },
+    "late-16": {
+      "sha256": "ff36720346a146fb3aafde15c206d6f6e5fead6d25b67f1b29dc4cb75f25b953",
+      "p95_ms": {
+        "ms": 5093.96,
+        "outside_ms": 1633.889,
+        "queue_wait_ms": 1393.124,
+        "combined_wait_ms": 1393.2,
+        "time_to_first_compute_ms": 2716.377,
+        "pre_compute_ms": 2711.551,
+        "dispatch_hold_ms": 3144.636,
+        "dispatch_auth_ms": 771.497,
+        "start_auth_ms": 1539.626,
+        "authorization_ms": 2274.458,
+        "other_pre_compute_ms": 271.403,
+        "first_compute_queue_ms": 205.733,
+        "compute_queue_ms": 205.812,
+        "feature_slot_ms": 568.246,
+        "forest_slot_ms": 253.882,
+        "compute_slot_ms": 806.709,
+        "metering_ms": 436.682,
+        "occupied_ms": 3503.97,
+        "execution_ms": 2537.377
+      },
+      "n": 20,
+      "http_median": 4317.655,
+      "total_renew": 15,
+      "max_renew": 3,
+      "renewed_requests": 9,
+      "check_p95_ms": {
+        "connection_ms": 299.059,
+        "catalog_ms": 696.098,
+        "select_to_commit_ms": 27.546
+      },
+      "service_groups": 15
+    },
+    "late-16-warm": {
+      "sha256": "42630802516ffe9bb839a50b89ec87877647734916639850e66a4ef9dcf42e15",
+      "p95_ms": {
+        "ms": 4056.7,
+        "outside_ms": 757.322,
+        "queue_wait_ms": 1345.88,
+        "combined_wait_ms": 1352.786,
+        "time_to_first_compute_ms": 2532.013,
+        "pre_compute_ms": 2232.726,
+        "dispatch_hold_ms": 2838.021,
+        "dispatch_auth_ms": 801.759,
+        "start_auth_ms": 1288.195,
+        "authorization_ms": 2044.59,
+        "other_pre_compute_ms": 205.164,
+        "first_compute_queue_ms": 206.158,
+        "compute_queue_ms": 226.165,
+        "feature_slot_ms": 595.182,
+        "forest_slot_ms": 240.903,
+        "compute_slot_ms": 787.001,
+        "metering_ms": 333.136,
+        "occupied_ms": 3172.361,
+        "execution_ms": 2360.099
+      },
+      "n": 20,
+      "http_median": 3394.295,
+      "total_renew": 23,
+      "max_renew": 5,
+      "renewed_requests": 10,
+      "check_p95_ms": {
+        "connection_ms": 357.281,
+        "catalog_ms": 442.847,
+        "select_to_commit_ms": 30.669
+      },
+      "service_groups": 18
+    },
+    "pipe-12-early": {
+      "sha256": "5179e10a79774d8ef0d544f361eed0f5f9f4ec6903e64ac941f9a464093cc70b",
+      "p95_ms": {
+        "ms": 4812.16,
+        "outside_ms": 1581.069,
+        "queue_wait_ms": 743.674,
+        "combined_wait_ms": 772.974,
+        "time_to_first_compute_ms": 2497.529,
+        "pre_compute_ms": 1855.297,
+        "dispatch_hold_ms": 1855.483,
+        "dispatch_auth_ms": 697.263,
+        "start_auth_ms": 1436.162,
+        "authorization_ms": 1725.438,
+        "other_pre_compute_ms": 207.03,
+        "first_compute_queue_ms": 179.687,
+        "compute_queue_ms": 181.358,
+        "feature_slot_ms": 536.362,
+        "forest_slot_ms": 286.022,
+        "compute_slot_ms": 771.055,
+        "metering_ms": 442.054,
+        "occupied_ms": 2749.555,
+        "execution_ms": 2275.889
+      },
+      "n": 20,
+      "http_median": 4124.015,
+      "total_renew": 12,
+      "max_renew": 3,
+      "renewed_requests": 7,
+      "check_p95_ms": {
+        "connection_ms": 286.976,
+        "catalog_ms": 604.521,
+        "select_to_commit_ms": 41.917
+      },
+      "service_groups": 15
+    },
+    "pipe-12-early-warm": {
+      "sha256": "7bdbdaf27c2604bf04518d29ddafe8d63cead15c8cc4c55eda193072583d9e7d",
+      "p95_ms": {
+        "ms": 4047.85,
+        "outside_ms": 818.126,
+        "queue_wait_ms": 668.002,
+        "combined_wait_ms": 707.822,
+        "time_to_first_compute_ms": 2388.642,
+        "pre_compute_ms": 2388.62,
+        "dispatch_hold_ms": 2388.745,
+        "dispatch_auth_ms": 597.403,
+        "start_auth_ms": 1301.705,
+        "authorization_ms": 1960.014,
+        "other_pre_compute_ms": 243.084,
+        "first_compute_queue_ms": 326.693,
+        "compute_queue_ms": 336.577,
+        "feature_slot_ms": 742.627,
+        "forest_slot_ms": 258.661,
+        "compute_slot_ms": 997.053,
+        "metering_ms": 500.485,
+        "occupied_ms": 3280.665,
+        "execution_ms": 2521.033
+      },
+      "n": 20,
+      "http_median": 3386.81,
+      "total_renew": 14,
+      "max_renew": 3,
+      "renewed_requests": 11,
+      "check_p95_ms": {
+        "connection_ms": 192.585,
+        "catalog_ms": 552.33,
+        "select_to_commit_ms": 33.494
+      },
+      "service_groups": 15
+    },
+    "pipe-8-base": {
+      "sha256": "2eeb57bb42387270158f0e00ecaca4fa3593531fd8aebec2122b51427959bf2d",
+      "p95_ms": {
+        "ms": 5413.93,
+        "outside_ms": 1590.671,
+        "queue_wait_ms": 2455.224,
+        "combined_wait_ms": 2455.306,
+        "time_to_first_compute_ms": 3071.355,
+        "pre_compute_ms": 1168.139,
+        "dispatch_hold_ms": 1600.071,
+        "dispatch_auth_ms": 527.8,
+        "start_auth_ms": 408.501,
+        "authorization_ms": 912.958,
+        "other_pre_compute_ms": 358.078,
+        "first_compute_queue_ms": 0.024,
+        "compute_queue_ms": 0.092,
+        "feature_slot_ms": 476.325,
+        "forest_slot_ms": 272.284,
+        "compute_slot_ms": 737.263,
+        "metering_ms": 615.845,
+        "occupied_ms": 2192.663,
+        "execution_ms": 1557.455
+      },
+      "n": 20,
+      "http_median": 4449.045,
+      "total_renew": 1,
+      "max_renew": 1,
+      "renewed_requests": 1,
+      "check_p95_ms": {
+        "connection_ms": 29.013,
+        "catalog_ms": 464.377,
+        "select_to_commit_ms": 58.881
+      },
+      "service_groups": 14
+    },
+    "pipe-8-base-warm": {
+      "sha256": "b24e903065bf74b92eb0d3298307654061c4b1b5cff128c51d4285eeabb71f3e",
+      "p95_ms": {
+        "ms": 4258.19,
+        "outside_ms": 795.695,
+        "queue_wait_ms": 2302.251,
+        "combined_wait_ms": 2302.33,
+        "time_to_first_compute_ms": 2631.332,
+        "pre_compute_ms": 1200.098,
+        "dispatch_hold_ms": 1725.655,
+        "dispatch_auth_ms": 671.912,
+        "start_auth_ms": 538.298,
+        "authorization_ms": 933.429,
+        "other_pre_compute_ms": 284.029,
+        "first_compute_queue_ms": 0.018,
+        "compute_queue_ms": 3.253,
+        "feature_slot_ms": 526.744,
+        "forest_slot_ms": 256.023,
+        "compute_slot_ms": 763.223,
+        "metering_ms": 547.477,
+        "occupied_ms": 2271.238,
+        "execution_ms": 1392.602
+      },
+      "n": 20,
+      "http_median": 3228.93,
+      "total_renew": 0,
+      "max_renew": 0,
+      "renewed_requests": 0,
+      "check_p95_ms": {
+        "connection_ms": 3.79,
+        "catalog_ms": 606.957,
+        "select_to_commit_ms": 36.684
+      },
+      "service_groups": 16
+    },
+    "pipe-10-early": {
+      "sha256": "a058653464f7c0fbddb790d835ec27e79184fc10dcabefa4b5cf18b0cf1e7b86",
+      "p95_ms": {
+        "ms": 4786.32,
+        "outside_ms": 1579.902,
+        "queue_wait_ms": 1248.308,
+        "combined_wait_ms": 1248.398,
+        "time_to_first_compute_ms": 2365.656,
+        "pre_compute_ms": 1828.716,
+        "dispatch_hold_ms": 1828.859,
+        "dispatch_auth_ms": 761.305,
+        "start_auth_ms": 960.072,
+        "authorization_ms": 1468.74,
+        "other_pre_compute_ms": 225.448,
+        "first_compute_queue_ms": 238.075,
+        "compute_queue_ms": 238.137,
+        "feature_slot_ms": 596.953,
+        "forest_slot_ms": 252.206,
+        "compute_slot_ms": 831.322,
+        "metering_ms": 493.672,
+        "occupied_ms": 2868.961,
+        "execution_ms": 2226.378
+      },
+      "n": 20,
+      "http_median": 4137.575,
+      "total_renew": 6,
+      "max_renew": 1,
+      "renewed_requests": 6,
+      "check_p95_ms": {
+        "connection_ms": 133.357,
+        "catalog_ms": 620.965,
+        "select_to_commit_ms": 42.124
+      },
+      "service_groups": 14
+    },
+    "pipe-10-early-warm": {
+      "sha256": "60b1a758f1064ef3f73ecdc5ee6ac77471c88f4e74153ca49cb1a5b8e9b55764",
+      "p95_ms": {
+        "ms": 3825.16,
+        "outside_ms": 713.673,
+        "queue_wait_ms": 1098.321,
+        "combined_wait_ms": 1104.255,
+        "time_to_first_compute_ms": 2457.082,
+        "pre_compute_ms": 1713.011,
+        "dispatch_hold_ms": 1713.156,
+        "dispatch_auth_ms": 667.798,
+        "start_auth_ms": 1272.383,
+        "authorization_ms": 1582.993,
+        "other_pre_compute_ms": 181.044,
+        "first_compute_queue_ms": 249.569,
+        "compute_queue_ms": 275.817,
+        "feature_slot_ms": 768.76,
+        "forest_slot_ms": 258.358,
+        "compute_slot_ms": 1013.453,
+        "metering_ms": 525.38,
+        "occupied_ms": 2602.281,
+        "execution_ms": 2228.902
+      },
+      "n": 20,
+      "http_median": 3204.97,
+      "total_renew": 14,
+      "max_renew": 2,
+      "renewed_requests": 10,
+      "check_p95_ms": {
+        "connection_ms": 220.919,
+        "catalog_ms": 606.218,
+        "select_to_commit_ms": 50.123
+      },
+      "service_groups": 16
+    },
+    "service12": {
+      "sha256": "fb26c616cd63c6734b2a8274484d380128e53b86c5aaa15aec9822a11052564a",
+      "p95_ms": {
+        "ms": 4806.9,
+        "outside_ms": 1561.792,
+        "queue_wait_ms": 1025.264,
+        "combined_wait_ms": 1038.106,
+        "time_to_first_compute_ms": 2620.82,
+        "pre_compute_ms": 2010.713,
+        "dispatch_hold_ms": 2010.846,
+        "dispatch_auth_ms": 422.455,
+        "start_auth_ms": 1340.008,
+        "authorization_ms": 1602.933,
+        "other_pre_compute_ms": 231.865,
+        "first_compute_queue_ms": 333.331,
+        "compute_queue_ms": 333.388,
+        "feature_slot_ms": 780.66,
+        "forest_slot_ms": 243.931,
+        "compute_slot_ms": 1017.314,
+        "metering_ms": 370.701,
+        "occupied_ms": 3049.116,
+        "execution_ms": 2537.5
+      },
+      "n": 20,
+      "http_median": 4151.36,
+      "total_renew": 19,
+      "max_renew": 5,
+      "renewed_requests": 9,
+      "check_p95_ms": {
+        "connection_ms": 33.833,
+        "catalog_ms": 437.832,
+        "select_to_commit_ms": 48.403
+      },
+      "service_groups": 17
+    },
+    "service12-warm": {
+      "sha256": "664c3779e70b8f1f76c1deee33bfc422bb218ad0159e5a0f7b4035a03f2fb547",
+      "p95_ms": {
+        "ms": 3625.84,
+        "outside_ms": 714.831,
+        "queue_wait_ms": 859.035,
+        "combined_wait_ms": 859.116,
+        "time_to_first_compute_ms": 2336.344,
+        "pre_compute_ms": 1865.842,
+        "dispatch_hold_ms": 1865.973,
+        "dispatch_auth_ms": 519.026,
+        "start_auth_ms": 1488.218,
+        "authorization_ms": 1712.358,
+        "other_pre_compute_ms": 228.605,
+        "first_compute_queue_ms": 120.798,
+        "compute_queue_ms": 120.863,
+        "feature_slot_ms": 527.102,
+        "forest_slot_ms": 269.202,
+        "compute_slot_ms": 789.465,
+        "metering_ms": 569.551,
+        "occupied_ms": 2719.443,
+        "execution_ms": 2280.565
+      },
+      "n": 20,
+      "http_median": 2959.995,
+      "total_renew": 8,
+      "max_renew": 3,
+      "renewed_requests": 4,
+      "check_p95_ms": {
+        "connection_ms": 8.66,
+        "catalog_ms": 689.432,
+        "select_to_commit_ms": 30.281
+      },
+      "service_groups": 12
+    },
+    "service12-warm2": {
+      "sha256": "2c6623d8480c9017afe1671d48e77013f91bf789fddb8461d4cc11ba848884a4",
+      "p95_ms": {
+        "ms": 3950.9,
+        "outside_ms": 757.095,
+        "queue_wait_ms": 761.818,
+        "combined_wait_ms": 828.759,
+        "time_to_first_compute_ms": 2410.088,
+        "pre_compute_ms": 1936.985,
+        "dispatch_hold_ms": 1937.114,
+        "dispatch_auth_ms": 489.755,
+        "start_auth_ms": 1302.33,
+        "authorization_ms": 1622.188,
+        "other_pre_compute_ms": 359.648,
+        "first_compute_queue_ms": 238.38,
+        "compute_queue_ms": 430.895,
+        "feature_slot_ms": 684.29,
+        "forest_slot_ms": 262.697,
+        "compute_slot_ms": 938.869,
+        "metering_ms": 532.224,
+        "occupied_ms": 2743.589,
+        "execution_ms": 2271.544
+      },
+      "n": 20,
+      "http_median": 3253.285,
+      "total_renew": 13,
+      "max_renew": 2,
+      "renewed_requests": 8,
+      "check_p95_ms": {
+        "connection_ms": 4.744,
+        "catalog_ms": 698.75,
+        "select_to_commit_ms": 48.279
+      },
+      "service_groups": 13
+    }
+  },
+  "baseline": {
+    "business": {
+      "steady": {
+        "n": 860,
+        "ok": 860,
+        "errors": {},
+        "p50_ms": 186.84,
+        "p95_ms": 935.31,
+        "max_ms": 2120.73,
+        "p95_correct_all_ms": 935.31,
+        "ok_p95_ms": 935.31,
+        "wire_ok_p95_ms": 933.09,
+        "ok_within_2s": 859,
+        "queue_p95_ms": 0.28
+      },
+      "abort": "",
+      "failures": 0,
+      "duration_s": 132.25,
+      "sha256": "d299197adaaab45fc9a0bf6addf3532601e4bd293ab4e30c52a87ae421283a4d",
+      "by_route": {
+        "allowances": {
+          "n": 65,
+          "ok": 65,
+          "p95_ms": 785.54,
+          "serial_ms": 136.37
+        },
+        "detail": {
+          "n": 68,
+          "ok": 68,
+          "p95_ms": 669.36,
+          "serial_ms": 101.57
+        },
+        "foreign": {
+          "n": 68,
+          "ok": 68,
+          "p95_ms": 523.59,
+          "serial_ms": 102.26
+        },
+        "knowledge_sources": {
+          "n": 68,
+          "ok": 68,
+          "p95_ms": 749.43,
+          "serial_ms": 121.49
+        },
+        "library_list": {
+          "n": 88,
+          "ok": 88,
+          "p95_ms": 726.74,
+          "serial_ms": 102.77
+        },
+        "operations": {
+          "n": 66,
+          "ok": 66,
+          "p95_ms": 1043.82,
+          "serial_ms": 187.01
+        },
+        "orders": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 811.39,
+          "serial_ms": 104.19
+        },
+        "overview": {
+          "n": 88,
+          "ok": 88,
+          "p95_ms": 991.32,
+          "serial_ms": 305.47
+        },
+        "rename": {
+          "n": 20,
+          "ok": 20,
+          "p95_ms": 113.12,
+          "serial_ms": null
+        },
+        "session": {
+          "n": 66,
+          "ok": 66,
+          "p95_ms": 1577.07,
+          "serial_ms": 233.73
+        },
+        "standardize": {
+          "n": 67,
+          "ok": 67,
+          "p95_ms": 663.9,
+          "serial_ms": 112.02
+        },
+        "subscription": {
+          "n": 65,
+          "ok": 65,
+          "p95_ms": 605.98,
+          "serial_ms": 104.06
+        },
+        "usage_records": {
+          "n": 67,
+          "ok": 67,
+          "p95_ms": 915.67,
+          "serial_ms": 181.1
+        }
+      }
+    },
+    "rf": {
+      "tg": {
+        "n": 60,
+        "ms": {
+          "median": 2456.55,
+          "p95": 3417.19,
+          "max": 3596.81
+        },
+        "queue_wait_ms": {
+          "median": 747.31,
+          "p95": 1683.615,
+          "max": 1833.023
+        },
+        "server_query_time_ms": {
+          "median": 1762.137,
+          "p95": 2645.129,
+          "max": 2736.691
+        },
+        "occupied_ms": {
+          "median": 1036.175,
+          "p95": 1344.303,
+          "max": 1521.425
+        },
+        "execution_ms": {
+          "median": 390.292,
+          "p95": 487.93,
+          "max": 712.028
+        },
+        "before_and_after_ms": {
+          "median": 607.143,
+          "p95": 832.702,
+          "max": 868.147
+        },
+        "pre_execution_ms": {
+          "median": 668.027,
+          "p95": 878.473,
+          "max": 994.518
+        },
+        "compute_slot_ms": {
+          "median": 41.465,
+          "p95": 50.761,
+          "max": 58.118
+        },
+        "compute_queue_ms": {
+          "median": 0.026,
+          "p95": 0.031,
+          "max": 0.033
+        },
+        "metering_ms": {
+          "median": 39.326,
+          "p95": 87.512,
+          "max": 94.698
+        },
+        "authorization_ms": {
+          "median": 758.283,
+          "p95": 925.974,
+          "max": 1291.034
+        },
+        "all_wait_ms": {
+          "median": 747.333,
+          "p95": 1683.642,
+          "max": 1833.049
+        },
+        "other_occupied_ms": {
+          "median": 193.029,
+          "p95": 331.453,
+          "max": 363.347
+        },
+        "compute_within_1s": 60,
+        "http_p95_request": {
+          "ms": 3417.19,
+          "queue_wait_ms": 1670.523,
+          "compute_queue_ms": 0.028,
+          "compute_slot_ms": 27.059,
+          "authorization_ms": 714.162,
+          "metering_ms": 17.706,
+          "other_occupied_ms": 153.414,
+          "before_and_after_ms": 834.297
+        }
+      },
+      "nine": {
+        "n": 120,
+        "ms": {
+          "median": 4410.64,
+          "p95": 5848.63,
+          "max": 6276.04
+        },
+        "queue_wait_ms": {
+          "median": 1235.285,
+          "p95": 3035.226,
+          "max": 3173.074
+        },
+        "server_query_time_ms": {
+          "median": 3688.681,
+          "p95": 4956.041,
+          "max": 5214.519
+        },
+        "occupied_ms": {
+          "median": 2314.261,
+          "p95": 2738.251,
+          "max": 2924.961
+        },
+        "execution_ms": {
+          "median": 1469.539,
+          "p95": 1803.849,
+          "max": 2036.272
+        },
+        "before_and_after_ms": {
+          "median": 738.723,
+          "p95": 987.577,
+          "max": 1082.199
+        },
+        "pre_execution_ms": {
+          "median": 821.61,
+          "p95": 1127.337,
+          "max": 1202.53
+        },
+        "compute_slot_ms": {
+          "median": 709.967,
+          "p95": 889.41,
+          "max": 934.444
+        },
+        "compute_queue_ms": {
+          "median": 0.084,
+          "p95": 0.101,
+          "max": 12.272
+        },
+        "metering_ms": {
+          "median": 379.897,
+          "p95": 630.408,
+          "max": 733.555
+        },
+        "authorization_ms": {
+          "median": 931.753,
+          "p95": 1274.072,
+          "max": 1362.292
+        },
+        "all_wait_ms": {
+          "median": 1235.372,
+          "p95": 3035.321,
+          "max": 3173.157
+        },
+        "other_occupied_ms": {
+          "median": 228.484,
+          "p95": 460.068,
+          "max": 542.303
+        },
+        "compute_within_1s": 120,
+        "http_p95_request": {
+          "ms": 5848.63,
+          "queue_wait_ms": 3127.45,
+          "compute_queue_ms": 0.074,
+          "compute_slot_ms": 650.993,
+          "authorization_ms": 736.847,
+          "metering_ms": 140.821,
+          "other_occupied_ms": 190.171,
+          "before_and_after_ms": 1002.274
+        }
+      }
+    },
+    "pg": {
+      "samples": 365,
+      "peaks": {
+        "connections": 99,
+        "active": 9,
+        "idle_in_tx": 49,
+        "lock_waiters": 0,
+        "long_tx": 0
+      },
+      "samples_with_lock": 0,
+      "late_100ms": {
+        "samples": 282,
+        "with_blockers": 0
+      }
+    },
+    "events": {
+      "start_checks": 361,
+      "numerical_requests": 180,
+      "start_check": {
+        "lock_select_ms": {
+          "median": 1.999,
+          "p95": 6.728,
+          "max": 14.605
+        },
+        "tier_ms": {
+          "median": 12.153,
+          "p95": 27.781,
+          "max": 83.114
+        },
+        "select_to_commit_ms": {
+          "median": 17.41,
+          "p95": 39.102,
+          "max": 92.472
+        }
+      },
+      "sha256": "92cdc758340b34533a1a06a358a58c0383ddc6aaffe05989843806b3f8c3d5bd",
+      "m2_api": {
+        "schema": {
+          "median": 70.364,
+          "p95": 281.026,
+          "max": 674.757
+        },
+        "checks": 937,
+        "requests": 1761
+      },
+      "m2_service": {
+        "schema": {
+          "median": 217.251,
+          "p95": 528.776,
+          "max": 692.472
+        },
+        "checks": 133,
+        "requests": 361
+      }
+    }
+  },
+  "mixed": {
+    "business": {
+      "sha256": "f35211c0d24b1876404ad5d497ae48627ccbe27d1ca606c434b0b7341250e84b",
+      "duration_s": 126.25,
+      "steady": {
+        "n": 820,
+        "ok": 820,
+        "errors": {},
+        "p50_ms": 177.74,
+        "p95_ms": 1068.47,
+        "max_ms": 1922.43,
+        "p95_correct_all_ms": 1068.47,
+        "ok_p95_ms": 1068.47,
+        "wire_ok_p95_ms": 1067.88,
+        "ok_within_2s": 820,
+        "queue_p95_ms": 0.3
+      },
+      "by_route": {
+        "allowances": {
+          "n": 63,
+          "ok": 63,
+          "p95_ms": 758.14,
+          "single_p95_ms": 128.35
+        },
+        "detail": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 657.8,
+          "single_p95_ms": 92.95
+        },
+        "foreign": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 840.9,
+          "single_p95_ms": 92.11
+        },
+        "knowledge_sources": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 716.77,
+          "single_p95_ms": 110.34
+        },
+        "library_list": {
+          "n": 84,
+          "ok": 84,
+          "p95_ms": 653.83,
+          "single_p95_ms": 97.14
+        },
+        "operations": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 1189.39,
+          "single_p95_ms": 166.84
+        },
+        "orders": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 714.99,
+          "single_p95_ms": 90.32
+        },
+        "overview": {
+          "n": 84,
+          "ok": 84,
+          "p95_ms": 1305.48,
+          "single_p95_ms": 288.42
+        },
+        "rename": {
+          "n": 20,
+          "ok": 20,
+          "p95_ms": 100.09,
+          "single_p95_ms": null
+        },
+        "session": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 1558.46,
+          "single_p95_ms": 231.55
+        },
+        "standardize": {
+          "n": 63,
+          "ok": 63,
+          "p95_ms": 746.63,
+          "single_p95_ms": 100.32
+        },
+        "subscription": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 728.16,
+          "single_p95_ms": 92.56
+        },
+        "usage_records": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 851.41,
+          "single_p95_ms": 172.39
+        }
+      }
+    },
+    "events": {
+      "n": 369,
+      "sha256": "a407860d0c12a7388e7679ea18ea183e489d40dbf4a06d25a05290545e3efc34",
+      "connection_ms": {
+        "median": 1.902,
+        "p95": 237.782,
+        "max": 654.904
+      },
+      "catalog_ms": {
+        "median": 441.584,
+        "p95": 773.774,
+        "max": 1094.739
+      },
+      "lock_select_ms": {
+        "median": 2.912,
+        "p95": 10.776,
+        "max": 25.247
+      },
+      "select_to_commit_ms": {
+        "median": 24.306,
+        "p95": 60.306,
+        "max": 90.083
+      },
+      "tier_ms": {
+        "median": 16.817,
+        "p95": 43.842,
+        "max": 80.379
+      },
+      "m2_service": {
+        "groups": 105,
+        "members": 369,
+        "elapsed": {
+          "median": 272.088,
+          "p95": 487.821,
+          "max": 732.73
+        }
+      },
+      "m2_api": {
+        "groups": 896,
+        "members": 1665,
+        "elapsed": {
+          "median": 60.038,
+          "p95": 306.578,
+          "max": 722.959
+        }
+      }
+    },
+    "waves": {
+      "r1-first": {
+        "sha256": "da41cfd4db3622784cd15fbfe1b491232c00f4f5cdbfa8a40e629d5a2b2cacee",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 3133.39,
+          "outside_ms": 847.154,
+          "queue_wait_ms": 1155.584,
+          "combined_wait_ms": 1155.612,
+          "time_to_first_compute_ms": 2321.721,
+          "pre_compute_ms": 1521.871,
+          "dispatch_hold_ms": 1522.019,
+          "dispatch_auth_ms": 839.303,
+          "start_auth_ms": 716.784,
+          "authorization_ms": 1418.134,
+          "other_pre_compute_ms": 301.196,
+          "first_compute_queue_ms": 0.031,
+          "compute_queue_ms": 0.039,
+          "feature_slot_ms": 19.554,
+          "forest_slot_ms": 34.306,
+          "compute_slot_ms": 49.285,
+          "metering_ms": 106.507,
+          "occupied_ms": 1622.465,
+          "execution_ms": 852.993
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1334.1,
+          "successful_max_ms": 1342.7,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 490.3,
+          "animation_end_ms": 918.1,
+          "editor_focus_ms": 927.9,
+          "first_trusted_input_ms": 1333.5,
+          "click_to_latest_list_ms": 709,
+          "latest_list_request_ms": 21.0
+        }
+      },
+      "r1-return": {
+        "sha256": "94a30d8be86110e268b09d4d40fe59985e96b78692cdaf0455ad2e2e781bb9e0",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 3229.39,
+          "outside_ms": 975.757,
+          "queue_wait_ms": 955.159,
+          "combined_wait_ms": 955.183,
+          "time_to_first_compute_ms": 2209.208,
+          "pre_compute_ms": 1497.679,
+          "dispatch_hold_ms": 1497.821,
+          "dispatch_auth_ms": 776.895,
+          "start_auth_ms": 600.489,
+          "authorization_ms": 1322.499,
+          "other_pre_compute_ms": 222.456,
+          "first_compute_queue_ms": 0.019,
+          "compute_queue_ms": 0.027,
+          "feature_slot_ms": 17.003,
+          "forest_slot_ms": 31.775,
+          "compute_slot_ms": 46.05,
+          "metering_ms": 65.192,
+          "occupied_ms": 1591.4,
+          "execution_ms": 691.021
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1140.3,
+          "successful_max_ms": 1171.3,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 407.4,
+          "animation_end_ms": 856.8,
+          "editor_focus_ms": 864.1,
+          "first_trusted_input_ms": 1140,
+          "click_to_latest_list_ms": 617.1,
+          "latest_list_request_ms": 21.4
+        }
+      },
+      "r1-strict": {
+        "sha256": "06f01b39edc1618e673e69bf749f073fec7c17aeba43c1a9ecc7bbcdeafd5af8",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 3109.81,
+          "outside_ms": 772.489,
+          "queue_wait_ms": 1024.94,
+          "combined_wait_ms": 1024.964,
+          "time_to_first_compute_ms": 2263.669,
+          "pre_compute_ms": 1405.708,
+          "dispatch_hold_ms": 1405.856,
+          "dispatch_auth_ms": 778.218,
+          "start_auth_ms": 597.469,
+          "authorization_ms": 1241.823,
+          "other_pre_compute_ms": 221.51,
+          "first_compute_queue_ms": 0.023,
+          "compute_queue_ms": 0.03,
+          "feature_slot_ms": 25.255,
+          "forest_slot_ms": 33.45,
+          "compute_slot_ms": 54.914,
+          "metering_ms": 56.942,
+          "occupied_ms": 1518.706,
+          "execution_ms": 705.655
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 16,
+          "p95_correct_all_ms": 2376,
+          "successful_max_ms": 2606,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 0,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 0,
+            "interaction_overlapped_rf": 0,
+            "min_rf_in_flight_at_click": 0,
+            "max_rf_in_flight_at_click": 0
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 323,
+          "animation_end_ms": 754.4,
+          "editor_focus_ms": 760.6,
+          "first_trusted_input_ms": 2198.2,
+          "input_ms": 2198,
+          "followup_read_ms": 31,
+          "click_after_visible_ms": 2276
+        }
+      },
+      "r2-first": {
+        "sha256": "399363adf575bd381a0d3956bcad813262c261b86252ef89ad83664731234ab1",
+        "verified": 180,
+        "drawer_polls": 33,
+        "drawer_errors": 0,
+        "total_renew": 1,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 4910.46,
+          "outside_ms": 1166.824,
+          "queue_wait_ms": 1580.113,
+          "combined_wait_ms": 1580.195,
+          "time_to_first_compute_ms": 2895.631,
+          "pre_compute_ms": 1938.478,
+          "dispatch_hold_ms": 1938.625,
+          "dispatch_auth_ms": 842.162,
+          "start_auth_ms": 1014.875,
+          "authorization_ms": 1626.5,
+          "other_pre_compute_ms": 269.799,
+          "first_compute_queue_ms": 0.018,
+          "compute_queue_ms": 41.879,
+          "feature_slot_ms": 563.875,
+          "forest_slot_ms": 282.948,
+          "compute_slot_ms": 833.603,
+          "metering_ms": 566.869,
+          "occupied_ms": 3105.19,
+          "execution_ms": 2324.896
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1097.1,
+          "successful_max_ms": 1100.5,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 423.3,
+          "animation_end_ms": 831.7,
+          "editor_focus_ms": 844.1,
+          "first_trusted_input_ms": 1096.6,
+          "click_to_latest_list_ms": 608.2,
+          "latest_list_request_ms": 16.5
+        }
+      },
+      "r2-return": {
+        "sha256": "afd4332b86371bc14c577998dce0d729b88555157aba0126f67b6c1dd72a76ff",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 2,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 4714.11,
+          "outside_ms": 968.393,
+          "queue_wait_ms": 1081.566,
+          "combined_wait_ms": 1081.659,
+          "time_to_first_compute_ms": 2749.902,
+          "pre_compute_ms": 2041.617,
+          "dispatch_hold_ms": 2041.761,
+          "dispatch_auth_ms": 953.789,
+          "start_auth_ms": 1265.276,
+          "authorization_ms": 1822.17,
+          "other_pre_compute_ms": 290.528,
+          "first_compute_queue_ms": 10.952,
+          "compute_queue_ms": 21.549,
+          "feature_slot_ms": 788.157,
+          "forest_slot_ms": 281.909,
+          "compute_slot_ms": 1061.063,
+          "metering_ms": 681.674,
+          "occupied_ms": 3133.014,
+          "execution_ms": 2319.594
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1272.1,
+          "successful_max_ms": 1316.1,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 443.6,
+          "animation_end_ms": 852.4,
+          "editor_focus_ms": 855.2,
+          "first_trusted_input_ms": 1271.6,
+          "click_to_latest_list_ms": 612.4,
+          "latest_list_request_ms": 20.7
+        }
+      },
+      "r2-strict": {
+        "sha256": "0a7ae58b833ee06bc0e3a64f2b3a60b3e6e804b53040d09a7ca851fe53aed65e",
+        "verified": 180,
+        "drawer_polls": 29,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 4629.35,
+          "outside_ms": 1046.602,
+          "queue_wait_ms": 851.482,
+          "combined_wait_ms": 851.571,
+          "time_to_first_compute_ms": 2627.034,
+          "pre_compute_ms": 1916.263,
+          "dispatch_hold_ms": 1916.408,
+          "dispatch_auth_ms": 830.007,
+          "start_auth_ms": 1134.399,
+          "authorization_ms": 1592.822,
+          "other_pre_compute_ms": 359.432,
+          "first_compute_queue_ms": 0.023,
+          "compute_queue_ms": 24.413,
+          "feature_slot_ms": 519.318,
+          "forest_slot_ms": 282.801,
+          "compute_slot_ms": 796.843,
+          "metering_ms": 650.596,
+          "occupied_ms": 2986.955,
+          "execution_ms": 2220.808
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1398,
+          "successful_max_ms": 1451,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 0,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 0,
+            "interaction_overlapped_rf": 0,
+            "min_rf_in_flight_at_click": 0,
+            "max_rf_in_flight_at_click": 0
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 436.9,
+          "animation_end_ms": 787.8,
+          "editor_focus_ms": 794,
+          "first_trusted_input_ms": 1165.6,
+          "input_ms": 1166,
+          "followup_read_ms": 15,
+          "click_after_visible_ms": 967
+        }
+      },
+      "r3-first": {
+        "sha256": "5e6d35e8191e9aef799094c9ac72dabd2d65ad5a420e5ecad1abe773fc0af2e2",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 1,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 4656.13,
+          "outside_ms": 841.064,
+          "queue_wait_ms": 1605.374,
+          "combined_wait_ms": 1605.459,
+          "time_to_first_compute_ms": 2893.342,
+          "pre_compute_ms": 1950.661,
+          "dispatch_hold_ms": 1950.821,
+          "dispatch_auth_ms": 850.218,
+          "start_auth_ms": 869.916,
+          "authorization_ms": 1665.746,
+          "other_pre_compute_ms": 400.251,
+          "first_compute_queue_ms": 0.02,
+          "compute_queue_ms": 52.996,
+          "feature_slot_ms": 645.88,
+          "forest_slot_ms": 270.647,
+          "compute_slot_ms": 917.316,
+          "metering_ms": 548.822,
+          "occupied_ms": 3090.276,
+          "execution_ms": 2160.047
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1129.7,
+          "successful_max_ms": 1273.2,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 418.4,
+          "animation_end_ms": 861.6,
+          "editor_focus_ms": 876.4,
+          "first_trusted_input_ms": 1129.2,
+          "click_to_latest_list_ms": 615.1,
+          "latest_list_request_ms": 17.2
+        }
+      },
+      "r3-return": {
+        "sha256": "7105fb3a97251d2fd5c7cb2240abcadf183b08bafcca777f4f81d54d8c02f89b",
+        "verified": 180,
+        "drawer_polls": 32,
+        "drawer_errors": 0,
+        "total_renew": 4,
+        "max_renew": 2,
+        "p95_ms": {
+          "ms": 5177.3,
+          "outside_ms": 1084.346,
+          "queue_wait_ms": 1365.592,
+          "combined_wait_ms": 1365.673,
+          "time_to_first_compute_ms": 3280.181,
+          "pre_compute_ms": 3280.16,
+          "dispatch_hold_ms": 3280.314,
+          "dispatch_auth_ms": 856.63,
+          "start_auth_ms": 1926.859,
+          "authorization_ms": 2545.712,
+          "other_pre_compute_ms": 483.514,
+          "first_compute_queue_ms": 234.184,
+          "compute_queue_ms": 234.248,
+          "feature_slot_ms": 654.039,
+          "forest_slot_ms": 285.551,
+          "compute_slot_ms": 941.079,
+          "metering_ms": 659.272,
+          "occupied_ms": 4195.139,
+          "execution_ms": 3076.363
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1363,
+          "successful_max_ms": 1430.4,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 445.6,
+          "animation_end_ms": 857.7,
+          "editor_focus_ms": 861.1,
+          "first_trusted_input_ms": 1362.8,
+          "click_to_latest_list_ms": 707,
+          "latest_list_request_ms": 22.0
+        }
+      },
+      "r3-strict": {
+        "sha256": "8a3f3058bec8d3cce703120c88dd8f40f3c880e578ff9cea865cba96801200f0",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 1,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 5098.36,
+          "outside_ms": 1053.938,
+          "queue_wait_ms": 950.74,
+          "combined_wait_ms": 950.816,
+          "time_to_first_compute_ms": 3041.594,
+          "pre_compute_ms": 2224.297,
+          "dispatch_hold_ms": 2224.484,
+          "dispatch_auth_ms": 985.659,
+          "start_auth_ms": 1257.576,
+          "authorization_ms": 2013.491,
+          "other_pre_compute_ms": 383.394,
+          "first_compute_queue_ms": 0.021,
+          "compute_queue_ms": 76.726,
+          "feature_slot_ms": 640.912,
+          "forest_slot_ms": 288.896,
+          "compute_slot_ms": 904.631,
+          "metering_ms": 737.253,
+          "occupied_ms": 3541.123,
+          "execution_ms": 2554.172
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1402,
+          "successful_max_ms": 1514,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 19,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 3,
+            "interaction_overlapped_rf": 19,
+            "min_rf_in_flight_at_click": 0,
+            "max_rf_in_flight_at_click": 7
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 463.8,
+          "animation_end_ms": 832.8,
+          "editor_focus_ms": 839,
+          "first_trusted_input_ms": 1237.7,
+          "input_ms": 1238,
+          "followup_read_ms": 14,
+          "click_after_visible_ms": 1145
+        }
+      }
+    },
+    "verified": 1140,
+    "rf": {
+      "tg": {
+        "n": 60,
+        "total_renew": 0,
+        "max_renew": 0,
+        "renewed_requests": 0,
+        "under1_slot": 60,
+        "ms": {
+          "median": 2610.265,
+          "p95": 3229.03,
+          "max": 3372.98
+        },
+        "outside_ms": {
+          "median": 668.407,
+          "p95": 927.809,
+          "max": 1017.968
+        },
+        "queue_wait_ms": {
+          "median": 301.417,
+          "p95": 1153.919,
+          "max": 1634.781
+        },
+        "combined_wait_ms": {
+          "median": 301.443,
+          "p95": 1153.945,
+          "max": 1634.809
+        },
+        "time_to_first_compute_ms": {
+          "median": 1759.947,
+          "p95": 2285.423,
+          "max": 2521.913
+        },
+        "pre_compute_ms": {
+          "median": 1080.999,
+          "p95": 1515.215,
+          "max": 1852.37
+        },
+        "dispatch_hold_ms": {
+          "median": 1081.144,
+          "p95": 1515.364,
+          "max": 1852.515
+        },
+        "dispatch_auth_ms": {
+          "median": 492.627,
+          "p95": 784.241,
+          "max": 856.964
+        },
+        "start_auth_ms": {
+          "median": 492.744,
+          "p95": 677.185,
+          "max": 725.113
+        },
+        "authorization_ms": {
+          "median": 918.606,
+          "p95": 1334.246,
+          "max": 1554.476
+        },
+        "other_pre_compute_ms": {
+          "median": 208.14,
+          "p95": 300.362,
+          "max": 319.163
+        },
+        "first_compute_queue_ms": {
+          "median": 0.018,
+          "p95": 0.023,
+          "max": 0.041
+        },
+        "compute_queue_ms": {
+          "median": 0.026,
+          "p95": 0.03,
+          "max": 0.049
+        },
+        "feature_slot_ms": {
+          "median": 13.199,
+          "p95": 24.968,
+          "max": 32.329
+        },
+        "forest_slot_ms": {
+          "median": 27.453,
+          "p95": 33.955,
+          "max": 47.498
+        },
+        "compute_slot_ms": {
+          "median": 44.209,
+          "p95": 53.035,
+          "max": 58.579
+        },
+        "metering_ms": {
+          "median": 44.985,
+          "p95": 88.055,
+          "max": 115.775
+        },
+        "occupied_ms": {
+          "median": 1191.43,
+          "p95": 1618.371,
+          "max": 1989.315
+        },
+        "execution_ms": {
+          "median": 582.004,
+          "p95": 782.353,
+          "max": 876.234
+        },
+        "http_p95_request_ms": {
+          "ms": 3229.03,
+          "outside_ms": 975.757,
+          "queue_wait_ms": 968.353,
+          "combined_wait_ms": 968.379,
+          "time_to_first_compute_ms": 2193.099,
+          "pre_compute_ms": 1224.746,
+          "dispatch_hold_ms": 1224.941,
+          "dispatch_auth_ms": 752.94,
+          "start_auth_ms": 258.341,
+          "authorization_ms": 1011.281,
+          "other_pre_compute_ms": 213.448,
+          "first_compute_queue_ms": 0.017,
+          "compute_queue_ms": 0.026,
+          "feature_slot_ms": 11.104,
+          "forest_slot_ms": 22.667,
+          "compute_slot_ms": 33.771,
+          "metering_ms": 24.66,
+          "occupied_ms": 1284.92,
+          "execution_ms": 320.414
+        },
+        "renew_distribution": {
+          "0": 60
+        }
+      },
+      "nine": {
+        "n": 120,
+        "total_renew": 9,
+        "max_renew": 2,
+        "renewed_requests": 7,
+        "under1_slot": 115,
+        "ms": {
+          "median": 3789.775,
+          "p95": 5051.59,
+          "max": 5420.08
+        },
+        "outside_ms": {
+          "median": 698.095,
+          "p95": 1055.511,
+          "max": 1258.692
+        },
+        "queue_wait_ms": {
+          "median": 191.291,
+          "p95": 1548.22,
+          "max": 2017.781
+        },
+        "combined_wait_ms": {
+          "median": 370.279,
+          "p95": 1548.304,
+          "max": 2028.799
+        },
+        "time_to_first_compute_ms": {
+          "median": 1920.817,
+          "p95": 3041.594,
+          "max": 3436.886
+        },
+        "pre_compute_ms": {
+          "median": 1289.037,
+          "p95": 2176.937,
+          "max": 3402.488
+        },
+        "dispatch_hold_ms": {
+          "median": 1289.177,
+          "p95": 2177.09,
+          "max": 3402.623
+        },
+        "dispatch_auth_ms": {
+          "median": 513.805,
+          "p95": 947.994,
+          "max": 1443.976
+        },
+        "start_auth_ms": {
+          "median": 551.235,
+          "p95": 1265.276,
+          "max": 2098.244
+        },
+        "authorization_ms": {
+          "median": 1049.086,
+          "p95": 1899.017,
+          "max": 2959.881
+        },
+        "other_pre_compute_ms": {
+          "median": 230.847,
+          "p95": 472.145,
+          "max": 498.947
+        },
+        "first_compute_queue_ms": {
+          "median": 0.017,
+          "p95": 10.952,
+          "max": 357.829
+        },
+        "compute_queue_ms": {
+          "median": 0.089,
+          "p95": 76.726,
+          "max": 357.902
+        },
+        "feature_slot_ms": {
+          "median": 474.662,
+          "p95": 683.798,
+          "max": 867.051
+        },
+        "forest_slot_ms": {
+          "median": 252.941,
+          "p95": 285.931,
+          "max": 304.08
+        },
+        "compute_slot_ms": {
+          "median": 727.966,
+          "p95": 964.927,
+          "max": 1120.089
+        },
+        "metering_ms": {
+          "median": 459.24,
+          "p95": 676.405,
+          "max": 777.456
+        },
+        "occupied_ms": {
+          "median": 2605.064,
+          "p95": 3281.568,
+          "max": 4323.515
+        },
+        "execution_ms": {
+          "median": 1823.93,
+          "p95": 2489.137,
+          "max": 3377.553
+        },
+        "http_p95_request_ms": {
+          "ms": 5051.59,
+          "outside_ms": 1004.357,
+          "queue_wait_ms": 765.665,
+          "combined_wait_ms": 765.758,
+          "time_to_first_compute_ms": 2792.076,
+          "pre_compute_ms": 2026.411,
+          "dispatch_hold_ms": 2026.577,
+          "dispatch_auth_ms": 985.659,
+          "start_auth_ms": 657.337,
+          "authorization_ms": 1642.996,
+          "other_pre_compute_ms": 383.394,
+          "first_compute_queue_ms": 0.021,
+          "compute_queue_ms": 0.093,
+          "feature_slot_ms": 452.355,
+          "forest_slot_ms": 263.011,
+          "compute_slot_ms": 715.366,
+          "metering_ms": 532.4,
+          "occupied_ms": 3281.568,
+          "execution_ms": 1913.505
+        },
+        "renew_distribution": {
+          "0": 113,
+          "1": 5,
+          "2": 2
+        }
+      }
+    },
+    "browser_total": 180,
+    "within_2s": 176,
+    "visible_to_interactive_strict_ms": {
+      "median": 1963.5,
+      "p95": 3611,
+      "max": 4549
+    },
+    "strict_all20": 0,
+    "strict_all20_click_ms": null,
+    "pg": {
+      "samples": 345,
+      "peaks": {
+        "connections": 103,
+        "active": 8,
+        "idle_in_tx": 41,
+        "lock_waiters": 0,
+        "long_tx": 0
+      },
+      "samples_with_lock": 0,
+      "late_samples": 258,
+      "late_blocked": 0
+    },
+    "strict_entry": {
+      "login_submit_to_visible_ms": {
+        "median": 3147.5,
+        "p95": 4073,
+        "max": 4272
+      },
+      "visible_to_click_ms": {
+        "median": 743.0,
+        "p95": 2050,
+        "max": 3157
+      },
+      "editor_command_to_input_sent_ms": {
+        "median": 325.0,
+        "p95": 1131.0,
+        "max": 1496.0
+      },
+      "above_2s": [
+        {
+          "ms": 2606,
+          "focus": 600.6,
+          "click_cmd": 926.3,
+          "input_send": 2422.3,
+          "received": 2423,
+          "read_ms": 31,
+          "authorization_receipt_ms": 317.2
+        },
+        {
+          "ms": 2219,
+          "focus": 597.4,
+          "click_cmd": 872.4,
+          "input_send": 2003.4,
+          "received": 2014,
+          "read_ms": 33,
+          "authorization_receipt_ms": 314.8
+        },
+        {
+          "ms": 2282,
+          "focus": 601,
+          "click_cmd": 876.8,
+          "input_send": 2129.8,
+          "received": 2151,
+          "read_ms": 28,
+          "authorization_receipt_ms": 318.2
+        },
+        {
+          "ms": 2376,
+          "focus": 599,
+          "click_cmd": 876.4,
+          "input_send": 2195.4,
+          "received": 2198,
+          "read_ms": 28,
+          "authorization_receipt_ms": 316.2
+        }
+      ]
+    }
+  },
+  "retest": {
+    "business": {
+      "sha256": "c5e9890502df28c7b4c0a7b9aa68877426efc3715a27a356157860daf1ea4b9e",
+      "duration_s": 126.25,
+      "steady": {
+        "n": 820,
+        "ok": 820,
+        "errors": {},
+        "p50_ms": 181.67,
+        "p95_ms": 1111.57,
+        "max_ms": 1759.57,
+        "p95_correct_all_ms": 1111.57,
+        "ok_p95_ms": 1111.57,
+        "wire_ok_p95_ms": 1111.42,
+        "ok_within_2s": 820,
+        "queue_p95_ms": 0.51
+      },
+      "by_route": {
+        "allowances": {
+          "n": 63,
+          "ok": 63,
+          "p95_ms": 713.11,
+          "single_p95_ms": 129.46
+        },
+        "detail": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 676.59,
+          "single_p95_ms": 98.01
+        },
+        "foreign": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 755.05,
+          "single_p95_ms": 94.92
+        },
+        "knowledge_sources": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 738.26,
+          "single_p95_ms": 115.93
+        },
+        "library_list": {
+          "n": 84,
+          "ok": 84,
+          "p95_ms": 678.67,
+          "single_p95_ms": 92.79
+        },
+        "operations": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 1103.45,
+          "single_p95_ms": 177.1
+        },
+        "orders": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 652.72,
+          "single_p95_ms": 91.48
+        },
+        "overview": {
+          "n": 84,
+          "ok": 84,
+          "p95_ms": 1287.93,
+          "single_p95_ms": 309.68
+        },
+        "rename": {
+          "n": 20,
+          "ok": 20,
+          "p95_ms": 132.84,
+          "single_p95_ms": null
+        },
+        "session": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 1425.35,
+          "single_p95_ms": 229.69
+        },
+        "standardize": {
+          "n": 63,
+          "ok": 63,
+          "p95_ms": 778.84,
+          "single_p95_ms": 104.91
+        },
+        "subscription": {
+          "n": 62,
+          "ok": 62,
+          "p95_ms": 553.25,
+          "single_p95_ms": 93.18
+        },
+        "usage_records": {
+          "n": 64,
+          "ok": 64,
+          "p95_ms": 666.13,
+          "single_p95_ms": 196.15
+        }
+      }
+    },
+    "events": {
+      "n": 410,
+      "sha256": "7ad0a27381344916ff6304028c4ac0d20344fe6dc68eaa03976e45a53f1140c5",
+      "connection_ms": {
+        "median": 0.879,
+        "p95": 4.573,
+        "max": 10.727
+      },
+      "catalog_ms": {
+        "median": 355.169,
+        "p95": 700.688,
+        "max": 1008.73
+      },
+      "lock_select_ms": {
+        "median": 2.918,
+        "p95": 11.357,
+        "max": 19.81
+      },
+      "select_to_commit_ms": {
+        "median": 25.858,
+        "p95": 58.204,
+        "max": 74.376
+      },
+      "tier_ms": {
+        "median": 17.358,
+        "p95": 41.523,
+        "max": 63.57
+      },
+      "m2_service": {
+        "groups": 104,
+        "members": 410,
+        "elapsed": {
+          "median": 289.389,
+          "p95": 446.024,
+          "max": 702.005
+        }
+      },
+      "m2_api": {
+        "groups": 896,
+        "members": 1666,
+        "elapsed": {
+          "median": 60.264,
+          "p95": 311.754,
+          "max": 691.494
+        }
+      }
+    },
+    "waves": {
+      "r1-first": {
+        "sha256": "7817b29ef3bcbde5e41a56f9839c694493ddf84ec83956a04553471a1483fc72",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 3113.06,
+          "outside_ms": 1000.207,
+          "queue_wait_ms": 911.998,
+          "combined_wait_ms": 912.024,
+          "time_to_first_compute_ms": 2102.47,
+          "pre_compute_ms": 1263.477,
+          "dispatch_hold_ms": 1263.618,
+          "dispatch_auth_ms": 648.959,
+          "start_auth_ms": 466.763,
+          "authorization_ms": 1078.55,
+          "other_pre_compute_ms": 303.569,
+          "first_compute_queue_ms": 0.021,
+          "compute_queue_ms": 0.031,
+          "feature_slot_ms": 22.572,
+          "forest_slot_ms": 37.047,
+          "compute_slot_ms": 56.462,
+          "metering_ms": 97.859,
+          "occupied_ms": 1422.757,
+          "execution_ms": 540.339
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1112.4,
+          "successful_max_ms": 1126,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 415.3,
+          "animation_end_ms": 788.9,
+          "editor_focus_ms": 792.7,
+          "first_trusted_input_ms": 1111.8,
+          "click_to_latest_list_ms": 603.4,
+          "latest_list_request_ms": 19.2
+        }
+      },
+      "r1-return": {
+        "sha256": "065a869e5fe9cf7acf648dc5726f675b6b09c3050b090ec5f86ea6c3d30f02ac",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 2899.47,
+          "outside_ms": 798.788,
+          "queue_wait_ms": 939.902,
+          "combined_wait_ms": 939.927,
+          "time_to_first_compute_ms": 2062.867,
+          "pre_compute_ms": 1168.323,
+          "dispatch_hold_ms": 1168.458,
+          "dispatch_auth_ms": 596.229,
+          "start_auth_ms": 423.9,
+          "authorization_ms": 958.336,
+          "other_pre_compute_ms": 234.82,
+          "first_compute_queue_ms": 0.021,
+          "compute_queue_ms": 0.03,
+          "feature_slot_ms": 18.054,
+          "forest_slot_ms": 35.872,
+          "compute_slot_ms": 48.203,
+          "metering_ms": 71.043,
+          "occupied_ms": 1280.891,
+          "execution_ms": 528.728
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1372.6,
+          "successful_max_ms": 1409.6,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 405.6,
+          "animation_end_ms": 863.9,
+          "editor_focus_ms": 871.2,
+          "first_trusted_input_ms": 1372,
+          "click_to_latest_list_ms": 610.6,
+          "latest_list_request_ms": 21.8
+        }
+      },
+      "r1-strict": {
+        "sha256": "3af14771dee10c4a186201efb347ba54bfaa6f67458d61b5c4e280eda7624099",
+        "verified": 20,
+        "drawer_polls": 0,
+        "drawer_errors": 0,
+        "total_renew": 0,
+        "max_renew": 0,
+        "p95_ms": {
+          "ms": 2867.29,
+          "outside_ms": 960.106,
+          "queue_wait_ms": 838.625,
+          "combined_wait_ms": 838.653,
+          "time_to_first_compute_ms": 1897.522,
+          "pre_compute_ms": 1075.291,
+          "dispatch_hold_ms": 1075.439,
+          "dispatch_auth_ms": 550.688,
+          "start_auth_ms": 422.673,
+          "authorization_ms": 945.869,
+          "other_pre_compute_ms": 290.035,
+          "first_compute_queue_ms": 0.022,
+          "compute_queue_ms": 0.03,
+          "feature_slot_ms": 20.307,
+          "forest_slot_ms": 35.045,
+          "compute_slot_ms": 53.453,
+          "metering_ms": 84.451,
+          "occupied_ms": 1201.441,
+          "execution_ms": 488.065
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1684,
+          "successful_max_ms": 1693,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 0,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 0,
+            "interaction_overlapped_rf": 0,
+            "min_rf_in_flight_at_click": 0,
+            "max_rf_in_flight_at_click": 0
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 456.2,
+          "animation_end_ms": 851.3,
+          "editor_focus_ms": 857.6,
+          "first_trusted_input_ms": 1345.6,
+          "input_ms": 1346,
+          "followup_read_ms": 14,
+          "click_after_visible_ms": 1272
+        }
+      },
+      "r2-first": {
+        "sha256": "ae62d1ed4350fb9f2bfe4f2c993d32e32fa44f2373de0ed1a4815bd0341257b7",
+        "verified": 180,
+        "drawer_polls": 30,
+        "drawer_errors": 0,
+        "total_renew": 6,
+        "max_renew": 2,
+        "p95_ms": {
+          "ms": 4569.93,
+          "outside_ms": 1091.511,
+          "queue_wait_ms": 1105.846,
+          "combined_wait_ms": 1105.922,
+          "time_to_first_compute_ms": 2840.874,
+          "pre_compute_ms": 2096.19,
+          "dispatch_hold_ms": 2096.367,
+          "dispatch_auth_ms": 721.177,
+          "start_auth_ms": 1219.0,
+          "authorization_ms": 1534.977,
+          "other_pre_compute_ms": 422.611,
+          "first_compute_queue_ms": 347.746,
+          "compute_queue_ms": 349.547,
+          "feature_slot_ms": 683.653,
+          "forest_slot_ms": 272.279,
+          "compute_slot_ms": 934.026,
+          "metering_ms": 592.673,
+          "occupied_ms": 3352.813,
+          "execution_ms": 2438.147
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1221.8,
+          "successful_max_ms": 1312.8,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 533.3,
+          "animation_end_ms": 943.3,
+          "editor_focus_ms": 953,
+          "first_trusted_input_ms": 1221,
+          "click_to_latest_list_ms": 668.5,
+          "latest_list_request_ms": 24.8
+        }
+      },
+      "r2-return": {
+        "sha256": "b5cbbe176dbb28d2c007536969315147fb03f02796320bd663a14a1cd9a6dfa4",
+        "verified": 180,
+        "drawer_polls": 32,
+        "drawer_errors": 0,
+        "total_renew": 7,
+        "max_renew": 2,
+        "p95_ms": {
+          "ms": 5000.09,
+          "outside_ms": 1180.808,
+          "queue_wait_ms": 1402.336,
+          "combined_wait_ms": 1668.959,
+          "time_to_first_compute_ms": 2931.996,
+          "pre_compute_ms": 2512.218,
+          "dispatch_hold_ms": 2512.348,
+          "dispatch_auth_ms": 665.498,
+          "start_auth_ms": 923.88,
+          "authorization_ms": 1506.795,
+          "other_pre_compute_ms": 324.592,
+          "first_compute_queue_ms": 622.516,
+          "compute_queue_ms": 699.021,
+          "feature_slot_ms": 803.06,
+          "forest_slot_ms": 298.625,
+          "compute_slot_ms": 1101.685,
+          "metering_ms": 780.12,
+          "occupied_ms": 3988.295,
+          "execution_ms": 3059.113
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1076.1,
+          "successful_max_ms": 1092.9,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 374.1,
+          "animation_end_ms": 824.6,
+          "editor_focus_ms": 828.2,
+          "first_trusted_input_ms": 1075.7,
+          "click_to_latest_list_ms": 573.5,
+          "latest_list_request_ms": 23.3
+        }
+      },
+      "r2-strict": {
+        "sha256": "aec61260b6d568cf47d49986fc35f908d1890c515375dd566a4a3ed464585f37",
+        "verified": 180,
+        "drawer_polls": 32,
+        "drawer_errors": 0,
+        "total_renew": 2,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 5017.34,
+          "outside_ms": 799.921,
+          "queue_wait_ms": 1829.827,
+          "combined_wait_ms": 1829.916,
+          "time_to_first_compute_ms": 3342.848,
+          "pre_compute_ms": 2303.432,
+          "dispatch_hold_ms": 2303.573,
+          "dispatch_auth_ms": 752.215,
+          "start_auth_ms": 996.362,
+          "authorization_ms": 1492.978,
+          "other_pre_compute_ms": 415.837,
+          "first_compute_queue_ms": 439.467,
+          "compute_queue_ms": 455.079,
+          "feature_slot_ms": 702.776,
+          "forest_slot_ms": 275.145,
+          "compute_slot_ms": 956.175,
+          "metering_ms": 670.624,
+          "occupied_ms": 3311.209,
+          "execution_ms": 2457.772
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1564,
+          "successful_max_ms": 1703,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 6,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 1,
+            "max_rf_in_flight_at_click": 12
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 418.1,
+          "animation_end_ms": 748.3,
+          "editor_focus_ms": 758.2,
+          "first_trusted_input_ms": 1432,
+          "input_ms": 1432,
+          "followup_read_ms": 14,
+          "click_after_visible_ms": 1781
+        }
+      },
+      "r3-first": {
+        "sha256": "98aa40636a084b6e3e1526c90e2f39a340041987e3182a0619ac0f7b94c0ea54",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 10,
+        "max_renew": 3,
+        "p95_ms": {
+          "ms": 4884.3,
+          "outside_ms": 883.442,
+          "queue_wait_ms": 1618.825,
+          "combined_wait_ms": 1622.402,
+          "time_to_first_compute_ms": 3165.572,
+          "pre_compute_ms": 2125.653,
+          "dispatch_hold_ms": 2125.804,
+          "dispatch_auth_ms": 644.798,
+          "start_auth_ms": 1616.677,
+          "authorization_ms": 1905.012,
+          "other_pre_compute_ms": 261.801,
+          "first_compute_queue_ms": 213.886,
+          "compute_queue_ms": 213.952,
+          "feature_slot_ms": 718.502,
+          "forest_slot_ms": 267.306,
+          "compute_slot_ms": 964.278,
+          "metering_ms": 495.809,
+          "occupied_ms": 3485.736,
+          "execution_ms": 2795.796
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1205.8,
+          "successful_max_ms": 1221.5,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 395.3,
+          "animation_end_ms": 826.4,
+          "editor_focus_ms": 838.7,
+          "first_trusted_input_ms": 1205,
+          "click_to_latest_list_ms": 586.8,
+          "latest_list_request_ms": 17.2
+        }
+      },
+      "r3-return": {
+        "sha256": "ea12994faf0b1fd8a9373b83cbd37b1235cf3b057c3d0faa123ef095cc978817",
+        "verified": 180,
+        "drawer_polls": 32,
+        "drawer_errors": 0,
+        "total_renew": 11,
+        "max_renew": 3,
+        "p95_ms": {
+          "ms": 5386.37,
+          "outside_ms": 1211.929,
+          "queue_wait_ms": 1483.192,
+          "combined_wait_ms": 1499.125,
+          "time_to_first_compute_ms": 3422.243,
+          "pre_compute_ms": 3422.221,
+          "dispatch_hold_ms": 3422.356,
+          "dispatch_auth_ms": 766.092,
+          "start_auth_ms": 1583.812,
+          "authorization_ms": 2120.394,
+          "other_pre_compute_ms": 311.15,
+          "first_compute_queue_ms": 1003.788,
+          "compute_queue_ms": 1003.853,
+          "feature_slot_ms": 931.963,
+          "forest_slot_ms": 292.105,
+          "compute_slot_ms": 1191.81,
+          "metering_ms": 813.324,
+          "occupied_ms": 4413.445,
+          "execution_ms": 3580.804
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1205.6,
+          "successful_max_ms": 1230.6,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 380.4,
+          "animation_end_ms": 830.1,
+          "editor_focus_ms": 840.6,
+          "first_trusted_input_ms": 1205,
+          "click_to_latest_list_ms": 576.9,
+          "latest_list_request_ms": 19.7
+        }
+      },
+      "r3-strict": {
+        "sha256": "28cbce5a38090b266888544aeb9e85eec868eac60a4096cd9ebbda9e058658bc",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 14,
+        "max_renew": 2,
+        "p95_ms": {
+          "ms": 5227.76,
+          "outside_ms": 768.086,
+          "queue_wait_ms": 1366.599,
+          "combined_wait_ms": 1390.351,
+          "time_to_first_compute_ms": 3413.926,
+          "pre_compute_ms": 2698.812,
+          "dispatch_hold_ms": 2698.94,
+          "dispatch_auth_ms": 575.511,
+          "start_auth_ms": 1703.506,
+          "authorization_ms": 1967.255,
+          "other_pre_compute_ms": 290.95,
+          "first_compute_queue_ms": 677.638,
+          "compute_queue_ms": 677.711,
+          "feature_slot_ms": 943.281,
+          "forest_slot_ms": 286.471,
+          "compute_slot_ms": 1235.66,
+          "metering_ms": 612.381,
+          "occupied_ms": 4085.696,
+          "execution_ms": 3250.836
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1834,
+          "successful_max_ms": 1872,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 12,
+            "click_during_all_20_rf": 0,
+            "click_during_own_rf": 3,
+            "interaction_overlapped_rf": 12,
+            "min_rf_in_flight_at_click": 0,
+            "max_rf_in_flight_at_click": 11
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 553.1,
+          "animation_end_ms": 919.9,
+          "editor_focus_ms": 926.3,
+          "first_trusted_input_ms": 1695.1,
+          "input_ms": 1695,
+          "followup_read_ms": 14,
+          "click_after_visible_ms": 2474
+        }
+      }
+    },
+    "verified": 1140,
+    "rf": {
+      "tg": {
+        "n": 60,
+        "total_renew": 0,
+        "max_renew": 0,
+        "renewed_requests": 0,
+        "under1_slot": 60,
+        "ms": {
+          "median": 2175.56,
+          "p95": 3106.65,
+          "max": 3114.49
+        },
+        "outside_ms": {
+          "median": 740.854,
+          "p95": 987.178,
+          "max": 1034.173
+        },
+        "queue_wait_ms": {
+          "median": 250.708,
+          "p95": 911.998,
+          "max": 956.953
+        },
+        "combined_wait_ms": {
+          "median": 250.734,
+          "p95": 912.024,
+          "max": 956.98
+        },
+        "time_to_first_compute_ms": {
+          "median": 1455.82,
+          "p95": 2078.133,
+          "max": 2121.222
+        },
+        "pre_compute_ms": {
+          "median": 1081.537,
+          "p95": 1210.142,
+          "max": 1281.133
+        },
+        "dispatch_hold_ms": {
+          "median": 1081.645,
+          "p95": 1210.26,
+          "max": 1281.214
+        },
+        "dispatch_auth_ms": {
+          "median": 534.162,
+          "p95": 648.229,
+          "max": 652.453
+        },
+        "start_auth_ms": {
+          "median": 342.697,
+          "p95": 429.714,
+          "max": 483.79
+        },
+        "authorization_ms": {
+          "median": 858.674,
+          "p95": 968.568,
+          "max": 1083.372
+        },
+        "other_pre_compute_ms": {
+          "median": 237.989,
+          "p95": 297.726,
+          "max": 310.199
+        },
+        "first_compute_queue_ms": {
+          "median": 0.018,
+          "p95": 0.022,
+          "max": 0.023
+        },
+        "compute_queue_ms": {
+          "median": 0.026,
+          "p95": 0.031,
+          "max": 0.032
+        },
+        "feature_slot_ms": {
+          "median": 13.388,
+          "p95": 22.299,
+          "max": 25.396
+        },
+        "forest_slot_ms": {
+          "median": 27.257,
+          "p95": 37.047,
+          "max": 43.068
+        },
+        "compute_slot_ms": {
+          "median": 40.698,
+          "p95": 56.434,
+          "max": 59.645
+        },
+        "metering_ms": {
+          "median": 54.125,
+          "p95": 93.621,
+          "max": 102.848
+        },
+        "occupied_ms": {
+          "median": 1184.383,
+          "p95": 1313.106,
+          "max": 1439.878
+        },
+        "execution_ms": {
+          "median": 443.164,
+          "p95": 535.211,
+          "max": 557.333
+        },
+        "http_p95_request_ms": {
+          "ms": 3106.65,
+          "outside_ms": 938.707,
+          "queue_wait_ms": 859.991,
+          "combined_wait_ms": 860.016,
+          "time_to_first_compute_ms": 2044.743,
+          "pre_compute_ms": 1184.752,
+          "dispatch_hold_ms": 1184.898,
+          "dispatch_auth_ms": 628.04,
+          "start_auth_ms": 301.88,
+          "authorization_ms": 929.92,
+          "other_pre_compute_ms": 254.815,
+          "first_compute_queue_ms": 0.017,
+          "compute_queue_ms": 0.025,
+          "feature_slot_ms": 11.79,
+          "forest_slot_ms": 32.11,
+          "compute_slot_ms": 43.9,
+          "metering_ms": 74.499,
+          "occupied_ms": 1307.952,
+          "execution_ms": 425.703
+        },
+        "renew_distribution": {
+          "0": 60
+        }
+      },
+      "nine": {
+        "n": 120,
+        "total_renew": 50,
+        "max_renew": 3,
+        "renewed_requests": 35,
+        "under1_slot": 92,
+        "ms": {
+          "median": 4062.945,
+          "p95": 5096.23,
+          "max": 5401.86
+        },
+        "outside_ms": {
+          "median": 645.391,
+          "p95": 1144.655,
+          "max": 1220.967
+        },
+        "queue_wait_ms": {
+          "median": 280.967,
+          "p95": 1483.192,
+          "max": 2299.397
+        },
+        "combined_wait_ms": {
+          "median": 696.825,
+          "p95": 1622.402,
+          "max": 2299.489
+        },
+        "time_to_first_compute_ms": {
+          "median": 1733.304,
+          "p95": 3342.848,
+          "max": 3830.064
+        },
+        "pre_compute_ms": {
+          "median": 1132.794,
+          "p95": 2698.812,
+          "max": 3830.044
+        },
+        "dispatch_hold_ms": {
+          "median": 1132.939,
+          "p95": 2698.94,
+          "max": 3830.163
+        },
+        "dispatch_auth_ms": {
+          "median": 411.478,
+          "p95": 721.177,
+          "max": 804.516
+        },
+        "start_auth_ms": {
+          "median": 435.877,
+          "p95": 1583.812,
+          "max": 2012.781
+        },
+        "authorization_ms": {
+          "median": 844.336,
+          "p95": 1905.012,
+          "max": 2474.024
+        },
+        "other_pre_compute_ms": {
+          "median": 280.407,
+          "p95": 414.147,
+          "max": 473.107
+        },
+        "first_compute_queue_ms": {
+          "median": 0.018,
+          "p95": 462.305,
+          "max": 1070.147
+        },
+        "compute_queue_ms": {
+          "median": 56.793,
+          "p95": 681.626,
+          "max": 1070.204
+        },
+        "feature_slot_ms": {
+          "median": 639.326,
+          "p95": 911.714,
+          "max": 1041.863
+        },
+        "forest_slot_ms": {
+          "median": 255.869,
+          "p95": 289.973,
+          "max": 422.548
+        },
+        "compute_slot_ms": {
+          "median": 897.95,
+          "p95": 1184.737,
+          "max": 1365.829
+        },
+        "metering_ms": {
+          "median": 504.135,
+          "p95": 772.782,
+          "max": 861.508
+        },
+        "occupied_ms": {
+          "median": 2746.561,
+          "p95": 3894.187,
+          "max": 4732.204
+        },
+        "execution_ms": {
+          "median": 2094.183,
+          "p95": 3059.113,
+          "max": 3839.73
+        },
+        "http_p95_request_ms": {
+          "ms": 5096.23,
+          "outside_ms": 682.763,
+          "queue_wait_ms": 0.021,
+          "combined_wait_ms": 1003.875,
+          "time_to_first_compute_ms": 3422.243,
+          "pre_compute_ms": 3422.221,
+          "dispatch_hold_ms": 3422.356,
+          "dispatch_auth_ms": 536.582,
+          "start_auth_ms": 1583.812,
+          "authorization_ms": 2120.394,
+          "other_pre_compute_ms": 298.039,
+          "first_compute_queue_ms": 1003.788,
+          "compute_queue_ms": 1003.853,
+          "feature_slot_ms": 448.403,
+          "forest_slot_ms": 235.448,
+          "compute_slot_ms": 683.851,
+          "metering_ms": 304.476,
+          "occupied_ms": 4413.445,
+          "execution_ms": 3580.804
+        },
+        "renew_distribution": {
+          "0": 85,
+          "1": 23,
+          "2": 9,
+          "3": 3
+        }
+      }
+    },
+    "browser_total": 180,
+    "within_2s": 180,
+    "visible_to_interactive_strict_ms": {
+      "median": 2154.5,
+      "p95": 3378,
+      "max": 3931
+    },
+    "strict_all20": 0,
+    "strict_all20_click_ms": null,
+    "pg": {
+      "samples": 349,
+      "peaks": {
+        "connections": 104,
+        "active": 7,
+        "idle_in_tx": 45,
+        "lock_waiters": 0,
+        "long_tx": 0
+      },
+      "samples_with_lock": 0
+    },
+    "strict_entry": {
+      "login_submit_to_visible_ms": {
+        "median": 2617.0,
+        "p95": 3582,
+        "max": 3679
+      },
+      "visible_to_click_ms": {
+        "median": 826.5,
+        "p95": 2017,
+        "max": 2602
+      },
+      "editor_command_to_input_sent_ms": {
+        "median": 314.0,
+        "p95": 736,
+        "max": 1000.0
+      }
+    }
+  },
+  "extra": {
+    "business": {
+      "sha256": "8bb458294005f34321fd0bfaa7994dfe6591bbfcca68ef60a5ee79c977a776d5",
+      "duration_s": 42.25,
+      "steady": {
+        "n": 260,
+        "ok": 260,
+        "errors": {},
+        "p50_ms": 263.02,
+        "p95_ms": 1038.71,
+        "max_ms": 1222.91,
+        "p95_correct_all_ms": 1038.71,
+        "ok_p95_ms": 1038.71,
+        "wire_ok_p95_ms": 1038.53,
+        "ok_within_2s": 260,
+        "queue_p95_ms": 3.31
+      },
+      "by_route": {
+        "allowances": {
+          "n": 16,
+          "ok": 16,
+          "p95_ms": 979.94,
+          "single_p95_ms": 125.47
+        },
+        "detail": {
+          "n": 17,
+          "ok": 17,
+          "p95_ms": 797.95,
+          "single_p95_ms": 100.04
+        },
+        "foreign": {
+          "n": 18,
+          "ok": 18,
+          "p95_ms": 665.11,
+          "single_p95_ms": 92.74
+        },
+        "knowledge_sources": {
+          "n": 16,
+          "ok": 16,
+          "p95_ms": 993.16,
+          "single_p95_ms": 116.2
+        },
+        "library_list": {
+          "n": 36,
+          "ok": 36,
+          "p95_ms": 712.93,
+          "single_p95_ms": 91.73
+        },
+        "operations": {
+          "n": 16,
+          "ok": 16,
+          "p95_ms": 1222.91,
+          "single_p95_ms": 166.2
+        },
+        "orders": {
+          "n": 16,
+          "ok": 16,
+          "p95_ms": 1067.2,
+          "single_p95_ms": 90.5
+        },
+        "overview": {
+          "n": 36,
+          "ok": 36,
+          "p95_ms": 1173.72,
+          "single_p95_ms": 293.58
+        },
+        "rename": {
+          "n": 20,
+          "ok": 20,
+          "p95_ms": 870.81,
+          "single_p95_ms": null
+        },
+        "session": {
+          "n": 18,
+          "ok": 18,
+          "p95_ms": 1038.71,
+          "single_p95_ms": 233.82
+        },
+        "standardize": {
+          "n": 18,
+          "ok": 18,
+          "p95_ms": 811.44,
+          "single_p95_ms": 99.79
+        },
+        "subscription": {
+          "n": 17,
+          "ok": 17,
+          "p95_ms": 1006.67,
+          "single_p95_ms": 90.68
+        },
+        "usage_records": {
+          "n": 16,
+          "ok": 16,
+          "p95_ms": 1119.04,
+          "single_p95_ms": 173.52
+        }
+      }
+    },
+    "events": {
+      "n": 128,
+      "sha256": "17f2b02cfe32abb08e219b064fee52048a43392a03fd78d92295f69dd92d2d6e",
+      "connection_ms": {
+        "median": 2.811,
+        "p95": 277.496,
+        "max": 660.711
+      },
+      "catalog_ms": {
+        "median": 449.335,
+        "p95": 890.686,
+        "max": 1047.094
+      },
+      "lock_select_ms": {
+        "median": 2.336,
+        "p95": 6.207,
+        "max": 20.798
+      },
+      "select_to_commit_ms": {
+        "median": 22.506,
+        "p95": 55.53,
+        "max": 179.359
+      },
+      "tier_ms": {
+        "median": 15.797,
+        "p95": 45.714,
+        "max": 171.791
+      },
+      "m2_service": {
+        "groups": 38,
+        "members": 128,
+        "elapsed": {
+          "median": 278.73,
+          "p95": 526.224,
+          "max": 539.767
+        }
+      },
+      "m2_api": {
+        "groups": 429,
+        "members": 938,
+        "elapsed": {
+          "median": 58.547,
+          "p95": 284.739,
+          "max": 559.159
+        }
+      }
+    },
+    "waves": {
+      "r1-strict": {
+        "sha256": "f288e55683b00b934963620d8ff467b53b1fe332cbec8b08457b6491aedeef9c",
+        "verified": 180,
+        "drawer_polls": 33,
+        "drawer_errors": 0,
+        "total_renew": 1,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 4891.18,
+          "outside_ms": 1242.661,
+          "queue_wait_ms": 987.871,
+          "combined_wait_ms": 993.625,
+          "time_to_first_compute_ms": 2478.178,
+          "pre_compute_ms": 1836.768,
+          "dispatch_hold_ms": 1836.906,
+          "dispatch_auth_ms": 984.896,
+          "start_auth_ms": 1096.082,
+          "authorization_ms": 1600.423,
+          "other_pre_compute_ms": 306.483,
+          "first_compute_queue_ms": 0.025,
+          "compute_queue_ms": 19.487,
+          "feature_slot_ms": 548.589,
+          "forest_slot_ms": 293.833,
+          "compute_slot_ms": 788.426,
+          "metering_ms": 572.283,
+          "occupied_ms": 3111.577,
+          "execution_ms": 2328.387
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1657,
+          "successful_max_ms": 1726,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 473.7,
+          "animation_end_ms": 930.9,
+          "editor_focus_ms": 936.9,
+          "first_trusted_input_ms": 1348.3,
+          "input_ms": 1348,
+          "followup_read_ms": 15,
+          "click_after_visible_ms": 1456
+        }
+      },
+      "r2-strict": {
+        "sha256": "0df228682f0d97ee312b28471172bd16b00cf72fca1063f935fc61e0ecdb59ef",
+        "verified": 180,
+        "drawer_polls": 32,
+        "drawer_errors": 0,
+        "total_renew": 4,
+        "max_renew": 1,
+        "p95_ms": {
+          "ms": 5051.7,
+          "outside_ms": 1136.076,
+          "queue_wait_ms": 1604.2,
+          "combined_wait_ms": 1604.289,
+          "time_to_first_compute_ms": 3045.165,
+          "pre_compute_ms": 2287.156,
+          "dispatch_hold_ms": 2287.216,
+          "dispatch_auth_ms": 798.142,
+          "start_auth_ms": 1614.197,
+          "authorization_ms": 1898.995,
+          "other_pre_compute_ms": 387.431,
+          "first_compute_queue_ms": 255.393,
+          "compute_queue_ms": 255.462,
+          "feature_slot_ms": 655.357,
+          "forest_slot_ms": 283.817,
+          "compute_slot_ms": 923.152,
+          "metering_ms": 578.213,
+          "occupied_ms": 3510.17,
+          "execution_ms": 2603.404
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1356,
+          "successful_max_ms": 1520,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 20,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 20,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 336.7,
+          "animation_end_ms": 773.3,
+          "editor_focus_ms": 777.9,
+          "first_trusted_input_ms": 1203.6,
+          "input_ms": 1204,
+          "followup_read_ms": 13,
+          "click_after_visible_ms": 1317
+        }
+      },
+      "r3-strict": {
+        "sha256": "ea0825eec52713acc049ffdb706c3dfbf5b63c24e54f75d31c44f717c57285a9",
+        "verified": 180,
+        "drawer_polls": 31,
+        "drawer_errors": 0,
+        "total_renew": 3,
+        "max_renew": 2,
+        "p95_ms": {
+          "ms": 5151.87,
+          "outside_ms": 1060.722,
+          "queue_wait_ms": 1185.932,
+          "combined_wait_ms": 1289.168,
+          "time_to_first_compute_ms": 3195.11,
+          "pre_compute_ms": 2009.179,
+          "dispatch_hold_ms": 2009.234,
+          "dispatch_auth_ms": 1210.625,
+          "start_auth_ms": 1266.505,
+          "authorization_ms": 1770.135,
+          "other_pre_compute_ms": 321.857,
+          "first_compute_queue_ms": 103.168,
+          "compute_queue_ms": 103.236,
+          "feature_slot_ms": 592.699,
+          "forest_slot_ms": 278.383,
+          "compute_slot_ms": 863.707,
+          "metering_ms": 712.612,
+          "occupied_ms": 3215.509,
+          "execution_ms": 2170.919
+        },
+        "browser": {
+          "successful": 20,
+          "within_2s": 20,
+          "p95_correct_all_ms": 1563,
+          "successful_max_ms": 1582,
+          "rf_http_overlap": {
+            "records_available": true,
+            "rf_intervals": 20,
+            "observed_clicks": 20,
+            "click_during_any_rf": 20,
+            "click_during_all_20_rf": 18,
+            "click_during_own_rf": 20,
+            "interaction_overlapped_rf": 20,
+            "min_rf_in_flight_at_click": 17,
+            "max_rf_in_flight_at_click": 20
+          }
+        },
+        "entry_p95_ms": {
+          "authorization_receipt_ms": 399.4,
+          "animation_end_ms": 735.2,
+          "editor_focus_ms": 741.3,
+          "first_trusted_input_ms": 1431,
+          "input_ms": 1431,
+          "followup_read_ms": 13,
+          "click_after_visible_ms": 2144
+        }
+      }
+    },
+    "verified": 540,
+    "rf": {
+      "nine": {
+        "n": 60,
+        "total_renew": 8,
+        "max_renew": 2,
+        "renewed_requests": 7,
+        "under1_slot": 60,
+        "ms": {
+          "median": 4220.67,
+          "p95": 5133.16,
+          "max": 5343.0
+        },
+        "outside_ms": {
+          "median": 772.475,
+          "p95": 1231.825,
+          "max": 1379.346
+        },
+        "queue_wait_ms": {
+          "median": 312.277,
+          "p95": 1346.304,
+          "max": 1796.254
+        },
+        "combined_wait_ms": {
+          "median": 440.131,
+          "p95": 1476.906,
+          "max": 1800.808
+        },
+        "time_to_first_compute_ms": {
+          "median": 2064.698,
+          "p95": 3045.165,
+          "max": 3285.056
+        },
+        "pre_compute_ms": {
+          "median": 1403.276,
+          "p95": 2174.016,
+          "max": 2297.762
+        },
+        "dispatch_hold_ms": {
+          "median": 1403.382,
+          "p95": 2174.153,
+          "max": 2297.907
+        },
+        "dispatch_auth_ms": {
+          "median": 665.479,
+          "p95": 1063.518,
+          "max": 1220.976
+        },
+        "start_auth_ms": {
+          "median": 609.595,
+          "p95": 1266.505,
+          "max": 1618.821
+        },
+        "authorization_ms": {
+          "median": 1130.883,
+          "p95": 1808.032,
+          "max": 2141.732
+        },
+        "other_pre_compute_ms": {
+          "median": 240.47,
+          "p95": 329.78,
+          "max": 455.928
+        },
+        "first_compute_queue_ms": {
+          "median": 0.017,
+          "p95": 103.168,
+          "max": 255.612
+        },
+        "compute_queue_ms": {
+          "median": 0.103,
+          "p95": 103.236,
+          "max": 255.685
+        },
+        "feature_slot_ms": {
+          "median": 471.225,
+          "p95": 645.553,
+          "max": 714.423
+        },
+        "forest_slot_ms": {
+          "median": 252.505,
+          "p95": 288.522,
+          "max": 296.005
+        },
+        "compute_slot_ms": {
+          "median": 741.078,
+          "p95": 906.045,
+          "max": 995.058
+        },
+        "metering_ms": {
+          "median": 458.468,
+          "p95": 651.712,
+          "max": 757.512
+        },
+        "occupied_ms": {
+          "median": 2723.983,
+          "p95": 3260.769,
+          "max": 3569.908
+        },
+        "execution_ms": {
+          "median": 1877.534,
+          "p95": 2556.1,
+          "max": 2664.541
+        },
+        "http_p95_request_ms": {
+          "ms": 5133.16,
+          "outside_ms": 1263.18,
+          "queue_wait_ms": 1604.2,
+          "combined_wait_ms": 1604.289,
+          "time_to_first_compute_ms": 2929.27,
+          "pre_compute_ms": 1325.069,
+          "dispatch_hold_ms": 1325.211,
+          "dispatch_auth_ms": 744.172,
+          "start_auth_ms": 343.108,
+          "authorization_ms": 1087.28,
+          "other_pre_compute_ms": 237.771,
+          "first_compute_queue_ms": 0.018,
+          "compute_queue_ms": 0.089,
+          "feature_slot_ms": 459.678,
+          "forest_slot_ms": 229.981,
+          "compute_slot_ms": 689.659,
+          "metering_ms": 249.51,
+          "occupied_ms": 2265.78,
+          "execution_ms": 1284.554
+        },
+        "renew_distribution": {
+          "0": 53,
+          "1": 6,
+          "2": 1
+        }
+      }
+    },
+    "browser_total": 60,
+    "within_2s": 60,
+    "visible_to_interactive_strict_ms": {
+      "median": 2329.5,
+      "p95": 3435,
+      "max": 3621
+    },
+    "strict_all20": 58,
+    "strict_all20_click_ms": {
+      "median": 1309.5,
+      "p95": 1582,
+      "max": 1726
+    },
+    "strict_entry": {
+      "login_submit_to_visible_ms": {
+        "median": 2529.5,
+        "p95": 3606,
+        "max": 3637
+      },
+      "visible_to_click_ms": {
+        "median": 988.0,
+        "p95": 1966,
+        "max": 2152
+      },
+      "editor_command_to_input_sent_ms": {
+        "median": 326.0,
+        "p95": 673.0,
+        "max": 710.0
+      }
+    }
+  },
+  "settings": {
+    "dispatch_limit": 10,
+    "early_handoff": true,
+    "sql_pipeline": true,
+    "service_pool": {
+      "mixed": 8,
+      "retest": 12,
+      "extra": 8
+    },
+    "retest": "same release protocol as mixed, after service pool tuning",
+    "extra": "three further nine-property strict-entry waves, RF released 3250ms after login gate",
+    "independent_protocol": "Single 20-owner nine-property waves, first wave after each restart unless warm suffix. Pipe prefix enables catalog pipeline. Service12 uses early dispatch 10 and pipeline with service role pool 12."
+  },
+  "reconciliation": {
+    "initial": {
+      "model": 5868,
+      "rf": 4239,
+      "rf_events": 16968
+    },
+    "final": {
+      "model": 5868,
+      "rf": 4999,
+      "rf_events": 20008
+    },
+    "ledger_intact": true,
+    "active": 0,
+    "all_qualified_once": 760,
+    "per_account": 38,
+    "values": 5880,
+    "monthly_limit": 256,
+    "remaining_lo": 5,
+    "remaining_hi": 9,
+    "model_budget_unchanged": true
+  },
+  "station": {
+    "distinct_ext4": 20,
+    "real_residents": 20,
+    "revoked_forced_entry": 401,
+    "max_connections": "160",
+    "oom_kills": 0
+  }
+}

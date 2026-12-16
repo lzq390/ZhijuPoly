@@ -8,10 +8,11 @@ import { AUTH_OWNER_KEY, AUTH_SHARED_OWNER_KEY, AUTH_SYNC_KEY, clearPrivateBrows
 import { randomId } from "./randomId";
 import { acceptGuestDraft } from "./guestDraft";
 import { isRegistrationEnabled, isSubscriptionEnabled } from "../accountFeatures";
+import { earlyWorkspaceEntryEnabled, waitForWorkspaceAtLogin } from "../components/PrivateAgentFrame";
 import "./auth.css";
 
 type AuthState = { status: "loading" | "guest" | "authenticated" | "error"; session: AuthSession; error: string | null };
-type AuthContextValue = AuthState & { login: () => void; register: () => void; refreshSession: () => Promise<void>; logout: () => Promise<void>; changePassword: () => void; guestDraft: string; registerGuestCapture: (capture: (() => Promise<string>) | null) => void };
+type AuthContextValue = AuthState & { login: () => void; register: () => void; refreshSession: () => Promise<void>; logout: () => Promise<void>; changePassword: () => void; guestDraft: string; registerGuestCapture: (capture: (() => Promise<string>) | null) => void; finishWorkspaceLogin?: (ready: boolean) => void };
 const AuthContext = createContext<AuthContextValue | null>(null);
 export const useAuth = () => useContext(AuthContext);
 const initial: AuthState = { status: "loading", session: GUEST_SESSION, error: null };
@@ -23,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>(initial);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [workspaceLogin, setWorkspaceLogin] = useState<{owner: string; failed: boolean} | null>(null);
   const [registerMode, setRegisterMode] = useState(false);
   const [registration, setRegistration] = useState<"loading" | "enabled" | "disabled" | "error">("loading");
   useEffect(() => {
@@ -54,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(AUTH_SYNC_KEY, JSON.stringify(event)); } catch { /* BroadcastChannel remains available. */ }
   }, []);
   const begin = useCallback(() => {
+    setWorkspaceLogin(null);
     ++generation.current;
     pending.current?.abort();
     retireSession();
@@ -170,6 +173,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (requestGeneration !== generation.current) return;
       setImportPending(Boolean(draft.trim()));
       setLoginOpen(false);
+      if (waitForWorkspaceAtLogin() && session.capabilities["openscience.use"] && !session.user?.must_change_password)
+        setWorkspaceLogin({owner:ownerKey(session),failed:false});
       await apply(session, requestGeneration, true); broadcast();
     } catch (error) {
       if (requestGeneration !== generation.current) return;
@@ -199,25 +204,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally { mutating.current = false; }
   };
   const refreshSession = useCallback(() => refresh(false, true), [refresh]);
+  const owner = ownerKey(state.session);
+  const preparing = !!workspaceLogin && workspaceLogin.owner === owner && state.status === "authenticated" && !importPending &&
+    state.session.capabilities["openscience.use"] && !state.session.user?.must_change_password && !passwordOpen;
+  const finishWorkspaceLogin = useCallback((ready: boolean) => {
+    setWorkspaceLogin(current => current?.owner === owner ? ready ? null : {...current,failed:true} : current);
+  }, [owner]);
+  useEffect(() => {
+    if (!preparing || workspaceLogin?.failed) return;
+    const timer = window.setTimeout(() => finishWorkspaceLogin(false), 90_000);
+    return () => window.clearTimeout(timer);
+  }, [preparing,workspaceLogin?.failed,finishWorkspaceLogin]);
+  // Compute the tools grid's actual sidebar-constrained layout while login is
+  // preparing the parked private document. The login dialog owns all interaction.
+  const prepareLayout = preparing && earlyWorkspaceEntryEnabled() && window.location.pathname === "/research-tools";
   const content = state.status === "loading" ? <main className="np-auth-center" role="status">正在确认登录状态…</main>
     : state.status === "error" ? <main className="np-auth-center"><h1>暂时无法确认登录状态</h1><p role="alert">{state.error}</p><button onClick={() => void refresh(true)}>重试</button></main>
     : state.status === "authenticated" && (state.session.user!.must_change_password || passwordOpen) ? <main className="np-auth-center"><CredentialsForm mode="password" submit={password} /><button type="button" onClick={() => void logout()}>退出登录</button>{!state.session.user!.must_change_password && <button type="button" onClick={() => setPasswordOpen(false)}>返回工作空间</button>}</main>
     : state.status === "authenticated" && importPending ? <main className="np-auth-center"><h1>导入本次游客画板</h1><p>是否将本次游客体验的结构带入工作空间？导入不会自动查询或计算。</p><button type="button" onClick={() => { acceptGuestDraft(guestDraft); setGuestDraft(""); setImportPending(false); }}>导入结构</button><button type="button" onClick={() => { setGuestDraft(""); setImportPending(false); }}>从空白开始</button></main>
-    : <div key={`${state.session.session_id ?? "guest"}:${getSessionEpoch()}`} className="np-auth-workspace">{children}</div>;
-  return <AuthContext.Provider value={{ ...state, login: () => { setRegisterMode(false); setLoginOpen(true); }, register: () => { setRegisterMode(registrationEnabled); setLoginOpen(true); }, refreshSession, logout, changePassword: () => setPasswordOpen(true), guestDraft, registerGuestCapture: setGuestCapture }}>
+    : <div key={`${state.session.session_id ?? "guest"}:${getSessionEpoch()}`} className="np-auth-workspace" data-preparing-layout={prepareLayout || undefined}
+        hidden={preparing && !prepareLayout} aria-hidden={prepareLayout || undefined} inert={prepareLayout}>{children}</div>;
+  return <AuthContext.Provider value={{ ...state, login: () => { setRegisterMode(false); setLoginOpen(true); }, register: () => { setRegisterMode(registrationEnabled); setLoginOpen(true); }, refreshSession, logout, changePassword: () => setPasswordOpen(true), guestDraft, registerGuestCapture: setGuestCapture, finishWorkspaceLogin: preparing && !workspaceLogin?.failed ? finishWorkspaceLogin : undefined }}>
     {content}
+    {preparing && <LoginDialog label="登录工作空间">
+      <div className="np-auth-dialog-message"><h2 data-workspace-login-status role="status">{workspaceLogin?.failed ? "智能助手暂时未就绪" : "正在准备智能助手"}</h2>
+        <p>{workspaceLogin?.failed ? "你可以先进入平台，稍后打开智能助手重试。" : "正在加载你的工作区和会话列表。"}</p>
+        <div className="np-auth-dialog-actions"><button type="button" onClick={() => setWorkspaceLogin(null)}>先使用其他功能</button>
+          <button type="button" onClick={() => void logout()}>退出登录</button></div></div>
+    </LoginDialog>}
     {state.status === "authenticated" && state.session.account_type === "free" && membershipOpen && <LoginDialog label={subscriptionEnabled ? "会员功能说明" : "功能权限说明"} onClose={() => setMembershipOpen(false)}><div className="np-auth-dialog-message"><h2>{subscriptionEnabled ? "开通会员以使用此功能" : "当前账号暂无此功能权限"}</h2><p>{subscriptionEnabled ? "普通账号可使用本地画板和公开示例。会员可使用科研服务与工作空间。" : "你仍可使用本地画板和公开示例。如需使用此功能，请联系管理员。"}</p><div className="np-auth-dialog-actions">{subscriptionEnabled && <button className="is-primary" type="button" onClick={() => { setMembershipOpen(false); openSubscription(); }}>查看会员订阅</button>}<button type="button" onClick={() => setMembershipOpen(false)}>{subscriptionEnabled ? "暂不开通" : "关闭说明"}</button></div></div></LoginDialog>}
     {state.status === "guest" && loginOpen && <LoginDialog label={registerMode && registrationEnabled ? "注册账号" : "登录工作空间"} onClose={() => setLoginOpen(false)}><>{!registerMode || !registrationEnabled || registration === "enabled" ? <CredentialsForm key={registerMode && registrationEnabled ? "register" : "login"} mode={registerMode && registrationEnabled ? "register" : "login"} error={state.error} submit={login} /> : <p className="np-auth-dialog-notice" role="status">{registration === "loading" ? "正在确认注册服务…" : registration === "disabled" ? "自助注册暂未开放，请使用已有账号登录。" : "暂时无法确认注册服务，请稍后重试。"}</p>}{registrationEnabled && <div className="np-auth-dialog-switch"><span>{registerMode ? "已有账号？" : "还没有账号？"}</span><button type="button" onClick={() => { setRegisterMode(value => !value); setState(previous => ({ ...previous, error: null })); }}>{registerMode ? "返回登录" : "注册账号"}</button></div>}</></LoginDialog>}
   </AuthContext.Provider>;
 }
 
-function LoginDialog({ children, onClose, label = "登录工作空间" }: { children: ReactNode; onClose: () => void; label?: string }) {
+function LoginDialog({ children, onClose, label = "登录工作空间" }: { children: ReactNode; onClose?: () => void; label?: string }) {
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     (dialog.current?.querySelector<HTMLInputElement>("input") ?? dialog.current?.querySelector<HTMLButtonElement>("button"))?.focus();
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
+      if (event.key === "Escape" && onClose) { event.preventDefault(); onClose(); return; }
       if (event.key !== "Tab") return;
       const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), [tabindex='0']") ?? []);
       const first = focusable[0], last = focusable[focusable.length - 1];
@@ -227,9 +253,9 @@ function LoginDialog({ children, onClose, label = "登录工作空间" }: { chil
     document.addEventListener("keydown", keyboard);
     return () => { document.removeEventListener("keydown", keyboard); if (previous?.isConnected) previous.focus(); };
   }, [onClose]);
-  return <div className="np-auth-dialog-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div className="np-auth-dialog-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose?.(); }}>
     <div className="np-auth-dialog" ref={dialog} role="dialog" aria-modal="true" aria-label={label}>
-      <button className="np-auth-dialog-close" type="button" aria-label={label === "注册账号" ? "关闭注册" : label === "登录工作空间" ? "关闭登录" : "关闭说明"} onClick={onClose}><X aria-hidden="true" /></button>
+      {onClose && <button className="np-auth-dialog-close" type="button" aria-label={label === "注册账号" ? "关闭注册" : label === "登录工作空间" ? "关闭登录" : "关闭说明"} onClick={onClose}><X aria-hidden="true" /></button>}
       {children}
     </div>
   </div>;

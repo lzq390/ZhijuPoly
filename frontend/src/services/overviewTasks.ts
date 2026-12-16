@@ -1,4 +1,6 @@
 import { assertSessionEpoch, getSessionEpoch, privateFetch, staleSessionError } from "../auth/session";
+import { isMembershipRequired } from "../auth/usageAdmission";
+import type { OverviewTaskPages } from "./overviewSnapshot";
 import type { OverviewTask, OverviewTaskSource } from "../types/overview";
 import { API_BASE_URL, fetchMonomerDftJobs, fetchMonomerMdJobs } from "./api";
 
@@ -118,11 +120,11 @@ async function pageFor(source: Source, cursor: number, signal?: AbortSignal): Pr
   if (source.id === "monomerMd") return fetchMonomerMdJobs({ run_mode: "formal", include_result: false, page: cursor, page_size: PAGE_SIZE }, signal);
   if (source.id === "monomerDft") return fetchMonomerDftJobs({ page: cursor, page_size: PAGE_SIZE }, signal);
   // These public list endpoints allow 100 rows; their existing workspace wrappers fix a smaller page size.
-  if (source.id === "polymerMd") return metadata(`/polymer-md/jobs?page=${cursor}&page_size=${PAGE_SIZE}`, signal);
+  if (source.id === "polymerMd") return metadata(`/polymer-md/jobs?page=${cursor}&page_size=${PAGE_SIZE}&view=overview`, signal);
   return metadata(`/monomer-polymerization/batch/jobs?offset=${cursor}&limit=${PAGE_SIZE}`, signal);
 }
 
-async function loadSource(source: Source, epoch: number, signal?: AbortSignal): Promise<OverviewTaskSource> {
+async function loadSource(source: Source, epoch: number, signal?: AbortSignal, firstPages?: OverviewTaskPages): Promise<OverviewTaskSource> {
   const tasks: OverviewTask[] = [];
   const ids = new Set<string>();
   const issues = new Set<string>();
@@ -139,7 +141,7 @@ async function loadSource(source: Source, epoch: number, signal?: AbortSignal): 
     // Both row count and request count are bounded, including malformed/empty pages.
     for (let requestCount = 0; requestCount < MAX_RECORDS / PAGE_SIZE; requestCount += 1) {
       check();
-      const page = await pageFor(source, cursor, signal);
+      const page = requestCount === 0 && firstPages ? firstPages[source.id] : await pageFor(source, cursor, signal);
       check();
       if (!record(page) || !Array.isArray(page.items)) throw new Error("invalid_page");
       const reportedTotal = page.total;
@@ -187,6 +189,7 @@ async function loadSource(source: Source, epoch: number, signal?: AbortSignal): 
     return result("partial");
   } catch (error) {
     check();
+    if (isMembershipRequired(error)) throw error;
     if (error && typeof error === "object" && "name" in error && error.name === "AbortError") throw error;
     issues.add(tasks.length ? "部分任务列表未能读取，请重试" : "任务列表暂时不可用，请重试");
     return result(tasks.length || total !== null ? "partial" : "unavailable");
@@ -194,9 +197,9 @@ async function loadSource(source: Source, epoch: number, signal?: AbortSignal): 
 }
 
 /** Personal, retained formal tasks only. Never starts work or reads result artifacts. */
-export async function fetchOverviewTasks(signal?: AbortSignal): Promise<OverviewTaskSource[]> {
+export async function fetchOverviewTasks(signal?: AbortSignal, firstPages?: OverviewTaskPages): Promise<OverviewTaskSource[]> {
   const epoch = getSessionEpoch();
-  const result = await Promise.all(sources.map(source => loadSource(source, epoch, signal)));
+  const result = await Promise.all(sources.map(source => loadSource(source, epoch, signal, firstPages)));
   assertSessionEpoch(epoch);
   if (signal?.aborted) throw staleSessionError();
   return result;

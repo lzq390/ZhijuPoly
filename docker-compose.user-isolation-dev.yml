@@ -20,7 +20,13 @@ x-identity-environment: &identity-environment
   MONOMER_DFT_START_AUTHORIZATION_TOKEN: "${MONOMER_DFT_START_AUTHORIZATION_TOKEN:?DFT start authorization service token is required}"
 services:
   backend:
-    environment: *identity-environment
+    environment:
+      <<: *identity-environment
+      NEXPOLY_DB_POOL_ENABLED: "${NEXPOLY_DB_POOL_ENABLED:-0}"
+      NEXPOLY_DB_POOL_APP_MAX: "${NEXPOLY_DB_POOL_APP_MAX:-24}"
+      NEXPOLY_DB_POOL_AUTH_MAX: "${NEXPOLY_DB_POOL_AUTH_MAX:-8}"
+      NEXPOLY_DB_POOL_SERVICE_MAX: "${NEXPOLY_DB_POOL_SERVICE_MAX:-8}"
+      NEXPOLY_DB_POOL_TIMEOUT_SECONDS: "${NEXPOLY_DB_POOL_TIMEOUT_SECONDS:-3}"
   postgres-init:
     environment:
       APP_POSTGRES_DSN: "${AUTH_ADMIN_POSTGRES_DSN:?Migration administrator DSN is required}"

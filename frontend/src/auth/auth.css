@@ -28,6 +28,7 @@
 .np-auth-canvas{height:480px;border:1px solid #cedce9;border-radius:12px;overflow:hidden;margin:20px 0;background:white}
 .np-auth-center{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px;background:#f5f8fc;color:#18344c}
 .np-auth-workspace{height:100%;min-height:100dvh}
+.np-auth-workspace[data-preparing-layout]{visibility:hidden;opacity:0;pointer-events:none}
 .np-auth-form [role=alert],.np-auth-center [role=alert]{color:#ad3232}
 .np-auth-form [role=alert]{padding:10px 12px;border:1px solid #f0d0cc;border-radius:8px;background:#fff7f5;font-size:13px}
 

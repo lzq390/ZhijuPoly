@@ -65,7 +65,7 @@ from task_usage.entitlements import MIGRATION_VERSION as ENTITLEMENT_VERSION
 
 
 def validate_application_migration_ledger(connection, *, require_usage: bool | None = None,
-                                          require_entitlements: bool | None = None):
+                                          require_entitlements: bool | None = None, pipeline=False):
     """Accept exact release-known prefixes, including every intervening expansion."""
     from task_usage.ledger import metering_enabled
     from task_usage.entitlements import enabled
@@ -97,12 +97,13 @@ def validate_application_migration_ledger(connection, *, require_usage: bool | N
     if require_usage or require_entitlements:
         from app.services.usage_schema import validate_usage_schema
         validate_usage_schema(connection)
+    options = {"pipeline": True} if pipeline else {}
     if require_entitlements:
         from app.services.entitlement_schema import validate_entitlement_schema
-        validate_entitlement_schema(connection)
+        validate_entitlement_schema(connection, **options)
     if observed[-1]["version"] in {BILLING_VERSION, RETROSYNTHESIS_VERSION}:
         from app.services.billing_schema import validate_billing_schema
-        validate_billing_schema(connection)
+        validate_billing_schema(connection, **options)
     if observed[-1]["version"] == RETROSYNTHESIS_VERSION:
         from app.services.retrosynthesis_schema import validate_retrosynthesis_schema
         validate_retrosynthesis_schema(connection)

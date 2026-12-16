@@ -32,6 +32,7 @@ from app.auth.settings import AuthSettings
 from app.task_control import configure_task_control
 from app.usage_context import UsageCollector
 from app.usage_middleware import UsageMeteringMiddleware
+from app.routers.overview import router as overview_router
 from app.routers.usage import router as usage_router
 from app.routers.entitlements import router as entitlements_router
 from app.services.entitlement_repository import EntitlementRepository
@@ -41,7 +42,8 @@ from task_usage.entitlements import EntitlementError
 from app.services.entitlement_service import entitlement_exception_handler
 from app.deployment_drain_middleware import DeploymentDrainMiddleware
 from app.middleware import BrowserCrossSiteProtectionMiddleware
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection
+from app.postgres_pool import close_runtime_pools
 from app.postgres_preflight import (
     SCHEMA_TARGET_STARTUP,
     SCHEMA_TARGET_CURRENT_ISOLATION,
@@ -81,6 +83,7 @@ from app.routers.monomer_retrosynthesis import router as monomer_retrosynthesis_
 from app.routers.structure_library import router as structure_library_router
 from app.routers.online_knowledge import router as online_knowledge_router
 from app.routers.predict import router as predict_router
+from app.services import prediction_workers
 from app.routers.polytao import router as polytao_router
 from app.routers.query import router as query_router
 from app.routers.reverse_design import router as reverse_design_router
@@ -188,6 +191,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     api_app.state.settings,
                     residency_lease,
                 )
+            if api_app.state.settings.model_enabled:
+                await run_in_threadpool(prediction_workers.start, api_app.state.settings.model_dir_path)
             if required_startup:
                 with service_context(api_app.state.auth.settings):
                     api_app.state.gpu_runtime_registry.preload_enabled()
@@ -252,6 +257,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # exit.  Stop heartbeats but let the broker reclaim only after
                 # the exact owner PID is gone.
                 await run_in_threadpool(residency_lease.abandon)
+            await run_in_threadpool(prediction_workers.stop)
+            await run_in_threadpool(close_runtime_pools)
 
     app = FastAPI(title="PolyProp API", version="0.1.0", lifespan=lifespan)
     app.add_exception_handler(MonomerDftPublicError, monomer_dft_public_error_handler)
@@ -348,7 +355,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expected_source_tree=os.getenv("BUILD_SOURCE_TREE", ""),
         )
     app.state.smipoly_limiter = anyio.CapacityLimiter(1)
-    app.state.postgres_connection_factory = postgres_connection
+    app.state.postgres_connection_factory = runtime_postgres_connection
     app.state.structure_similarity_index = StructureSimilarityIndex()
     app.state.inflight_api_writes = InflightApiWriteTracker()
     app.state.billing.write_tracker = app.state.inflight_api_writes
@@ -523,6 +530,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_api_route("/health", health, methods=["GET"])
     app.include_router(auth_router)
     app.include_router(billing_router)
+    app.include_router(overview_router)
     app.include_router(usage_router)
     app.include_router(entitlements_router)
     app.include_router(monomer_dft_internal_router)

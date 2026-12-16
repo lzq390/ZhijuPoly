@@ -1,0 +1,366 @@
+{
+  "status": "failed",
+  "decision": "keep_deploy_m6_at_two_active",
+  "production_9011": "model_configuration_source_only",
+  "station_policy": {
+    "test_accounts": 6,
+    "max_active": 5,
+    "workspace_budget_MiB": 10720,
+    "host_memory_floor_MiB": 16384,
+    "disk_low_GiB": 32,
+    "disk_recover_GiB": 36,
+    "user_hard_bytes": 2000000000,
+    "idle_seconds": 90,
+    "backup_available_bytes_before": 16797421568,
+    "backup_required_bytes": 12536870912
+  },
+  "accepted_deploy_m6_baseline": {
+    "active": 2,
+    "workspace_budget_MiB": 4288,
+    "observed_seconds": 86400.12007702887,
+    "cold_p95_ms": 27385,
+    "receipt_sha256": "3908cea4dc41f3426f010a1511ba55bb35bd042c20fa48eaf7e2468839ae9dbc"
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "workload": "three_then_two",
+      "runtime_revision": "447fac8a986bd0aecfae38a4d6e4b360405cd67f",
+      "browser_started": "2026-12-07T02:31:49.123Z",
+      "browser_ended": "2026-12-07T02:35:52.857Z",
+      "ticket_to_authenticated_health_ms_by_role": {
+        "a": 26710,
+        "b": 45149,
+        "c": 49717,
+        "d": 33518,
+        "e": 39465
+      },
+      "first_ticket_to_all_healthy_ms": 51040,
+      "sixth_refused": "workspace_capacity",
+      "same_five_residents_after_refusal": 5,
+      "private_file_writes_and_reads": {
+        "a": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "b": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "c": {
+          "write": {
+            "status": 503,
+            "reason": "workspace_disk_monitor_unavailable"
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "d": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "e": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        }
+      },
+      "model": {
+        "model_id": "deepseek-v4-flash-agent",
+        "native_operations": 5,
+        "quota_operations": 5,
+        "settlements": 5,
+        "unique_actual_upstream_receipts": 20,
+        "input_tokens": 105493,
+        "output_tokens": 624,
+        "peak_reserved_model_streams": 3
+      },
+      "browser_close_to_automatic_recycling_seconds": 255.924,
+      "remaining_residents": 0,
+      "resources": {
+        "samples": 500,
+        "max_gap_seconds": 1.001,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1337028608,
+        "peak_simultaneous_workspace_and_controls_bytes": 1758633984,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 56462483456,
+          "target": 334805958656,
+          "archive_host": 56462483456
+        },
+        "min_guest_backup_available_bytes": 16797421568,
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          0
+        ]
+      },
+      "prediction_values_celsius": {
+        "a": {
+          "native": 70.4328,
+          "visible": "70.43"
+        },
+        "b": {
+          "native": 74.6038,
+          "visible": "74.60"
+        },
+        "c": {
+          "native": 73.48111999999999,
+          "visible": "73.48"
+        },
+        "d": {
+          "native": 73.70632,
+          "visible": "73.71"
+        },
+        "e": {
+          "native": 95.11972,
+          "visible": "95.12"
+        }
+      },
+      "first_observed_assistant_part_ms_by_role": {
+        "a": 37233,
+        "b": 37830,
+        "c": 36195,
+        "d": 31930,
+        "e": 30120
+      },
+      "first_observed_answer_text_ms_by_role": {
+        "a": 51242,
+        "b": 51532,
+        "c": 48103,
+        "d": 39059,
+        "e": 37491
+      }
+    },
+    {
+      "round": 2,
+      "workload": "five_concurrent_web_flows",
+      "runtime_revision": "447fac8a986bd0aecfae38a4d6e4b360405cd67f",
+      "browser_started": "2026-12-07T02:40:10.965Z",
+      "browser_ended": "2026-12-07T02:43:09.395Z",
+      "ticket_to_authenticated_health_ms_by_role": {
+        "a": 46424,
+        "b": 39813,
+        "c": 50501,
+        "d": 33659,
+        "e": 27339
+      },
+      "first_ticket_to_all_healthy_ms": 51626,
+      "sixth_refused": "workspace_capacity",
+      "same_five_residents_after_refusal": 5,
+      "private_file_writes_and_reads": {
+        "a": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "b": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "c": {
+          "write": {
+            "status": 503,
+            "reason": "workspace_disk_monitor_unavailable"
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "d": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        },
+        "e": {
+          "write": {
+            "status": 200
+          },
+          "read": {
+            "status": 200
+          },
+          "health": {
+            "status": 200,
+            "healthy": true
+          }
+        }
+      },
+      "model": {
+        "model_id": "deepseek-v4-flash-agent",
+        "native_operations": 0,
+        "quota_operations": 0,
+        "settlements": 0,
+        "unique_actual_upstream_receipts": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "peak_reserved_model_streams": 0
+      },
+      "browser_close_to_automatic_recycling_seconds": 249.656,
+      "remaining_residents": 0,
+      "resources": {
+        "samples": 428,
+        "max_gap_seconds": 1.001,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1312505856,
+        "peak_simultaneous_workspace_and_controls_bytes": 1729642496,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 56308035584,
+          "target": 334291853312,
+          "archive_host": 56308035584
+        },
+        "min_guest_backup_available_bytes": 16797421568,
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          0
+        ]
+      },
+      "prior_round_authenticated_readbacks": {
+        "a": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "b": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "c": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "d": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "e": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        }
+      },
+      "refused_web_phase": {
+        "a": "create_session",
+        "b": "send_message",
+        "c": "create_session",
+        "d": "send_message",
+        "e": "send_message"
+      }
+    }
+  ],
+  "overall": {
+    "samples": 10,
+    "nearest_rank_p95_ms": 50501,
+    "within_30s": 2,
+    "five_user_workflows_attempted_per_round": 5,
+    "upstream_actual": 20,
+    "distinct_native": 5,
+    "distinct_quota_settlements": 5,
+    "group_nearest_rank_p95_ms": 51626,
+    "host_oom_delta": 0,
+    "docker_oom_events": 0,
+    "cgroup_oom_kills": 0,
+    "new_candidate_oncall_receipts": 0
+  },
+  "evidence_sha256": {
+    "load/round-1-browser.json": "619557ac96c38dcfcbe5bc0ee45ddd87cd7ce8dd993d7fe94fa5ac02078d5947",
+    "load/round-1-summary.json": "68ba258d931f0aef934c82bf6b41dd5c0422c6a74af230787c55dab78660dfab",
+    "load/round-1-all-account-audit.json": "2960032ee027a2adfbd6675af1dbb929bc53ad5f6e57583a2f126d97b393fa63",
+    "resources/measured-1-resources.json": "8fb1eaeb0810dedd73e38342db78cc85ce8dbc9c5af2b2eec7f5e3d5b87c8f77",
+    "load/round-1-answer-replay.json": "a57d515c402c320421d57c7419acf345c9b749c79724152fd8ad18c2ce92b64e",
+    "load/round-2-browser.json": "fd8abf9bc671987f3d63f2aae6d05f85fdef678104fe1c25b65dd8adef8fc1d5",
+    "load/round-2-summary.json": "f63278363c674506d2ee0638c6c7ac3c1da52390161a2f322019c27c751948ad",
+    "load/round-2-all-account-audit.json": "7809064f8503134f7f2370ae4b4833b11476c8f165373d1a24209a95c8c6372a",
+    "resources/measured-2-resources.json": "34af98f5286edb1a41c9ca3e88e7d18062f8ce49add37f0a458b0a790356d303",
+    "timeline-five-final.json": "51a7f574685b497a7670d88d6f7269c3ca116a0fa60150c31a62fdc3d6c2591f",
+    "load/both-rounds-authoritative-accounting.json": "0805135e60006ac727ec3f1d4b844a08dbf5b8f680d9f7eb70d7d250772bb080",
+    "backup-free.json": "a8dd9dd39bd82d7c9124116120ecea719d81317b9c2d16362440ecbce0380d34",
+    "resources/five-workload-acceptance.json": "8b9bcda0bd4cbd71732af01cf6a996f3bd12bfa35f86a4fc4e41fcbf59a8b8f2",
+    "five-site-gate-sealed.json": "b2aa395c1ae5138ea8fa1a17813456d4e28f2ab70b2875f63334e3539f59eeca",
+    "five-site-services-offline.json": "a76f2e0caa8009d326f74e838d5d835cef4fdf3d90ab38aeb9e044b8c51ed9fe",
+    "storage-closed.json": "9d1f1ab15ed390fcb5933e38595758a0a7ecfae3e9f254c4d7bd1ae5fb5f0aef"
+  },
+  "final_state": {
+    "deploy_m6_source_and_recovery_checks": {
+      "source_media": true,
+      "restore_and_backup_media": true,
+      "source_site_sha256": true,
+      "source_members_sha256": true,
+      "source_owners_sha256": true,
+      "metadata": true,
+      "roster": true,
+      "budget_mib": true,
+      "max_slots": true,
+      "launcher_pid": true,
+      "launcher_tree_sha": true,
+      "control_count": true,
+      "gate": true
+    },
+    "trial_gate_enabled": false,
+    "trial_launcher_and_supervisor_exited": true,
+    "trial_containers_running": 0,
+    "trial_vm_closed": true,
+    "trial_relay_closed": true,
+    "trial_oncall_closed": true,
+    "trial_disks_retained": 13,
+    "archive_manifest_sha256": "17105e88862fc7c39232a478dfa5794d210d52dd8d8faf535a33df14a5298fe3"
+  }
+}

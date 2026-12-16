@@ -2,8 +2,16 @@ from __future__ import annotations
 
 from app.usage_context import usage_span
 
+import json
+import logging
+import os
 import warnings
 from pathlib import Path
+from threading import Lock
+from time import monotonic_ns
+
+from app.services import prediction_queue as rf
+from app.services import prediction_workers
 
 import joblib
 import numpy as np
@@ -70,6 +78,8 @@ DESCRIPTOR_COUNT = len(DESCRIPTOR_FUNCS)
 FEATURE_CLIP_ABS = 1e6
 
 _model_cache: dict[str, object] = {}
+_model_load_locks = {name: Lock() for name in PROPERTY_MODELS}
+_fallback_load_lock = Lock()
 
 
 def _get_model_dir(model_dir: Path | None = None) -> Path:
@@ -107,25 +117,33 @@ def load_model(property_name: str, model_dir: Path | None = None):
     if cache_key in _model_cache:
         return _model_cache[cache_key]
 
-    if not model_path.exists():
-        raise ModelArtifactError(f"model file not found for '{property_name}': {model_path}")
+    with _model_load_locks.get(property_name, _fallback_load_lock):
+        if cache_key in _model_cache:
+            return _model_cache[cache_key]
+        if not model_path.exists():
+            raise ModelArtifactError(f"model file not found for '{property_name}': {model_path}")
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", InconsistentVersionWarning)
-        model = joblib.load(model_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", InconsistentVersionWarning)
+            model = joblib.load(model_path)
 
-    expected_features = getattr(model, "n_features_in_", None)
-    if expected_features is not None and int(expected_features) != DESCRIPTOR_COUNT:
-        raise ModelArtifactError(
-            "model feature size mismatch for "
-            f"'{property_name}': expected {DESCRIPTOR_COUNT}, got {expected_features}"
-        )
+        expected_features = getattr(model, "n_features_in_", None)
+        if expected_features is not None and int(expected_features) != DESCRIPTOR_COUNT:
+            raise ModelArtifactError(
+                "model feature size mismatch for "
+                f"'{property_name}': expected {DESCRIPTOR_COUNT}, got {expected_features}"
+            )
 
-    if not hasattr(model, "predict"):
-        raise ModelArtifactError(f"model artifact does not expose predict(): {model_path}")
+        if not hasattr(model, "predict"):
+            raise ModelArtifactError(f"model artifact does not expose predict(): {model_path}")
 
-    _model_cache[cache_key] = model
-    return model
+        if rf.prediction_queue is not None:
+            from sklearn.ensemble import RandomForestRegressor
+            # The shipped forests use n_jobs=-1. Bound parallelism across requests on shared portal CPUs.
+            if isinstance(model, RandomForestRegressor):
+                model.n_jobs = 1
+        _model_cache[cache_key] = model
+        return model
 
 
 def smiles_to_features(smiles: str) -> np.ndarray:
@@ -147,11 +165,106 @@ def smiles_to_features(smiles: str) -> np.ndarray:
     return _normalize_feature_vector(descriptor_values)
 
 
-def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None) -> dict[str, float]:
+def _predict_single_row(model, features: np.ndarray) -> float:
+    """Avoid building a joblib batch per property on the resident numeric process."""
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.tree import DecisionTreeRegressor
+
+    if (type(model) is not RandomForestRegressor or model.n_outputs_ != 1 or model.n_jobs != 1
+            or features.shape != (1, DESCRIPTOR_COUNT) or model.n_features_in_ != DESCRIPTOR_COUNT
+            or not model.estimators_ or not np.isfinite(features).all()
+            or np.max(np.abs(features)) > FEATURE_CLIP_ABS
+            or not all(type(t) is DecisionTreeRegressor and t.n_features_in_ == DESCRIPTOR_COUNT
+                       and t.n_outputs_ == 1 for t in model.estimators_)):
+        return float(model.predict(features)[0])
+    # The public forest predictor also validates once and passes float32 to
+    # every tree. Preserve serial float64 accumulation order, including ties.
+    row = np.ascontiguousarray(features, dtype=np.float32)
+    total = 0.0
+    for tree in model.estimators_:
+        total += float(tree.predict(row, check_input=False)[0])
+    return total / len(model.estimators_)
+
+
+def _predict_property(property_name: str, features: np.ndarray, model_dir: Path) -> tuple[float, int]:
+    model = load_model(property_name, model_dir)
+    started = monotonic_ns()
+    value = (_predict_single_row(model, features) if os.getenv("RF_PREDICTION_SINGLE_ROW") == "1"
+             else float(model.predict(features)[0]))
+    return value, (monotonic_ns() - started) // 1_000_000
+
+
+def _compute(pool, ticket, fn, *args, renew=None):
+    if ticket is None:
+        return pool.call(fn, *args)
+    from app.task_control import admission
+
+    # Only the numerical call holds a CPU permit. The owner ticket is still
+    # live across waits, independent metering transactions and all nine calls.
+    permits = rf.prediction_queue.compute_slots
+    before = monotonic_ns()
+    if renew is None:
+        permits.acquire()
+    else:
+        # If first start had to wait, release the wake-up permit before
+        # rechecking this login and membership. No DB work holds a CPU slot.
+        from fastapi import HTTPException
+        deadline = before + rf.prediction_queue.timeout * 1e9
+        while True:
+            # A slow recheck can exhaust the deadline even if a permit is
+            # now free. Check the time before every attempt to start.
+            remaining = (deadline - monotonic_ns()) / 1e9
+            if remaining > 0 and permits.acquire(blocking=False):
+                break
+            if remaining <= 0 or not permits.acquire(timeout=remaining):
+                raise HTTPException(429, {"code": "prediction_compute_queue_timeout",
+                                          "message": "性质预测等待计算资源超时，请重试。"})
+            permits.release()
+            ticket.timings.compute_queue_ms += (monotonic_ns() - before) / 1e6
+            ticket.timings.renew_count += 1
+            renew()
+            before = monotonic_ns()
+    started = monotonic_ns()
+    try:
+        ticket.timings.compute_queue_ms += (started - before) / 1e6
+        if renew is not None:
+            ticket.timings.first_compute_queue_ms = ticket.timings.compute_queue_ms
+            ticket.timings.pre_compute_ms = (started / 1e9 - ticket.started) * 1000
+        with admission("cpu"):
+            # The next owner's own checks may overlap this feature call.
+            # Never hand off on a wake-up permit or on a forest call.
+            if renew is not None and rf.prediction_queue.early_handoff:
+                rf.prediction_queue.handoff(ticket)
+            return pool.call(fn, *args)
+    finally:
+        elapsed = (monotonic_ns() - started) / 1e6
+        ticket.timings.compute_slot_ms += elapsed
+        if renew is not None:
+            ticket.timings.feature_slot_ms = elapsed
+        permits.release()
+
+
+def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None, *,
+                       split_ticket: rf.Ticket | None = None, renew=None) -> dict[str, float]:
     if not properties:
         raise UnsupportedPredictionPropertyError("at least one property must be requested")
 
-    features = smiles_to_features(smiles)
+    directory = _get_model_dir(model_dir)
+    pool = prediction_workers.workers
+    if pool is not None and pool.model_dir != directory:
+        pool = None
+    if split_ticket is not None and (pool is None or pool.count != rf.prediction_queue.workers):
+        raise RuntimeError("Split RF execution requires the configured numeric pool")
+    timed = pool is not None and os.getenv("RF_PREDICTION_TIMING") == "1"
+    if timed:
+        started = monotonic_ns()
+        model_ms = worker_ns = 0
+    features = (_compute(pool, split_ticket, smiles_to_features, smiles, renew=renew)
+                if pool is not None else smiles_to_features(smiles))
+    if timed:
+        feature_ns = monotonic_ns() - started
+    if split_ticket is not None and not split_ticket.handed_off:
+        rf.prediction_queue.handoff(split_ticket)
     available_properties = set(get_available_properties(model_dir))
     predictions: dict[str, float] = {}
     for property_name in properties:
@@ -159,23 +272,75 @@ def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | Non
             raise UnsupportedPredictionPropertyError(
                 f"unsupported prediction property: {property_name}"
             )
-        model = load_model(property_name, model_dir)
-        with usage_span("predict"):
-            value = model.predict(features)[0]
-        predictions[property_name] = float(value)
+        if pool is None:
+            model = load_model(property_name, model_dir)
+            with usage_span("predict"):
+                predictions[property_name] = float(model.predict(features)[0])
+        else:
+            # Commit this property's admission before its actual numerical call; finish in the same owner context.
+            if split_ticket is not None:
+                enter = monotonic_ns()
+            with usage_span("predict") as span:
+                if timed or split_ticket is not None:
+                    before_call = monotonic_ns()
+                value, elapsed_ms = _compute(pool, split_ticket, _predict_property, property_name, features, directory)
+                if timed or split_ticket is not None:
+                    after_call = monotonic_ns()
+                if timed:
+                    worker_ns += after_call - before_call
+                    model_ms += elapsed_ms
+                span.set_metrics({"execution_ms": elapsed_ms})
+                predictions[property_name] = value
+            if split_ticket is not None:
+                split_ticket.timings.metering_ms += (before_call - enter + monotonic_ns() - after_call) / 1e6
 
+    if timed:
+        # Worker wall time includes IPC and process scheduling. Never log
+        # structures, feature vectors, predictions or owner identifiers.
+        total_ns = monotonic_ns() - started
+        logging.getLogger("uvicorn.error").info(json.dumps(dict(
+            event="rf_compute", slots=pool.count, properties=len(properties),
+            feature_wall_ms=round(feature_ns / 1e6, 3), forest_wall_ms=round(worker_ns / 1e6, 3),
+            forest_compute_ms=model_ms, parent_ms=round((total_ns - feature_ns - worker_ns) / 1e6, 3),
+        ), separators=(",", ":")))
     return predictions
 
 
-def predict(smiles: str, properties: list[str], model_dir: Path | None = None) -> dict[str, float]:
-    from app.task_control import admission, authorize_memory_start
+def predict(smiles: str, properties: list[str], model_dir: Path | None = None, *,
+            slot: rf.Ticket | None = None, confirm_session=None) -> dict[str, float]:
+    from app.task_control import admission, authorize_prediction_start
     from app.auth.context import current_owner_id
     from fastapi import HTTPException
     from app.services.private_quotas import PrivateQuotaSettings
     if len(smiles) > PrivateQuotaSettings.from_environment().prediction_smiles_characters:
         raise InvalidSmilesError("SMILES exceeds the prediction input limit")
     properties = list(dict.fromkeys(properties))
-    with admission("cpu"):
-        if not authorize_memory_start(current_owner_id()):
-            raise HTTPException(403, "Account disabled before execution")
-        return _predict_unbounded(smiles, properties, model_dir)
+    owner = current_owner_id()
+    queue = rf.prediction_queue
+    # HTTP has already waited asynchronously. Synchronous skill/query callers use the same FIFO.
+    local_slot = queue.register(owner) if queue is not None and slot is None else None
+    try:
+        if local_slot is not None:
+            queue.wait(local_slot)
+        ticket = local_slot or slot
+        if ticket is not None and ticket.timings is not None:
+            if ticket.owner != owner or ticket.state != "running":
+                raise HTTPException(403, "Invalid prediction admission")
+            def authorize():
+                before = monotonic_ns()
+                if confirm_session is not None:
+                    confirm_session()
+                if not authorize_prediction_start(owner):
+                    raise HTTPException(403, "Account disabled before execution")
+                elapsed = (monotonic_ns() - before) / 1e6
+                ticket.timings.start_auth_ms += elapsed
+                ticket.timings.authorization_ms += elapsed
+            authorize()
+            return _predict_unbounded(smiles, properties, model_dir, split_ticket=ticket, renew=authorize)
+        with admission("cpu"):
+            if not authorize_prediction_start(owner):
+                raise HTTPException(403, "Account disabled before execution")
+            return _predict_unbounded(smiles, properties, model_dir)
+    finally:
+        if local_slot is not None:
+            queue.release(local_slot)

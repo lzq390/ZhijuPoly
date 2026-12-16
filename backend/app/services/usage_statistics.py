@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.auth.context import current_owner_id
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection as postgres_connection
 from app.usage_groups import resolve_group_modules
 from task_usage.ledger import METRICS, STATUSES, _MODULE
 
@@ -163,6 +163,24 @@ class UsageStatistics:
                     target["value"] = (target["value"] or 0) + value["value"]
         return {"period": {"start": start.isoformat(), "end": end.isoformat(), "timezone": timezone, "basis": "task_submitted_at"},
                 "totals": totals, "modules": list(groups.values()), "daily": daily}
+
+    def knowledge_daily(self, start, end):
+        start, end = period(start, end)
+        members = resolve_group_modules(None, "knowledge")
+        with postgres_connection(self.dsn, readonly_snapshot=True) as connection:
+            # The heatmap needs one count per retained root, on the first
+            # submission day. Retry metrics and child executions are not used.
+            rows = connection.execute("""
+                WITH roots AS (
+                    SELECT module,task_id,min(coalesce(submitted_at,first_occurred_at)) AS cohort_at
+                    FROM usage.attempts
+                    WHERE owner_user_id=%s AND module=ANY(%s) AND kind='task' AND parent_task_id IS NULL
+                    GROUP BY module,task_id
+                )
+                SELECT (cohort_at AT TIME ZONE 'Asia/Shanghai')::date AS date,count(*) AS tasks FROM roots
+                WHERE cohort_at >= %s AND cohort_at < %s GROUP BY date ORDER BY date
+            """, (current_owner_id(), list(members), start, end))
+            return [{"date": row["date"].isoformat(), "tasks": row["tasks"]} for row in rows]
 
     def activity(self, *, module=None, module_group=None, offset=0, limit=25):
         owner = current_owner_id()

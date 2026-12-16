@@ -1,0 +1,743 @@
+{
+  "measured_from_utc": "2026-12-10T06:40:17.608Z",
+  "planned": 20,
+  "units": "milliseconds",
+  "percentile": "Nearest rank over all planned accounts, with unavailable measurements counted last.",
+  "scope": "Trusted home send to persisted user message SSE; trusted old sidebar click to full matched visible assistant reply. Same 20 owners under dedicated mixed RF/model workload.",
+  "timing_note": "Each row of the action waterfall describes a separate segment. Router timings, native totals, marks, and nested operation times overlap; their P95 values cannot be added.",
+  "post_note": "The synchronous message POST may return after model generation. Its upstream_headers and router_total extend beyond the SSE acknowledgement.",
+  "admission_note": "write_admission measures a distinct supervisor check-write RPC. Internal process startup, lock wait and disk/guest quota observation were not separately timed.",
+  "windows": {
+    "send_ms": {
+      "samples": 20,
+      "p50_ms": 8294,
+      "p95_ms": 8379,
+      "max_ms": 8398
+    },
+    "old_ms": {
+      "samples": 20,
+      "p50_ms": 3139,
+      "p95_ms": 3466,
+      "max_ms": 4456
+    },
+    "browser_clock_bound_ms": {
+      "samples": 20,
+      "p50_ms": 2.1,
+      "p95_ms": 4.7,
+      "max_ms": 4.7
+    }
+  },
+  "waterfalls": {
+    "send_stages": {
+      "click_to_create_request": {
+        "samples": 20,
+        "p50_ms": 48.76,
+        "p95_ms": 51.9,
+        "max_ms": 52.77
+      },
+      "create_complete_to_post": {
+        "samples": 20,
+        "p50_ms": 184.24,
+        "p95_ms": 208.04,
+        "max_ms": 210.92
+      },
+      "create_request_to_complete": {
+        "samples": 20,
+        "p50_ms": 3821.72,
+        "p95_ms": 3868.98,
+        "max_ms": 3878.52
+      },
+      "native_entry_to_user_published": {
+        "samples": 20,
+        "p50_ms": 814.97,
+        "p95_ms": 949.95,
+        "max_ms": 985.03
+      },
+      "post_to_native_entry": {
+        "samples": 20,
+        "p50_ms": 3398.15,
+        "p95_ms": 3434.99,
+        "max_ms": 3458.13
+      },
+      "published_to_browser_sse": {
+        "samples": 20,
+        "p50_ms": 3.6,
+        "p95_ms": 21.8,
+        "max_ms": 23.6
+      }
+    },
+    "old_stages": {
+      "body_complete_to_full_visible": {
+        "samples": 20,
+        "p50_ms": 95.78,
+        "p95_ms": 122.07,
+        "max_ms": 128.61
+      },
+      "body_headers_to_complete": {
+        "samples": 20,
+        "p50_ms": 8.5,
+        "p95_ms": 19.93,
+        "max_ms": 22.78
+      },
+      "body_request_to_headers": {
+        "samples": 20,
+        "p50_ms": 2980.88,
+        "p95_ms": 3306.18,
+        "max_ms": 4279.49
+      },
+      "click_to_body_request": {
+        "samples": 20,
+        "p50_ms": 50.35,
+        "p95_ms": 71.07,
+        "max_ms": 76.57
+      }
+    }
+  },
+  "other_observations": {
+    "body.native_total": {
+      "samples": 20,
+      "p50_ms": 2798.48,
+      "p95_ms": 3014.7,
+      "max_ms": 4189.17
+    },
+    "body.router.router_total": {
+      "samples": 20,
+      "p50_ms": 2924.32,
+      "p95_ms": 3240.46,
+      "max_ms": 4218.37
+    },
+    "body.router.transport_check": {
+      "samples": 20,
+      "p50_ms": 18.59,
+      "p95_ms": 22.09,
+      "max_ms": 22.22
+    },
+    "body.router.upstream_headers": {
+      "samples": 20,
+      "p50_ms": 2803.12,
+      "p95_ms": 3023.28,
+      "max_ms": 4199.47
+    },
+    "body.router.validate_cached": {
+      "samples": 15,
+      "p50_ms": 0,
+      "p95_ms": null,
+      "max_ms": 0
+    },
+    "body.router.validate_join": {
+      "samples": 5,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0
+    },
+    "body.router.validate_wait": {
+      "samples": 5,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 639.99
+    },
+    "body.span.list_message_ids": {
+      "samples": 20,
+      "p50_ms": 326.81,
+      "p95_ms": 420.74,
+      "max_ms": 444.38
+    },
+    "body.span.list_part_ids": {
+      "samples": 20,
+      "p50_ms": 869.18,
+      "p95_ms": 948.97,
+      "max_ms": 1450.1
+    },
+    "body.span.read_message_record": {
+      "samples": 20,
+      "p50_ms": 420.11,
+      "p95_ms": 530.53,
+      "max_ms": 749.97
+    },
+    "body.span.read_part_record": {
+      "samples": 20,
+      "p50_ms": 1210.92,
+      "p95_ms": 1316.29,
+      "max_ms": 1543.54
+    },
+    "body.span.records_read_json": {
+      "samples": 20,
+      "p50_ms": 2267.67,
+      "p95_ms": 2520.64,
+      "max_ms": 3328.67
+    },
+    "body.span.records_read_lock": {
+      "samples": 20,
+      "p50_ms": 0.85,
+      "p95_ms": 0.96,
+      "max_ms": 0.97
+    },
+    "body.span.resolve_message_owner": {
+      "samples": 20,
+      "p50_ms": 661.68,
+      "p95_ms": 773.19,
+      "max_ms": 1131.76
+    },
+    "body.span.resolve_session_owner": {
+      "samples": 20,
+      "p50_ms": 910.59,
+      "p95_ms": 1034.72,
+      "max_ms": 1444.82
+    },
+    "click_to_route_frame": {
+      "samples": 20,
+      "p50_ms": 44.7,
+      "p95_ms": 57.7,
+      "max_ms": 69.4
+    },
+    "create.mark.session_durable": {
+      "samples": 20,
+      "p50_ms": 686.12,
+      "p95_ms": 762.92,
+      "max_ms": 784.75
+    },
+    "create.native_total": {
+      "samples": 20,
+      "p50_ms": 688.07,
+      "p95_ms": 764.25,
+      "max_ms": 786.81
+    },
+    "create.router.router_total": {
+      "samples": 20,
+      "p50_ms": 3801.63,
+      "p95_ms": 3838.04,
+      "max_ms": 3842.85
+    },
+    "create.router.transport_check": {
+      "samples": 20,
+      "p50_ms": 0.97,
+      "p95_ms": 3.61,
+      "max_ms": 3.74
+    },
+    "create.router.upstream_headers": {
+      "samples": 20,
+      "p50_ms": 823.55,
+      "p95_ms": 886.54,
+      "max_ms": 919.56
+    },
+    "create.router.validate_auth_commit": {
+      "samples": 10,
+      "p50_ms": 1.01,
+      "p95_ms": null,
+      "max_ms": 1.01
+    },
+    "create.router.validate_auth_connect": {
+      "samples": 10,
+      "p50_ms": 67.72,
+      "p95_ms": null,
+      "max_ms": 67.72
+    },
+    "create.router.validate_authority_total": {
+      "samples": 10,
+      "p50_ms": 179.93,
+      "p95_ms": null,
+      "max_ms": 179.93
+    },
+    "create.router.validate_cached": {
+      "samples": 18,
+      "p50_ms": 0,
+      "p95_ms": null,
+      "max_ms": 0
+    },
+    "create.router.validate_call": {
+      "samples": 10,
+      "p50_ms": 192.46,
+      "p95_ms": null,
+      "max_ms": 192.46
+    },
+    "create.router.validate_grant_binding": {
+      "samples": 10,
+      "p50_ms": 6.94,
+      "p95_ms": null,
+      "max_ms": 6.94
+    },
+    "create.router.validate_grant_login": {
+      "samples": 10,
+      "p50_ms": 8.44,
+      "p95_ms": null,
+      "max_ms": 8.44
+    },
+    "create.router.validate_handoff_lookup": {
+      "samples": 10,
+      "p50_ms": 8.86,
+      "p95_ms": null,
+      "max_ms": 8.86
+    },
+    "create.router.validate_handoff_recheck": {
+      "samples": 10,
+      "p50_ms": 1.74,
+      "p95_ms": null,
+      "max_ms": 1.74
+    },
+    "create.router.validate_join": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0
+    },
+    "create.router.validate_member_commit": {
+      "samples": 10,
+      "p50_ms": 1.35,
+      "p95_ms": null,
+      "max_ms": 1.35
+    },
+    "create.router.validate_member_connect": {
+      "samples": 10,
+      "p50_ms": 70.21,
+      "p95_ms": null,
+      "max_ms": 70.21
+    },
+    "create.router.validate_member_expiry": {
+      "samples": 10,
+      "p50_ms": 1.52,
+      "p95_ms": null,
+      "max_ms": 1.52
+    },
+    "create.router.validate_member_tier": {
+      "samples": 10,
+      "p50_ms": 15.64,
+      "p95_ms": null,
+      "max_ms": 15.64
+    },
+    "create.router.validate_wait": {
+      "samples": 11,
+      "p50_ms": 171.43,
+      "p95_ms": null,
+      "max_ms": 191.67
+    },
+    "create.router.write_admission": {
+      "samples": 20,
+      "p50_ms": 2907.03,
+      "p95_ms": 2937.05,
+      "max_ms": 2939.04
+    },
+    "create.span.create_session_record_and_index": {
+      "samples": 20,
+      "p50_ms": 682.57,
+      "p95_ms": 759.98,
+      "max_ms": 782.39
+    },
+    "create.span.records_read_json": {
+      "samples": 20,
+      "p50_ms": 127.6,
+      "p95_ms": 147.03,
+      "max_ms": 148.35
+    },
+    "create.span.records_read_lock": {
+      "samples": 20,
+      "p50_ms": 0.38,
+      "p95_ms": 0.51,
+      "max_ms": 0.56
+    },
+    "create.span.records_write_json": {
+      "samples": 20,
+      "p50_ms": 378.12,
+      "p95_ms": 419.53,
+      "max_ms": 431.23
+    },
+    "create.span.records_write_lock": {
+      "samples": 20,
+      "p50_ms": 0.16,
+      "p95_ms": 0.28,
+      "max_ms": 0.36
+    },
+    "create.span.records_write_mkdir": {
+      "samples": 20,
+      "p50_ms": 177.52,
+      "p95_ms": 240.66,
+      "max_ms": 266.11
+    },
+    "create.span.resolve_session_owner": {
+      "samples": 20,
+      "p50_ms": 128.14,
+      "p95_ms": 147.49,
+      "max_ms": 148.88
+    },
+    "route_frame_to_full_visible": {
+      "samples": 20,
+      "p50_ms": 3092,
+      "p95_ms": 3413.6,
+      "max_ms": 4407.9
+    },
+    "send.mark.begin_user_message": {
+      "samples": 20,
+      "p50_ms": 73.9,
+      "p95_ms": 99.41,
+      "max_ms": 137.91
+    },
+    "send.mark.enter_prompt": {
+      "samples": 20,
+      "p50_ms": 2.58,
+      "p95_ms": 4.99,
+      "max_ms": 6.15
+    },
+    "send.mark.user_message_prepared": {
+      "samples": 20,
+      "p50_ms": 136.21,
+      "p95_ms": 194.87,
+      "max_ms": 202.88
+    },
+    "send.native_total": {
+      "samples": 20,
+      "p50_ms": 814.97,
+      "p95_ms": 949.95,
+      "max_ms": 985.03
+    },
+    "send.router.router_total": {
+      "samples": 20,
+      "p50_ms": 304849.87,
+      "p95_ms": 566702.9,
+      "max_ms": 594487.34
+    },
+    "send.router.transport_check": {
+      "samples": 20,
+      "p50_ms": 17.07,
+      "p95_ms": 22.89,
+      "max_ms": 23.24
+    },
+    "send.router.upstream_headers": {
+      "samples": 20,
+      "p50_ms": 301637.04,
+      "p95_ms": 563530.35,
+      "max_ms": 591340.8
+    },
+    "send.router.validate_auth_commit": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0.39
+    },
+    "send.router.validate_auth_connect": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 18.77
+    },
+    "send.router.validate_authority_total": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 57.24
+    },
+    "send.router.validate_cached": {
+      "samples": 20,
+      "p50_ms": 0,
+      "p95_ms": 0,
+      "max_ms": 0
+    },
+    "send.router.validate_call": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 60.86
+    },
+    "send.router.validate_grant_binding": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 1.42
+    },
+    "send.router.validate_grant_login": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 2.33
+    },
+    "send.router.validate_handoff_lookup": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 3.89
+    },
+    "send.router.validate_handoff_recheck": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0.68
+    },
+    "send.router.validate_member_commit": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0.25
+    },
+    "send.router.validate_member_connect": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 18.96
+    },
+    "send.router.validate_member_expiry": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 0.86
+    },
+    "send.router.validate_member_tier": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 7.24
+    },
+    "send.router.validate_wait": {
+      "samples": 1,
+      "p50_ms": null,
+      "p95_ms": null,
+      "max_ms": 60.43
+    },
+    "send.router.write_admission": {
+      "samples": 20,
+      "p50_ms": 3179.83,
+      "p95_ms": 3249.8,
+      "max_ms": 3389.3
+    },
+    "send.span.allocate_message_id": {
+      "samples": 20,
+      "p50_ms": 61.16,
+      "p95_ms": 89.65,
+      "max_ms": 102.65
+    },
+    "send.span.load_prompt_session": {
+      "samples": 20,
+      "p50_ms": 68.51,
+      "p95_ms": 96.45,
+      "max_ms": 136.15
+    },
+    "send.span.records_read_json": {
+      "samples": 20,
+      "p50_ms": 257.5,
+      "p95_ms": 320.77,
+      "max_ms": 328.01
+    },
+    "send.span.records_read_lock": {
+      "samples": 20,
+      "p50_ms": 0.16,
+      "p95_ms": 0.22,
+      "max_ms": 0.23
+    },
+    "send.span.records_write_json": {
+      "samples": 20,
+      "p50_ms": 461.8,
+      "p95_ms": 541.58,
+      "max_ms": 552.97
+    },
+    "send.span.records_write_lock": {
+      "samples": 20,
+      "p50_ms": 0.11,
+      "p95_ms": 0.21,
+      "max_ms": 0.25
+    },
+    "send.span.records_write_mkdir": {
+      "samples": 20,
+      "p50_ms": 73.72,
+      "p95_ms": 118.94,
+      "max_ms": 160.17
+    },
+    "send.span.resolve_agent": {
+      "samples": 20,
+      "p50_ms": 0.41,
+      "p95_ms": 0.67,
+      "max_ms": 0.9
+    },
+    "send.span.resolve_session_owner": {
+      "samples": 20,
+      "p50_ms": 182.59,
+      "p95_ms": 245.6,
+      "max_ms": 254.24
+    },
+    "send.span.session_revert_cleanup": {
+      "samples": 20,
+      "p50_ms": 0.25,
+      "p95_ms": 0.44,
+      "max_ms": 0.47
+    },
+    "send.span.write_user_record_and_index": {
+      "samples": 20,
+      "p50_ms": 671.55,
+      "p95_ms": 844.38,
+      "max_ms": 848.15
+    },
+    "send.two_sequential_write_admissions": {
+      "samples": 20,
+      "p50_ms": 6094.95,
+      "p95_ms": 6167.4,
+      "max_ms": 6307.88
+    }
+  },
+  "slowest_stage_per_account": {
+    "send_stages": {
+      "create_request_to_complete": 20
+    },
+    "old_stages": {
+      "body_request_to_headers": 20
+    }
+  },
+  "native_join": {
+    "create": {
+      "matched_router_ids": 20,
+      "operation_counts_per_owner": {
+        "create_session_record_and_index": {
+          "1": 20
+        },
+        "records_read_json": {
+          "1": 20
+        },
+        "records_read_lock": {
+          "1": 20
+        },
+        "records_write_json": {
+          "2": 20
+        },
+        "records_write_lock": {
+          "2": 20
+        },
+        "records_write_mkdir": {
+          "2": 20
+        },
+        "resolve_session_owner": {
+          "1": 20
+        }
+      }
+    },
+    "send": {
+      "matched_router_ids": 20,
+      "operation_counts_per_owner": {
+        "allocate_message_id": {
+          "1": 20
+        },
+        "load_prompt_session": {
+          "1": 20
+        },
+        "records_read_json": {
+          "4": 20
+        },
+        "records_read_lock": {
+          "4": 20
+        },
+        "records_write_json": {
+          "2": 20
+        },
+        "records_write_lock": {
+          "2": 20
+        },
+        "records_write_mkdir": {
+          "2": 20
+        },
+        "resolve_agent": {
+          "1": 20
+        },
+        "resolve_session_owner": {
+          "3": 20
+        },
+        "session_revert_cleanup": {
+          "1": 20
+        },
+        "write_user_record_and_index": {
+          "1": 20
+        }
+      },
+      "final_post_response_id_obtained": 20,
+      "missing_final_post_response_id": 0
+    },
+    "body": {
+      "matched_router_ids": 20,
+      "operation_counts_per_owner": {
+        "list_message_ids": {
+          "1": 20
+        },
+        "list_part_ids": {
+          "2": 20
+        },
+        "read_message_record": {
+          "2": 20
+        },
+        "read_part_record": {
+          "4": 20
+        },
+        "records_read_json": {
+          "21": 20
+        },
+        "records_read_lock": {
+          "21": 20
+        },
+        "resolve_message_owner": {
+          "6": 20
+        },
+        "resolve_session_owner": {
+          "9": 20
+        }
+      }
+    }
+  },
+  "complete_by_returned_id": true,
+  "verified_full_old_body": 20,
+  "verified_persisted_user": 20,
+  "old_response_matches_per_owner": {
+    "1": 20
+  },
+  "old_body_preloads_per_owner": {
+    "0": 20
+  },
+  "browser_native_clock_verified": 20,
+  "physical_overlap": {
+    "first": {
+      "own_rf_at_click": 20,
+      "own_rf_during_action": 20,
+      "own_model_reserved_at_click": 0,
+      "physical_model_at_click": 0,
+      "rf_inflight_at_click": [
+        20,
+        20
+      ],
+      "models_reserved_at_click": [
+        0,
+        0
+      ]
+    },
+    "old": {
+      "own_rf_at_click": 20,
+      "own_rf_during_action": 20,
+      "own_model_reserved_at_click": 1,
+      "physical_model_at_click": 20,
+      "rf_inflight_at_click": [
+        20,
+        20
+      ],
+      "models_reserved_at_click": [
+        1,
+        1
+      ]
+    }
+  },
+  "model_request_states": {
+    "actual": 61
+  },
+  "model_dispatch_known": 61,
+  "model_requests_by_class": {
+    "background": 41,
+    "foreground": 20
+  },
+  "reference_action_windows": {
+    "first_send_to_verified_server_event": {
+      "planned": 20,
+      "verified": 20,
+      "within_2s": 0,
+      "p50_ms": 7515,
+      "p95_ms": 7672,
+      "max_observed_ms": 7776
+    },
+    "old_click_to_verified_assistant_body": {
+      "planned": 20,
+      "verified": 20,
+      "within_2s": 0,
+      "p50_ms": 2734,
+      "p95_ms": 3009,
+      "max_observed_ms": 4446
+    }
+  }
+}

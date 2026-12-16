@@ -1,0 +1,44 @@
+{
+  "dev-m1": {
+    "parent": "https://app.m2.test:18760",
+    "agent": "https://agent.m2.test:18761",
+    "authority_port": 18762,
+    "frontend_port": 18763
+  },
+  "dev-m6": {
+    "parent": "https://app.m6.test:18780",
+    "agent": "https://agent.m6.test:18781",
+    "authority_port": 18782,
+    "frontend_port": 18783
+  },
+  "deploy-m6": {
+    "parent": "https://app.deploy-m6.test:18860",
+    "agent": "https://agent.deploy-m6.test:18861",
+    "authority_port": 18862,
+    "frontend_port": 18863,
+    "capacity_five": {
+      "parent": "https://app.capacity5-m6.test:19060",
+      "agent": "https://agent.capacity5-m6.test:19061",
+      "authority_port": 19062,
+      "frontend_port": 19063,
+      "member_count": 6,
+      "initially_enabled": false
+    },
+    "capacity_ten": {
+      "parent": "https://app.capacity10-m6.test:19160",
+      "agent": "https://agent.capacity10-m6.test:19161",
+      "authority_port": 19162,
+      "frontend_port": 19163,
+      "member_count": 11,
+      "initially_enabled": false
+    },
+    "capacity_twenty": {
+      "parent": "https://app.capacity20-m6.test:19260",
+      "agent": "https://agent.capacity20-m6.test:19261",
+      "authority_port": 19262,
+      "frontend_port": 19263,
+      "member_count": 21,
+      "initially_enabled": false
+    }
+  }
+}

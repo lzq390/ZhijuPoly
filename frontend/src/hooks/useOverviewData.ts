@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "../auth/AuthProvider";
+import { isMembershipRequired } from "../auth/usageAdmission";
 import { getSession, getSessionEpoch, onSessionRetired, sessionIsReady, type AuthSession } from "../auth/session";
 import { fetchOverviewData } from "../services/overviewData";
 import type { OverviewData, OverviewDataState } from "../types/overview";
@@ -9,6 +10,7 @@ const sessionKey = (session: AuthSession, epoch: number) => `${session.user?.id 
 
 export function useOverviewData(): OverviewDataState {
   const auth = useAuth();
+  const refreshSession = auth?.refreshSession;
   const generation = useRef(0);
   const pending = useRef<AbortController | null>(null);
   const subscribe = useCallback((notify: () => void) => onSessionRetired(() => {
@@ -38,11 +40,20 @@ export function useOverviewData(): OverviewDataState {
       const data = await fetchOverviewData(controller.signal);
       if (current()) setState({ key, data, loading: false, refreshing: false, error: null });
     } catch (error) {
-      if (current()) setState(previous => ({ ...previous, loading: false, refreshing: false, error: error instanceof Error && error.name !== "AbortError" ? error.message : "总览暂时无法刷新，请重试。" }));
+      if (current()) {
+        const denied = isMembershipRequired(error);
+        setState(previous => ({ ...previous, data: denied ? null : previous.data, loading: false, refreshing: false,
+          error: error instanceof Error && error.name !== "AbortError" ? error.message : "总览暂时无法刷新，请重试。" }));
+        if (denied) {
+          controller.abort();
+          // Keep private rows cleared even if the session refresh is temporarily offline.
+          void refreshSession?.().catch(() => {});
+        }
+      }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
-  }, [access, epoch, key]);
+  }, [access, epoch, key, refreshSession]);
 
   useEffect(() => {
     setState({ key, data: null, loading: access === "member", refreshing: false, error: null });

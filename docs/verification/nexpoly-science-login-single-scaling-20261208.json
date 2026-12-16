@@ -1,0 +1,921 @@
+{
+  "revision": "4f9887a",
+  "date": "2026-12-08",
+  "fixture": "Current source; dedicated PG16.14 2 vCPU/1 GiB, single full Uvicorn API 4 vCPU/6 GiB, entitlement and metering on, real local RDKit / RF / SMiPoly, one native library thread; loopback TCP inside network-none container. No GPU or external calls.",
+  "matched_method": "Ten distinct authorized accounts and four validated operations, eight rounds. At width one the ten owners act one after another, at width ten the same inputs and accounts launch together. Matched pairs; alternate width order and rotate actor order and operations. Each mode has 20 planned outcomes per operation. Nearest-rank P95 of successful requests and planned error counts reported separately.",
+  "login_method": "Four interleaved repetitions with ten already logged-in users and 0 or 20 valid new arrivals. In one condition all 20 submit login together, in the other at most 2 in flight in the client harness; same unmodified app. Existing users issue ten fixed session/draw/predict requests spread at 0.1/1.7/3.3/4.9/6.5 s. Each must return the correct owner or business content. Login arrival-to-response includes time waiting in the harness. Does not include workspace preparation or portal rendering.",
+  "original_dir": "/data/lzq/nexpoly-single-science-I58DIOpQ",
+  "sources_sha256": {
+    "paired.py": "5e88972078155dfb360aa954ac701809ae1e59320441ab7803f6cce7695d6a62",
+    "science.py": "176f857ac803a56bb48c5d7ddc61dae6dcfffff128cd36a4907c42c74926eeac",
+    "seed.py": "314712ad17f017a3536012bea7ea1b3f9b026e93a02ecbf74abb375ba3847e41",
+    "paired.json": "185ffb10f8b7b2654a0d0e1dcdba78ac722a7fc747110556b77cd2d40a2450da"
+  },
+  "raw": {
+    "science": [
+      {
+        "round": 1,
+        "inflight": 1,
+        "elapsed_s": 5.403,
+        "rows": [
+          {"actor": 1, "op": "draw2d", "http": 200, "ok": true, "ms": 218.74},
+          {"actor": 2, "op": "predict", "http": 200, "ok": true, "ms": 830.14},
+          {"actor": 3, "op": "polymerize", "http": 200, "ok": true, "ms": 400.27},
+          {"actor": 4, "op": "build3d", "http": 200, "ok": true, "ms": 911.74},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 137.01},
+          {"actor": 6, "op": "predict", "http": 200, "ok": true, "ms": 724.56},
+          {"actor": 7, "op": "polymerize", "http": 200, "ok": true, "ms": 448.31},
+          {"actor": 8, "op": "build3d", "http": 200, "ok": true, "ms": 741.36},
+          {"actor": 9, "op": "draw2d", "http": 200, "ok": true, "ms": 181.89},
+          {"actor": 10, "op": "predict", "http": 200, "ok": true, "ms": 808.7}
+        ]
+      },
+      {
+        "round": 1,
+        "inflight": 10,
+        "elapsed_s": 2.093,
+        "rows": [
+          {"actor": 1, "op": "draw2d", "http": 200, "ok": true, "ms": 1297.83},
+          {"actor": 2, "op": "predict", "http": 200, "ok": true, "ms": 1943.71},
+          {"actor": 3, "op": "polymerize", "http": 200, "ok": true, "ms": 1407.53},
+          {"actor": 4, "op": "build3d", "http": 200, "ok": true, "ms": 1683.3},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 1005.98},
+          {"actor": 6, "op": "predict", "http": 200, "ok": true, "ms": 2090.36},
+          {"actor": 7, "op": "polymerize", "http": 200, "ok": true, "ms": 1770.21},
+          {"actor": 8, "op": "build3d", "http": 200, "ok": true, "ms": 1769.66},
+          {"actor": 9, "op": "draw2d", "http": 200, "ok": true, "ms": 749.87},
+          {"actor": 10, "op": "predict", "http": 429, "ok": false, "error": "channel_capacity", "ms": 1510.97}
+        ]
+      },
+      {
+        "round": 2,
+        "inflight": 10,
+        "elapsed_s": 2.436,
+        "rows": [
+          {"actor": 2, "op": "polymerize", "http": 200, "ok": true, "ms": 1431.3},
+          {"actor": 3, "op": "build3d", "http": 200, "ok": true, "ms": 2094.42},
+          {"actor": 4, "op": "draw2d", "http": 200, "ok": true, "ms": 907.5},
+          {"actor": 5, "op": "predict", "http": 200, "ok": true, "ms": 2434.06},
+          {"actor": 6, "op": "polymerize", "http": 200, "ok": true, "ms": 2290.01},
+          {"actor": 7, "op": "build3d", "http": 200, "ok": true, "ms": 1610.0},
+          {"actor": 8, "op": "draw2d", "http": 200, "ok": true, "ms": 749.37},
+          {"actor": 9, "op": "predict", "http": 429, "ok": false, "error": "channel_capacity", "ms": 1711.41},
+          {"actor": 10, "op": "polymerize", "http": 200, "ok": true, "ms": 2156.62},
+          {"actor": 1, "op": "predict", "http": 200, "ok": true, "ms": 2366.96}
+        ]
+      },
+      {
+        "round": 2,
+        "inflight": 1,
+        "elapsed_s": 4.79,
+        "rows": [
+          {"actor": 2, "op": "polymerize", "http": 200, "ok": true, "ms": 440.2},
+          {"actor": 3, "op": "build3d", "http": 200, "ok": true, "ms": 648.42},
+          {"actor": 4, "op": "draw2d", "http": 200, "ok": true, "ms": 157.65},
+          {"actor": 5, "op": "predict", "http": 200, "ok": true, "ms": 661.88},
+          {"actor": 6, "op": "polymerize", "http": 200, "ok": true, "ms": 455.08},
+          {"actor": 7, "op": "build3d", "http": 200, "ok": true, "ms": 611.16},
+          {"actor": 8, "op": "draw2d", "http": 200, "ok": true, "ms": 149.19},
+          {"actor": 9, "op": "predict", "http": 200, "ok": true, "ms": 648.5},
+          {"actor": 10, "op": "polymerize", "http": 200, "ok": true, "ms": 435.32},
+          {"actor": 1, "op": "predict", "http": 200, "ok": true, "ms": 582.29}
+        ]
+      },
+      {
+        "round": 3,
+        "inflight": 1,
+        "elapsed_s": 5.455,
+        "rows": [
+          {"actor": 3, "op": "draw2d", "http": 200, "ok": true, "ms": 179.77},
+          {"actor": 4, "op": "predict", "http": 200, "ok": true, "ms": 689.44},
+          {"actor": 5, "op": "polymerize", "http": 200, "ok": true, "ms": 426.22},
+          {"actor": 6, "op": "build3d", "http": 200, "ok": true, "ms": 776.22},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 188.49},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 671.42},
+          {"actor": 9, "op": "polymerize", "http": 200, "ok": true, "ms": 542.43},
+          {"actor": 10, "op": "build3d", "http": 200, "ok": true, "ms": 696.66},
+          {"actor": 1, "op": "polymerize", "http": 200, "ok": true, "ms": 536.23},
+          {"actor": 2, "op": "build3d", "http": 200, "ok": true, "ms": 748.22}
+        ]
+      },
+      {
+        "round": 3,
+        "inflight": 10,
+        "elapsed_s": 2.118,
+        "rows": [
+          {"actor": 3, "op": "draw2d", "http": 200, "ok": true, "ms": 940.06},
+          {"actor": 4, "op": "predict", "http": 200, "ok": true, "ms": 1923.41},
+          {"actor": 5, "op": "polymerize", "http": 200, "ok": true, "ms": 1363.14},
+          {"actor": 6, "op": "build3d", "http": 200, "ok": true, "ms": 1239.83},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 1233.24},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 2115.1},
+          {"actor": 9, "op": "polymerize", "http": 200, "ok": true, "ms": 1486.66},
+          {"actor": 10, "op": "build3d", "http": 200, "ok": true, "ms": 1282.2},
+          {"actor": 1, "op": "polymerize", "http": 200, "ok": true, "ms": 1640.55},
+          {"actor": 2, "op": "build3d", "http": 200, "ok": true, "ms": 1737.32}
+        ]
+      },
+      {
+        "round": 4,
+        "inflight": 10,
+        "elapsed_s": 1.941,
+        "rows": [
+          {"actor": 4, "op": "polymerize", "http": 200, "ok": true, "ms": 1119.69},
+          {"actor": 5, "op": "build3d", "http": 200, "ok": true, "ms": 1464.39},
+          {"actor": 6, "op": "draw2d", "http": 200, "ok": true, "ms": 904.03},
+          {"actor": 7, "op": "predict", "http": 200, "ok": true, "ms": 1642.24},
+          {"actor": 8, "op": "polymerize", "http": 200, "ok": true, "ms": 1135.94},
+          {"actor": 9, "op": "build3d", "http": 200, "ok": true, "ms": 1497.97},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 845.25},
+          {"actor": 1, "op": "build3d", "http": 200, "ok": true, "ms": 1936.94},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 845.59},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 1802.86}
+        ]
+      },
+      {
+        "round": 4,
+        "inflight": 1,
+        "elapsed_s": 5.322,
+        "rows": [
+          {"actor": 4, "op": "polymerize", "http": 200, "ok": true, "ms": 438.06},
+          {"actor": 5, "op": "build3d", "http": 200, "ok": true, "ms": 753.12},
+          {"actor": 6, "op": "draw2d", "http": 200, "ok": true, "ms": 114.35},
+          {"actor": 7, "op": "predict", "http": 200, "ok": true, "ms": 812.28},
+          {"actor": 8, "op": "polymerize", "http": 200, "ok": true, "ms": 439.5},
+          {"actor": 9, "op": "build3d", "http": 200, "ok": true, "ms": 854.33},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 175.24},
+          {"actor": 1, "op": "build3d", "http": 200, "ok": true, "ms": 803.38},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 204.57},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 727.22}
+        ]
+      },
+      {
+        "round": 5,
+        "inflight": 1,
+        "elapsed_s": 5.1,
+        "rows": [
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 202.95},
+          {"actor": 6, "op": "predict", "http": 200, "ok": true, "ms": 790.01},
+          {"actor": 7, "op": "polymerize", "http": 200, "ok": true, "ms": 455.09},
+          {"actor": 8, "op": "build3d", "http": 200, "ok": true, "ms": 647.4},
+          {"actor": 9, "op": "draw2d", "http": 200, "ok": true, "ms": 195.46},
+          {"actor": 10, "op": "predict", "http": 200, "ok": true, "ms": 718.5},
+          {"actor": 1, "op": "draw2d", "http": 200, "ok": true, "ms": 158.4},
+          {"actor": 2, "op": "predict", "http": 200, "ok": true, "ms": 681.67},
+          {"actor": 3, "op": "polymerize", "http": 200, "ok": true, "ms": 500.66},
+          {"actor": 4, "op": "build3d", "http": 200, "ok": true, "ms": 749.89}
+        ]
+      },
+      {
+        "round": 5,
+        "inflight": 10,
+        "elapsed_s": 1.859,
+        "rows": [
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 466.67},
+          {"actor": 6, "op": "predict", "http": 429, "ok": false, "error": "channel_capacity", "ms": 1466.17},
+          {"actor": 7, "op": "polymerize", "http": 200, "ok": true, "ms": 1250.97},
+          {"actor": 8, "op": "build3d", "http": 200, "ok": true, "ms": 1260.1},
+          {"actor": 9, "op": "draw2d", "http": 200, "ok": true, "ms": 387.6},
+          {"actor": 10, "op": "predict", "http": 200, "ok": true, "ms": 1761.59},
+          {"actor": 1, "op": "draw2d", "http": 200, "ok": true, "ms": 650.19},
+          {"actor": 2, "op": "predict", "http": 200, "ok": true, "ms": 1853.09},
+          {"actor": 3, "op": "polymerize", "http": 200, "ok": true, "ms": 1059.27},
+          {"actor": 4, "op": "build3d", "http": 200, "ok": true, "ms": 1683.17}
+        ]
+      },
+      {
+        "round": 6,
+        "inflight": 10,
+        "elapsed_s": 2.179,
+        "rows": [
+          {"actor": 6, "op": "polymerize", "http": 200, "ok": true, "ms": 2070.55},
+          {"actor": 7, "op": "build3d", "http": 200, "ok": true, "ms": 1964.97},
+          {"actor": 8, "op": "draw2d", "http": 200, "ok": true, "ms": 1217.84},
+          {"actor": 9, "op": "predict", "http": 429, "ok": false, "error": "channel_capacity", "ms": 1604.96},
+          {"actor": 10, "op": "polymerize", "http": 200, "ok": true, "ms": 1494.64},
+          {"actor": 1, "op": "predict", "http": 200, "ok": true, "ms": 2176.95},
+          {"actor": 2, "op": "polymerize", "http": 200, "ok": true, "ms": 1426.67},
+          {"actor": 3, "op": "build3d", "http": 200, "ok": true, "ms": 1964.39},
+          {"actor": 4, "op": "draw2d", "http": 200, "ok": true, "ms": 799.71},
+          {"actor": 5, "op": "predict", "http": 200, "ok": true, "ms": 2117.51}
+        ]
+      },
+      {
+        "round": 6,
+        "inflight": 1,
+        "elapsed_s": 5.511,
+        "rows": [
+          {"actor": 6, "op": "polymerize", "http": 200, "ok": true, "ms": 490.8},
+          {"actor": 7, "op": "build3d", "http": 200, "ok": true, "ms": 798.89},
+          {"actor": 8, "op": "draw2d", "http": 200, "ok": true, "ms": 225.79},
+          {"actor": 9, "op": "predict", "http": 200, "ok": true, "ms": 746.09},
+          {"actor": 10, "op": "polymerize", "http": 200, "ok": true, "ms": 494.72},
+          {"actor": 1, "op": "predict", "http": 200, "ok": true, "ms": 619.96},
+          {"actor": 2, "op": "polymerize", "http": 200, "ok": true, "ms": 440.94},
+          {"actor": 3, "op": "build3d", "http": 200, "ok": true, "ms": 689.52},
+          {"actor": 4, "op": "draw2d", "http": 200, "ok": true, "ms": 201.13},
+          {"actor": 5, "op": "predict", "http": 200, "ok": true, "ms": 803.19}
+        ]
+      },
+      {
+        "round": 7,
+        "inflight": 1,
+        "elapsed_s": 5.51,
+        "rows": [
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 214.55},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 745.54},
+          {"actor": 9, "op": "polymerize", "http": 200, "ok": true, "ms": 430.43},
+          {"actor": 10, "op": "build3d", "http": 200, "ok": true, "ms": 709.15},
+          {"actor": 1, "op": "polymerize", "http": 200, "ok": true, "ms": 436.27},
+          {"actor": 2, "op": "build3d", "http": 200, "ok": true, "ms": 740.18},
+          {"actor": 3, "op": "draw2d", "http": 200, "ok": true, "ms": 180.22},
+          {"actor": 4, "op": "predict", "http": 200, "ok": true, "ms": 826.79},
+          {"actor": 5, "op": "polymerize", "http": 200, "ok": true, "ms": 516.15},
+          {"actor": 6, "op": "build3d", "http": 200, "ok": true, "ms": 710.12}
+        ]
+      },
+      {
+        "round": 7,
+        "inflight": 10,
+        "elapsed_s": 2.351,
+        "rows": [
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 906.91},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 2349.82},
+          {"actor": 9, "op": "polymerize", "http": 200, "ok": true, "ms": 1893.26},
+          {"actor": 10, "op": "build3d", "http": 200, "ok": true, "ms": 2091.56},
+          {"actor": 1, "op": "polymerize", "http": 200, "ok": true, "ms": 2104.03},
+          {"actor": 2, "op": "build3d", "http": 200, "ok": true, "ms": 1495.15},
+          {"actor": 3, "op": "draw2d", "http": 200, "ok": true, "ms": 1068.56},
+          {"actor": 4, "op": "predict", "http": 200, "ok": true, "ms": 2283.14},
+          {"actor": 5, "op": "polymerize", "http": 200, "ok": true, "ms": 1403.9},
+          {"actor": 6, "op": "build3d", "http": 200, "ok": true, "ms": 1598.38}
+        ]
+      },
+      {
+        "round": 8,
+        "inflight": 10,
+        "elapsed_s": 2.178,
+        "rows": [
+          {"actor": 8, "op": "polymerize", "http": 200, "ok": true, "ms": 1667.46},
+          {"actor": 9, "op": "build3d", "http": 200, "ok": true, "ms": 1520.64},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 854.27},
+          {"actor": 1, "op": "build3d", "http": 200, "ok": true, "ms": 1594.77},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 736.73},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 2175.48},
+          {"actor": 4, "op": "polymerize", "http": 200, "ok": true, "ms": 1226.56},
+          {"actor": 5, "op": "build3d", "http": 200, "ok": true, "ms": 1917.43},
+          {"actor": 6, "op": "draw2d", "http": 200, "ok": true, "ms": 818.33},
+          {"actor": 7, "op": "predict", "http": 200, "ok": true, "ms": 1981.45}
+        ]
+      },
+      {
+        "round": 8,
+        "inflight": 1,
+        "elapsed_s": 5.093,
+        "rows": [
+          {"actor": 8, "op": "polymerize", "http": 200, "ok": true, "ms": 491.38},
+          {"actor": 9, "op": "build3d", "http": 200, "ok": true, "ms": 716.03},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 143.63},
+          {"actor": 1, "op": "build3d", "http": 200, "ok": true, "ms": 598.55},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 197.83},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 716.62},
+          {"actor": 4, "op": "polymerize", "http": 200, "ok": true, "ms": 578.62},
+          {"actor": 5, "op": "build3d", "http": 200, "ok": true, "ms": 665.35},
+          {"actor": 6, "op": "draw2d", "http": 200, "ok": true, "ms": 191.02},
+          {"actor": 7, "op": "predict", "http": 200, "ok": true, "ms": 793.26}
+        ]
+      }
+    ],
+    "login_impact": [
+      {
+        "round": 1,
+        "login_lane": 0,
+        "login": [],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 217.74, "actual_start_ms": 1703.24},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 178.09, "actual_start_ms": 3302.62},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 720.08, "actual_start_ms": 4901.58},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 302.65, "actual_start_ms": 6501.32},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 137.17, "actual_start_ms": 100.52},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 319.11, "actual_start_ms": 1701.58},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 141.07, "actual_start_ms": 3301.52},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 818.78, "actual_start_ms": 4903.5},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 263.14, "actual_start_ms": 6502.52},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 164.39, "actual_start_ms": 101.61}
+        ]
+      },
+      {
+        "round": 1,
+        "login_lane": 20,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 3071.05, "arrival_ms": 3071.36},
+          {"actor": 12, "ok": true, "http": 200, "ms": 3190.71, "arrival_ms": 3191.61},
+          {"actor": 13, "ok": true, "http": 200, "ms": 3272.65, "arrival_ms": 3273.92},
+          {"actor": 14, "ok": true, "http": 200, "ms": 3149.34, "arrival_ms": 3150.9},
+          {"actor": 15, "ok": true, "http": 200, "ms": 2987.18, "arrival_ms": 2989.04},
+          {"actor": 16, "ok": true, "http": 200, "ms": 3263.38, "arrival_ms": 3265.55},
+          {"actor": 17, "ok": true, "http": 200, "ms": 3177.69, "arrival_ms": 3180.25},
+          {"actor": 18, "ok": true, "http": 200, "ms": 3274.41, "arrival_ms": 3277.34},
+          {"actor": 19, "ok": true, "http": 200, "ms": 3263.43, "arrival_ms": 3266.62},
+          {"actor": 20, "ok": true, "http": 200, "ms": 3254.67, "arrival_ms": 3258.12},
+          {"actor": 21, "ok": true, "http": 200, "ms": 3191.99, "arrival_ms": 3196.06},
+          {"actor": 22, "ok": true, "http": 200, "ms": 3335.39, "arrival_ms": 3339.79},
+          {"actor": 23, "ok": true, "http": 200, "ms": 3249.89, "arrival_ms": 3254.6},
+          {"actor": 24, "ok": true, "http": 200, "ms": 3072.11, "arrival_ms": 3077.11},
+          {"actor": 25, "ok": true, "http": 200, "ms": 3337.98, "arrival_ms": 3343.34},
+          {"actor": 26, "ok": true, "http": 200, "ms": 3161.87, "arrival_ms": 3167.58},
+          {"actor": 27, "ok": true, "http": 200, "ms": 3274.92, "arrival_ms": 3280.91},
+          {"actor": 28, "ok": true, "http": 200, "ms": 3281.29, "arrival_ms": 3287.55},
+          {"actor": 29, "ok": true, "http": 200, "ms": 3176.31, "arrival_ms": 3182.82},
+          {"actor": 30, "ok": true, "http": 200, "ms": 3257.12, "arrival_ms": 3263.86}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 1777.16, "actual_start_ms": 1702.12},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 259.97, "actual_start_ms": 3303.34},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 964.7, "actual_start_ms": 4902.91},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 297.32, "actual_start_ms": 6503.44},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 1700.3, "actual_start_ms": 130.86},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 1671.24, "actual_start_ms": 1700.98},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 296.28, "actual_start_ms": 3301.78},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 734.42, "actual_start_ms": 4901.57},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 292.57, "actual_start_ms": 6501.61},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 1509.67, "actual_start_ms": 129.04}
+        ]
+      },
+      {
+        "round": 1,
+        "login_lane": 2,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 465.37, "arrival_ms": 466.17},
+          {"actor": 12, "ok": true, "http": 200, "ms": 488.43, "arrival_ms": 491.0},
+          {"actor": 13, "ok": true, "http": 200, "ms": 600.14, "arrival_ms": 1066.36},
+          {"actor": 14, "ok": true, "http": 200, "ms": 525.78, "arrival_ms": 1016.83},
+          {"actor": 15, "ok": true, "http": 200, "ms": 552.76, "arrival_ms": 1569.64},
+          {"actor": 16, "ok": true, "http": 200, "ms": 509.38, "arrival_ms": 1575.79},
+          {"actor": 17, "ok": true, "http": 200, "ms": 656.26, "arrival_ms": 2225.97},
+          {"actor": 18, "ok": true, "http": 200, "ms": 616.88, "arrival_ms": 2192.73},
+          {"actor": 19, "ok": true, "http": 200, "ms": 515.79, "arrival_ms": 2708.6},
+          {"actor": 20, "ok": true, "http": 200, "ms": 586.59, "arrival_ms": 2812.63},
+          {"actor": 21, "ok": true, "http": 200, "ms": 509.47, "arrival_ms": 3218.13},
+          {"actor": 22, "ok": true, "http": 200, "ms": 509.05, "arrival_ms": 3321.76},
+          {"actor": 23, "ok": true, "http": 200, "ms": 466.81, "arrival_ms": 3684.97},
+          {"actor": 24, "ok": true, "http": 200, "ms": 462.31, "arrival_ms": 3784.12},
+          {"actor": 25, "ok": true, "http": 200, "ms": 369.95, "arrival_ms": 4054.98},
+          {"actor": 26, "ok": true, "http": 200, "ms": 425.8, "arrival_ms": 4209.97},
+          {"actor": 27, "ok": true, "http": 200, "ms": 416.16, "arrival_ms": 4471.18},
+          {"actor": 28, "ok": true, "http": 200, "ms": 431.19, "arrival_ms": 4641.19},
+          {"actor": 29, "ok": true, "http": 200, "ms": 435.0, "arrival_ms": 4906.21},
+          {"actor": 30, "ok": true, "http": 200, "ms": 515.56, "arrival_ms": 5156.79}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 396.28, "actual_start_ms": 1703.14},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 240.9, "actual_start_ms": 3301.01},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 1127.6, "actual_start_ms": 4900.72},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 222.19, "actual_start_ms": 6502.05},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 269.72, "actual_start_ms": 102.33},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 305.05, "actual_start_ms": 1701.42},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 296.28, "actual_start_ms": 3302.85},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 1095.96, "actual_start_ms": 4902.08},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 264.05, "actual_start_ms": 6503.19},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 228.34, "actual_start_ms": 100.51}
+        ]
+      },
+      {
+        "round": 2,
+        "login_lane": 2,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 487.26, "arrival_ms": 487.58},
+          {"actor": 12, "ok": true, "http": 200, "ms": 520.42, "arrival_ms": 521.56},
+          {"actor": 13, "ok": true, "http": 200, "ms": 472.04, "arrival_ms": 959.7},
+          {"actor": 14, "ok": true, "http": 200, "ms": 477.72, "arrival_ms": 999.35},
+          {"actor": 15, "ok": true, "http": 200, "ms": 551.71, "arrival_ms": 1511.47},
+          {"actor": 16, "ok": true, "http": 200, "ms": 544.59, "arrival_ms": 1544.01},
+          {"actor": 17, "ok": true, "http": 200, "ms": 527.74, "arrival_ms": 2039.27},
+          {"actor": 18, "ok": true, "http": 200, "ms": 486.43, "arrival_ms": 2030.51},
+          {"actor": 19, "ok": true, "http": 200, "ms": 449.34, "arrival_ms": 2479.89},
+          {"actor": 20, "ok": true, "http": 200, "ms": 419.13, "arrival_ms": 2458.45},
+          {"actor": 21, "ok": true, "http": 200, "ms": 478.05, "arrival_ms": 2936.54},
+          {"actor": 22, "ok": true, "http": 200, "ms": 486.62, "arrival_ms": 2966.55},
+          {"actor": 23, "ok": true, "http": 200, "ms": 569.25, "arrival_ms": 3505.82},
+          {"actor": 24, "ok": true, "http": 200, "ms": 521.72, "arrival_ms": 3488.3},
+          {"actor": 25, "ok": true, "http": 200, "ms": 696.6, "arrival_ms": 4184.98},
+          {"actor": 26, "ok": true, "http": 200, "ms": 638.84, "arrival_ms": 4144.72},
+          {"actor": 27, "ok": true, "http": 200, "ms": 438.38, "arrival_ms": 4583.17},
+          {"actor": 28, "ok": true, "http": 200, "ms": 463.9, "arrival_ms": 4648.95},
+          {"actor": 29, "ok": true, "http": 200, "ms": 491.02, "arrival_ms": 5074.25},
+          {"actor": 30, "ok": true, "http": 200, "ms": 568.14, "arrival_ms": 5217.13}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 473.31, "actual_start_ms": 3303.06},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 206.69, "actual_start_ms": 4901.39},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 1056.83, "actual_start_ms": 6502.94},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 409.05, "actual_start_ms": 102.03},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 231.23, "actual_start_ms": 1702.67},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 501.97, "actual_start_ms": 3301.42},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 233.95, "actual_start_ms": 4902.59},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 751.34, "actual_start_ms": 6501.67},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 296.52, "actual_start_ms": 101.05},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 234.46, "actual_start_ms": 1700.58}
+        ]
+      },
+      {
+        "round": 2,
+        "login_lane": 0,
+        "login": [],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 239.76, "actual_start_ms": 3303.63},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 127.02, "actual_start_ms": 4902.29},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 910.37, "actual_start_ms": 6502.26},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 202.77, "actual_start_ms": 101.99},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 207.94, "actual_start_ms": 1704.94},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 288.97, "actual_start_ms": 3301.63},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 144.92, "actual_start_ms": 4901.56},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 1030.63, "actual_start_ms": 6503.95},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 208.22, "actual_start_ms": 100.61},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 274.7, "actual_start_ms": 1702.66}
+        ]
+      },
+      {
+        "round": 2,
+        "login_lane": 20,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 4280.94, "arrival_ms": 4281.21},
+          {"actor": 12, "ok": true, "http": 200, "ms": 3196.1, "arrival_ms": 3197.08},
+          {"actor": 13, "ok": true, "http": 200, "ms": 4376.21, "arrival_ms": 4377.72},
+          {"actor": 14, "ok": true, "http": 200, "ms": 4215.99, "arrival_ms": 4218.9},
+          {"actor": 15, "ok": true, "http": 200, "ms": 3818.67, "arrival_ms": 3822.09},
+          {"actor": 16, "ok": true, "http": 200, "ms": 4224.97, "arrival_ms": 4228.84},
+          {"actor": 17, "ok": true, "http": 200, "ms": 4290.8, "arrival_ms": 4295.15},
+          {"actor": 18, "ok": true, "http": 200, "ms": 4174.82, "arrival_ms": 4179.6},
+          {"actor": 19, "ok": true, "http": 200, "ms": 4299.25, "arrival_ms": 4304.48},
+          {"actor": 20, "ok": true, "http": 200, "ms": 4182.56, "arrival_ms": 4188.24},
+          {"actor": 21, "ok": true, "http": 200, "ms": 4391.02, "arrival_ms": 4397.12},
+          {"actor": 22, "ok": true, "http": 200, "ms": 4273.18, "arrival_ms": 4279.69},
+          {"actor": 23, "ok": true, "http": 200, "ms": 4365.02, "arrival_ms": 4371.96},
+          {"actor": 24, "ok": true, "http": 200, "ms": 4269.68, "arrival_ms": 4277.04},
+          {"actor": 25, "ok": true, "http": 200, "ms": 4392.49, "arrival_ms": 4400.29},
+          {"actor": 26, "ok": true, "http": 200, "ms": 4274.87, "arrival_ms": 4295.95},
+          {"actor": 27, "ok": true, "http": 200, "ms": 4354.2, "arrival_ms": 4375.82},
+          {"actor": 28, "ok": true, "http": 200, "ms": 4060.12, "arrival_ms": 4082.22},
+          {"actor": 29, "ok": true, "http": 200, "ms": 4205.69, "arrival_ms": 4228.25},
+          {"actor": 30, "ok": true, "http": 200, "ms": 4207.24, "arrival_ms": 4230.24}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 1250.83, "actual_start_ms": 3303.19},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 224.35, "actual_start_ms": 4901.2},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 928.1, "actual_start_ms": 6501.87},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 3296.77, "actual_start_ms": 100.94},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 2243.55, "actual_start_ms": 1762.34},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 1278.29, "actual_start_ms": 3301.43},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 204.42, "actual_start_ms": 4902.27},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 933.95, "actual_start_ms": 6503.9},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 3083.66, "actual_start_ms": 102.52},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 2444.16, "actual_start_ms": 1760.93}
+        ]
+      },
+      {
+        "round": 3,
+        "login_lane": 20,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 3943.95, "arrival_ms": 3944.38},
+          {"actor": 12, "ok": true, "http": 200, "ms": 3748.52, "arrival_ms": 3749.75},
+          {"actor": 13, "ok": true, "http": 200, "ms": 4162.44, "arrival_ms": 4164.27},
+          {"actor": 14, "ok": true, "http": 200, "ms": 4186.38, "arrival_ms": 4188.76},
+          {"actor": 15, "ok": true, "http": 200, "ms": 4059.18, "arrival_ms": 4062.16},
+          {"actor": 16, "ok": true, "http": 200, "ms": 4143.3, "arrival_ms": 4146.75},
+          {"actor": 17, "ok": true, "http": 200, "ms": 4142.55, "arrival_ms": 4146.44},
+          {"actor": 18, "ok": true, "http": 200, "ms": 3467.28, "arrival_ms": 3471.66},
+          {"actor": 19, "ok": true, "http": 200, "ms": 3339.2, "arrival_ms": 3344.91},
+          {"actor": 20, "ok": true, "http": 200, "ms": 4164.65, "arrival_ms": 4170.82},
+          {"actor": 21, "ok": true, "http": 200, "ms": 3966.83, "arrival_ms": 3973.58},
+          {"actor": 22, "ok": true, "http": 200, "ms": 4153.02, "arrival_ms": 4160.23},
+          {"actor": 23, "ok": true, "http": 200, "ms": 3981.96, "arrival_ms": 3989.61},
+          {"actor": 24, "ok": true, "http": 200, "ms": 4070.32, "arrival_ms": 4078.4},
+          {"actor": 25, "ok": true, "http": 200, "ms": 4228.77, "arrival_ms": 4237.37},
+          {"actor": 26, "ok": true, "http": 200, "ms": 4156.91, "arrival_ms": 4165.96},
+          {"actor": 27, "ok": true, "http": 200, "ms": 3947.89, "arrival_ms": 3957.39},
+          {"actor": 28, "ok": true, "http": 200, "ms": 4136.13, "arrival_ms": 4146.05},
+          {"actor": 29, "ok": true, "http": 200, "ms": 4077.47, "arrival_ms": 4087.84},
+          {"actor": 30, "ok": true, "http": 200, "ms": 4250.24, "arrival_ms": 4261.11}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 273.19, "actual_start_ms": 4902.14},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 204.07, "actual_start_ms": 6502.45},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 4480.12, "actual_start_ms": 102.36},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 2621.25, "actual_start_ms": 1720.81},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 1139.9, "actual_start_ms": 3303.36},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 302.92, "actual_start_ms": 4901.03},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 151.2, "actual_start_ms": 6503.51},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 4595.67, "actual_start_ms": 100.97},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 2667.35, "actual_start_ms": 1702.2},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 1018.97, "actual_start_ms": 3301.5}
+        ]
+      },
+      {
+        "round": 3,
+        "login_lane": 2,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 523.9, "arrival_ms": 524.17},
+          {"actor": 12, "ok": true, "http": 200, "ms": 569.13, "arrival_ms": 570.11},
+          {"actor": 13, "ok": true, "http": 200, "ms": 512.14, "arrival_ms": 1036.34},
+          {"actor": 14, "ok": true, "http": 200, "ms": 604.83, "arrival_ms": 1174.98},
+          {"actor": 15, "ok": true, "http": 200, "ms": 582.52, "arrival_ms": 1618.89},
+          {"actor": 16, "ok": true, "http": 200, "ms": 539.62, "arrival_ms": 1714.63},
+          {"actor": 17, "ok": true, "http": 200, "ms": 447.09, "arrival_ms": 2066.01},
+          {"actor": 18, "ok": true, "http": 200, "ms": 508.68, "arrival_ms": 2223.35},
+          {"actor": 19, "ok": true, "http": 200, "ms": 427.75, "arrival_ms": 2493.8},
+          {"actor": 20, "ok": true, "http": 200, "ms": 382.64, "arrival_ms": 2606.02},
+          {"actor": 21, "ok": true, "http": 200, "ms": 387.49, "arrival_ms": 2881.32},
+          {"actor": 22, "ok": true, "http": 200, "ms": 416.89, "arrival_ms": 3022.95},
+          {"actor": 23, "ok": true, "http": 200, "ms": 344.22, "arrival_ms": 3225.58},
+          {"actor": 24, "ok": true, "http": 200, "ms": 438.03, "arrival_ms": 3461.01},
+          {"actor": 25, "ok": true, "http": 200, "ms": 501.34, "arrival_ms": 3726.95},
+          {"actor": 26, "ok": true, "http": 200, "ms": 465.81, "arrival_ms": 3926.85},
+          {"actor": 27, "ok": true, "http": 200, "ms": 412.42, "arrival_ms": 4139.41},
+          {"actor": 28, "ok": true, "http": 200, "ms": 475.7, "arrival_ms": 4402.59},
+          {"actor": 29, "ok": true, "http": 200, "ms": 390.99, "arrival_ms": 4530.43},
+          {"actor": 30, "ok": true, "http": 200, "ms": 420.44, "arrival_ms": 4823.07}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 334.34, "actual_start_ms": 4901.3},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 204.75, "actual_start_ms": 6504.18},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 967.24, "actual_start_ms": 101.41},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 333.29, "actual_start_ms": 1701.16},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 346.76, "actual_start_ms": 3300.59},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 325.11, "actual_start_ms": 4900.32},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 223.08, "actual_start_ms": 6503.1},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 926.62, "actual_start_ms": 100.39},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 359.49, "actual_start_ms": 1702.12},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 234.08, "actual_start_ms": 3301.64}
+        ]
+      },
+      {
+        "round": 3,
+        "login_lane": 0,
+        "login": [],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 281.57, "actual_start_ms": 4903.58},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 222.86, "actual_start_ms": 6502.71},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 953.0, "actual_start_ms": 100.52},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 249.64, "actual_start_ms": 1702.31},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 258.2, "actual_start_ms": 3303.35},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 251.88, "actual_start_ms": 4901.88},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 171.61, "actual_start_ms": 6501.7},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 1009.76, "actual_start_ms": 101.82},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 234.57, "actual_start_ms": 1701.22},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 218.57, "actual_start_ms": 3302.22}
+        ]
+      },
+      {
+        "round": 4,
+        "login_lane": 0,
+        "login": [],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 334.62, "actual_start_ms": 6502.94},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 148.91, "actual_start_ms": 101.84},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 880.8, "actual_start_ms": 1703.08},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 283.04, "actual_start_ms": 3301.38},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 164.49, "actual_start_ms": 4903.48},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 298.74, "actual_start_ms": 6501.82},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 222.86, "actual_start_ms": 100.65},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 945.53, "actual_start_ms": 1702.0},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 343.24, "actual_start_ms": 3302.62},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 222.91, "actual_start_ms": 4902.3}
+        ]
+      },
+      {
+        "round": 4,
+        "login_lane": 2,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 429.9, "arrival_ms": 430.6},
+          {"actor": 12, "ok": true, "http": 200, "ms": 557.0, "arrival_ms": 559.66},
+          {"actor": 13, "ok": true, "http": 200, "ms": 376.35, "arrival_ms": 807.06},
+          {"actor": 14, "ok": true, "http": 200, "ms": 299.55, "arrival_ms": 859.28},
+          {"actor": 15, "ok": true, "http": 200, "ms": 456.1, "arrival_ms": 1263.23},
+          {"actor": 16, "ok": true, "http": 200, "ms": 438.8, "arrival_ms": 1298.16},
+          {"actor": 17, "ok": true, "http": 200, "ms": 591.2, "arrival_ms": 1854.52},
+          {"actor": 18, "ok": true, "http": 200, "ms": 476.46, "arrival_ms": 1774.69},
+          {"actor": 19, "ok": true, "http": 200, "ms": 659.22, "arrival_ms": 2433.97},
+          {"actor": 20, "ok": true, "http": 200, "ms": 723.53, "arrival_ms": 2578.13},
+          {"actor": 21, "ok": true, "http": 200, "ms": 740.24, "arrival_ms": 3174.27},
+          {"actor": 22, "ok": true, "http": 200, "ms": 647.75, "arrival_ms": 3225.91},
+          {"actor": 23, "ok": true, "http": 200, "ms": 478.31, "arrival_ms": 3652.6},
+          {"actor": 24, "ok": true, "http": 200, "ms": 604.07, "arrival_ms": 3830.01},
+          {"actor": 25, "ok": true, "http": 200, "ms": 443.1, "arrival_ms": 4095.73},
+          {"actor": 26, "ok": true, "http": 200, "ms": 490.9, "arrival_ms": 4320.94},
+          {"actor": 27, "ok": true, "http": 200, "ms": 506.46, "arrival_ms": 4602.23},
+          {"actor": 28, "ok": true, "http": 200, "ms": 444.99, "arrival_ms": 4765.97},
+          {"actor": 29, "ok": true, "http": 200, "ms": 554.99, "arrival_ms": 5157.26},
+          {"actor": 30, "ok": true, "http": 200, "ms": 548.22, "arrival_ms": 5314.22}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 289.06, "actual_start_ms": 6502.36},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 216.23, "actual_start_ms": 103.39},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 1038.17, "actual_start_ms": 1702.85},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 344.93, "actual_start_ms": 3301.8},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 260.06, "actual_start_ms": 4901.88},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 362.96, "actual_start_ms": 6501.3},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 279.17, "actual_start_ms": 101.06},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 1215.17, "actual_start_ms": 1701.03},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 391.58, "actual_start_ms": 3300.96},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 226.64, "actual_start_ms": 4900.64}
+        ]
+      },
+      {
+        "round": 4,
+        "login_lane": 20,
+        "login": [
+          {"actor": 11, "ok": true, "http": 200, "ms": 4194.88, "arrival_ms": 4195.21},
+          {"actor": 12, "ok": true, "http": 200, "ms": 4172.48, "arrival_ms": 4173.54},
+          {"actor": 13, "ok": true, "http": 200, "ms": 4264.92, "arrival_ms": 4266.62},
+          {"actor": 14, "ok": true, "http": 200, "ms": 4256.62, "arrival_ms": 4258.96},
+          {"actor": 15, "ok": true, "http": 200, "ms": 4170.27, "arrival_ms": 4173.2},
+          {"actor": 16, "ok": true, "http": 200, "ms": 4166.68, "arrival_ms": 4170.29},
+          {"actor": 17, "ok": true, "http": 200, "ms": 4305.98, "arrival_ms": 4310.21},
+          {"actor": 18, "ok": true, "http": 200, "ms": 4302.96, "arrival_ms": 4307.86},
+          {"actor": 19, "ok": true, "http": 200, "ms": 4260.14, "arrival_ms": 4265.68},
+          {"actor": 20, "ok": true, "http": 200, "ms": 3485.82, "arrival_ms": 3492.72},
+          {"actor": 21, "ok": true, "http": 200, "ms": 3999.77, "arrival_ms": 4007.13},
+          {"actor": 22, "ok": true, "http": 200, "ms": 4270.92, "arrival_ms": 4278.68},
+          {"actor": 23, "ok": true, "http": 200, "ms": 4162.39, "arrival_ms": 4170.54},
+          {"actor": 24, "ok": true, "http": 200, "ms": 3163.41, "arrival_ms": 3172.0},
+          {"actor": 25, "ok": true, "http": 200, "ms": 4192.89, "arrival_ms": 4201.89},
+          {"actor": 26, "ok": true, "http": 200, "ms": 4294.93, "arrival_ms": 4304.41},
+          {"actor": 27, "ok": true, "http": 200, "ms": 4274.75, "arrival_ms": 4284.8},
+          {"actor": 28, "ok": true, "http": 200, "ms": 4166.77, "arrival_ms": 4177.42},
+          {"actor": 29, "ok": true, "http": 200, "ms": 3652.33, "arrival_ms": 3663.56},
+          {"actor": 30, "ok": true, "http": 200, "ms": 4172.2, "arrival_ms": 4184.0}
+        ],
+        "online": [
+          {"actor": 1, "op": "session", "ok": true, "http": 200, "ms": 194.91, "actual_start_ms": 6502.22},
+          {"actor": 2, "op": "draw2d", "http": 200, "ok": true, "ms": 2457.73, "actual_start_ms": 101.77},
+          {"actor": 3, "op": "predict", "http": 200, "ok": true, "ms": 3080.94, "actual_start_ms": 1748.98},
+          {"actor": 4, "op": "session", "ok": true, "http": 200, "ms": 1193.4, "actual_start_ms": 3300.29},
+          {"actor": 5, "op": "draw2d", "http": 200, "ok": true, "ms": 161.04, "actual_start_ms": 4902.13},
+          {"actor": 6, "op": "session", "ok": true, "http": 200, "ms": 239.92, "actual_start_ms": 6501.42},
+          {"actor": 7, "op": "draw2d", "http": 200, "ok": true, "ms": 1853.73, "actual_start_ms": 100.67},
+          {"actor": 8, "op": "predict", "http": 200, "ok": true, "ms": 3003.15, "actual_start_ms": 1702.38},
+          {"actor": 9, "op": "session", "ok": true, "http": 200, "ms": 1276.16, "actual_start_ms": 3301.08},
+          {"actor": 10, "op": "draw2d", "http": 200, "ok": true, "ms": 179.3, "actual_start_ms": 4903.11}
+        ]
+      }
+    ]
+  },
+  "db_at_end": {
+    "member_accounts": 50,
+    "payment_orders": 0,
+    "database": "cpu_fixture",
+    "postgres_version": "16.14"
+  },
+  "cleanup": "isolated API and PG removed; PG tmpfs released; fixture password removed",
+  "scope": "startup reported missing property-filter rows and analytics snapshot; these data sources were not used for the four scientific routes",
+  "science_summary": {
+    "1": {
+      "all": {
+        "planned": 80,
+        "success": 80,
+        "success_p50_ms": 578.62,
+        "success_p95_ms": 812.28,
+        "success_max_ms": 911.74,
+        "within_2s_and_success": 80,
+        "failures": {}
+      },
+      "build3d": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 716.03,
+        "success_p95_ms": 854.33,
+        "success_max_ms": 911.74,
+        "within_2s_and_success": 20,
+        "failures": {}
+      },
+      "draw2d": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 181.89,
+        "success_p95_ms": 218.74,
+        "success_max_ms": 225.79,
+        "within_2s_and_success": 20,
+        "failures": {}
+      },
+      "polymerize": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 448.31,
+        "success_p95_ms": 542.43,
+        "success_max_ms": 578.62,
+        "within_2s_and_success": 20,
+        "failures": {}
+      },
+      "predict": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 724.56,
+        "success_p95_ms": 826.79,
+        "success_max_ms": 830.14,
+        "within_2s_and_success": 20,
+        "failures": {}
+      }
+    },
+    "10": {
+      "all": {
+        "planned": 80,
+        "success": 76,
+        "success_p50_ms": 1497.97,
+        "success_p95_ms": 2290.01,
+        "success_max_ms": 2434.06,
+        "within_2s_and_success": 61,
+        "failures": {
+          "429 channel_capacity": 4
+        }
+      },
+      "build3d": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 1610.0,
+        "success_p95_ms": 2091.56,
+        "success_max_ms": 2094.42,
+        "within_2s_and_success": 18,
+        "failures": {}
+      },
+      "draw2d": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 845.59,
+        "success_p95_ms": 1233.24,
+        "success_max_ms": 1297.83,
+        "within_2s_and_success": 20,
+        "failures": {}
+      },
+      "polymerize": {
+        "planned": 20,
+        "success": 20,
+        "success_p50_ms": 1431.3,
+        "success_p95_ms": 2156.62,
+        "success_max_ms": 2290.01,
+        "within_2s_and_success": 16,
+        "failures": {}
+      },
+      "predict": {
+        "planned": 20,
+        "success": 16,
+        "success_p50_ms": 2090.36,
+        "success_p95_ms": 2434.06,
+        "success_max_ms": 2434.06,
+        "within_2s_and_success": 7,
+        "failures": {
+          "429 channel_capacity": 4
+        }
+      }
+    }
+  },
+  "login_summary": {
+    "0": {
+      "online": {
+        "all": {
+          "planned": 40,
+          "success": 40,
+          "success_p50_ms": 249.64,
+          "success_p95_ms": 953.0,
+          "success_max_ms": 1030.63,
+          "within_2s_and_success": 40,
+          "failures": {}
+        },
+        "draw2d": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 171.61,
+          "success_p95_ms": 274.7,
+          "success_max_ms": 274.7,
+          "within_2s_and_success": 16,
+          "failures": {}
+        },
+        "predict": {
+          "planned": 8,
+          "success": 8,
+          "success_p50_ms": 910.37,
+          "success_p95_ms": 1030.63,
+          "success_max_ms": 1030.63,
+          "within_2s_and_success": 8,
+          "failures": {}
+        },
+        "session": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 263.14,
+          "success_p95_ms": 343.24,
+          "success_max_ms": 343.24,
+          "within_2s_and_success": 16,
+          "failures": {}
+        }
+      },
+      "new_login_from_arrival": {
+        "planned": 0,
+        "success": 0,
+        "success_p50_ms": null,
+        "success_p95_ms": null,
+        "success_max_ms": null,
+        "within_2s_and_success": 0,
+        "failures": {}
+      }
+    },
+    "20": {
+      "online": {
+        "all": {
+          "planned": 40,
+          "success": 40,
+          "success_p50_ms": 1139.9,
+          "success_p95_ms": 3296.77,
+          "success_max_ms": 4595.67,
+          "within_2s_and_success": 29,
+          "failures": {}
+        },
+        "draw2d": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 296.28,
+          "success_p95_ms": 2457.73,
+          "success_max_ms": 2457.73,
+          "within_2s_and_success": 13,
+          "failures": {}
+        },
+        "predict": {
+          "planned": 8,
+          "success": 8,
+          "success_p50_ms": 964.7,
+          "success_p95_ms": 4595.67,
+          "success_max_ms": 4595.67,
+          "within_2s_and_success": 4,
+          "failures": {}
+        },
+        "session": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 1250.83,
+          "success_p95_ms": 3296.77,
+          "success_max_ms": 3296.77,
+          "within_2s_and_success": 12,
+          "failures": {}
+        }
+      },
+      "new_login_from_arrival": {
+        "planned": 80,
+        "success": 80,
+        "success_p50_ms": 4146.75,
+        "success_p95_ms": 4371.96,
+        "success_max_ms": 4400.29,
+        "within_2s_and_success": 0,
+        "failures": {}
+      }
+    },
+    "2": {
+      "online": {
+        "all": {
+          "planned": 40,
+          "success": 40,
+          "success_p50_ms": 305.05,
+          "success_p95_ms": 1095.96,
+          "success_max_ms": 1215.17,
+          "within_2s_and_success": 40,
+          "failures": {}
+        },
+        "draw2d": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 233.95,
+          "success_p95_ms": 346.76,
+          "success_max_ms": 346.76,
+          "within_2s_and_success": 16,
+          "failures": {}
+        },
+        "predict": {
+          "planned": 8,
+          "success": 8,
+          "success_p50_ms": 1038.17,
+          "success_p95_ms": 1215.17,
+          "success_max_ms": 1215.17,
+          "within_2s_and_success": 8,
+          "failures": {}
+        },
+        "session": {
+          "planned": 16,
+          "success": 16,
+          "success_p50_ms": 334.34,
+          "success_p95_ms": 501.97,
+          "success_max_ms": 501.97,
+          "within_2s_and_success": 16,
+          "failures": {}
+        }
+      },
+      "new_login_from_arrival": {
+        "planned": 80,
+        "success": 80,
+        "success_p50_ms": 2812.63,
+        "success_p95_ms": 5074.25,
+        "success_max_ms": 5314.22,
+        "within_2s_and_success": 26,
+        "failures": {}
+      }
+    }
+  }
+}

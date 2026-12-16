@@ -1,0 +1,261 @@
+{
+  "backend_target_seconds": 30,
+  "percentile_method": "nearest rank",
+  "baseline_20261201": {
+    "commit": "1e040eaedd138a96cd3f35a1b7879a421a90b060",
+    "single_p95_seconds": 27.643,
+    "dual_p95_seconds": 44.23
+  },
+  "first_optimization": {
+    "commit": "4c48cf571bd3b6b256f611aa6139219ed268f10c",
+    "dual_p95_seconds": 34.443
+  },
+  "runtime_commit": "e51e0c902f37df685174eef6c526e22fcfa5e1c0",
+  "automated_test_commit": "e51e0c902f37df685174eef6c526e22fcfa5e1c0",
+  "second_optimization": {
+    "commit": "3bf04fc36902e8200684f9d1114715eda7cbb205",
+    "dual_p95_seconds": 25.205,
+    "single_p95_seconds": 24.326,
+    "cold_ticket_to_health_seconds": {
+      "a": 19.637,
+      "b": 37.843
+    },
+    "web_diagnostic": {
+      "a": {
+        "ticket_request": 0,
+        "ticket_response": 1332,
+        "exchange_request": 1338,
+        "exchange_enter": 1355,
+        "redeemed": 1459,
+        "ensure_submit": 1460,
+        "ensure_reply": 26120,
+        "route_ready": 26175,
+        "exchange_response": 26183,
+        "rendered": 26296,
+        "health": 26334,
+        "workspace_document_request": 26213
+      },
+      "b": {
+        "ticket_request": 0,
+        "ticket_response": 1356,
+        "exchange_request": 1360,
+        "exchange_enter": 1394,
+        "redeemed": 1464,
+        "ensure_submit": 1464,
+        "ensure_reply": 37986,
+        "route_ready": 38043,
+        "exchange_response": 38047,
+        "rendered": 38404,
+        "health": 38489,
+        "workspace_document_request": 38075
+      }
+    }
+  },
+  "dual": {
+    "raw_report_sha256": "2443d1d9678f08b07ab4f8bd56ace2f6d5f40da3e2f5479b73dcc58246c0ff32",
+    "status": "passed",
+    "workspace_budget_mib": 4288,
+    "rounds": [
+      {
+        "ready_seconds": {
+          "a": 19.026,
+          "b": 23.936
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1,
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 180.583
+      },
+      {
+        "ready_seconds": {
+          "a": 23.515,
+          "b": 19.431
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1,
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 179.827
+      }
+    ],
+    "p50_seconds": 19.431,
+    "p95_seconds": 23.936,
+    "peak_workspace_mib": 501.9,
+    "peak_workspace_and_shared_mib": 759.9,
+    "min_available_disk_gib": {
+      "docker": 81.544,
+      "target": 189.678,
+      "backup_host": 81.544
+    },
+    "guest_backup_free_gib": 4.824,
+    "min_host_available_ram_gib": 175.359,
+    "oom": {
+      "oom_events": 0,
+      "oom_kills": 0,
+      "docker_oom_events": 0,
+      "shared_oom_observed": false
+    },
+    "memory_overload": {
+      "reason": "workspace_capacity: workspace_memory (required_mib=4288, limit_mib=4287)",
+      "online_read_write": true,
+      "same_online_backend": true,
+      "online_tool_settlements": 1
+    }
+  },
+  "single": {
+    "raw_report_sha256": "58334e8e422a9e1f51d56b41673f3c6875f23615b802f1554555c4adf59b3b08",
+    "status": "passed",
+    "workspace_budget_mib": 2144,
+    "rounds": [
+      {
+        "ready_seconds": {
+          "a": 24.475
+        },
+        "native_tasks_settled_by_owner": {
+          "a": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 152.695
+      },
+      {
+        "ready_seconds": {
+          "b": 19.745
+        },
+        "native_tasks_settled_by_owner": {
+          "b": 1
+        },
+        "unrelated_owner_usage_delta": 0,
+        "automatic_reclamation_seconds": 131.166
+      }
+    ],
+    "p50_seconds": 19.745,
+    "p95_seconds": 24.475,
+    "peak_workspace_mib": 258.4,
+    "peak_workspace_and_shared_mib": 558.0,
+    "min_available_disk_gib": {
+      "docker": 81.82,
+      "target": 189.674,
+      "backup_host": 81.82
+    },
+    "guest_backup_free_gib": 4.824,
+    "min_host_available_ram_gib": 178.857,
+    "oom": {
+      "oom_events": 0,
+      "oom_kills": 0,
+      "docker_oom_events": 0,
+      "shared_oom_observed": false
+    }
+  },
+  "completely_cold_browser_rounds": [
+    {
+      "raw_report_sha256": "f066a2ba8572633382268af2898efcfab9659a68ee659fe27fae9dce04c171f8",
+      "handoffs": [
+        {
+          "owner": "a",
+          "login_to_workspace_rendered_ms": 23054,
+          "ticket_to_rendered_ms": 20824,
+          "ticket_to_verified_health_ms": 20838
+        },
+        {
+          "owner": "b",
+          "login_to_workspace_rendered_ms": 27951,
+          "ticket_to_rendered_ms": 25660,
+          "ticket_to_verified_health_ms": 25675
+        }
+      ],
+      "tool_settlements_by_owner": {
+        "a": 1,
+        "b": 1
+      },
+      "unrelated_owner_usage_delta": 0
+    },
+    {
+      "raw_report_sha256": "1c699f13e19db0bc9fcaf1b750a942dda1a5f59cc1d3e5f765899aeabd6032f3",
+      "handoffs": [
+        {
+          "owner": "a",
+          "login_to_workspace_rendered_ms": 23800,
+          "ticket_to_rendered_ms": 21513,
+          "ticket_to_verified_health_ms": 21615
+        },
+        {
+          "owner": "b",
+          "login_to_workspace_rendered_ms": 28108,
+          "ticket_to_rendered_ms": 25751,
+          "ticket_to_verified_health_ms": 25769
+        }
+      ],
+      "tool_settlements_by_owner": {
+        "a": 1,
+        "b": 1
+      },
+      "unrelated_owner_usage_delta": 0
+    }
+  ],
+  "ticket_to_verified_health_seconds": {
+    "sample_count": 4,
+    "p50": 21.615,
+    "p95": 25.769
+  },
+  "low_water": {
+    "initial_thresholds_mib": [
+      32768,
+      36864
+    ],
+    "low_state": "low",
+    "ensure_refused": "workspace_capacity: global_disk (workspace_disk_low_watermark)",
+    "write_refused": "workspace_disk_low_watermark",
+    "started_instances": 0,
+    "final_state": "normal",
+    "write_restored": true,
+    "deployment_thresholds_unchanged": true,
+    "capacity_thresholds_restored": true,
+    "no_external_receiver": true
+  },
+  "closed": {
+    "site_stopped": true,
+    "relay_stopped": true,
+    "vm_stopped": true,
+    "original_budget_mib": 2144,
+    "capacity_budget_mib": 4288,
+    "deploy_bindings_identical": true,
+    "deploy_vdisk_mtime_identical": false,
+    "deploy_budget_identical": true,
+    "deploy_members_identical": true,
+    "volumes_retained_without_holders": 4,
+    "workspace_containers_remaining": 0,
+    "dedicated_ports_closed": 6
+  },
+  "automated_regression": {
+    "openscience_scripts_python": 311,
+    "openscience_node": 147,
+    "frontend_vitest": 92,
+    "m2_authority_integration": 4,
+    "m3_delegation_integration": 2,
+    "m4_model": 14,
+    "m4_knowledge": 2
+  },
+  "source_image_metadata": {
+    "a": {
+      "before": "2026-12-01T02:46:55.369959+00:00",
+      "after": "2026-12-02T02:47:09.193512+00:00",
+      "changed": true,
+      "source_inode_matches": true,
+      "source_size_matches": true,
+      "source_volume_matches": true,
+      "is_separate_from_all_test_images": true
+    },
+    "b": {
+      "before": "2026-12-01T02:47:28.652630+00:00",
+      "after": "2026-12-02T02:47:41.963172+00:00",
+      "changed": true,
+      "source_inode_matches": true,
+      "source_size_matches": true,
+      "source_volume_matches": true,
+      "is_separate_from_all_test_images": true
+    }
+  }
+}

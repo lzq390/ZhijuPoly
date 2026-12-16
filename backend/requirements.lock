@@ -1584,6 +1584,9 @@ psycopg-binary==3.3.4 \
     --hash=sha256:fa1cbc10768a796c96d3243656016bf4e337c81c71097270bb7b0ad6210d9765 \
     --hash=sha256:fbd1d4ed566895ad2d3bf4ddfd8bae90026930ddf29df3b9d91d32c8c47866a7
     # via psycopg
+psycopg-pool==3.3.0 \
+    --hash=sha256:2e44329155c410b5e8666372db44276a8b1ebd8c90f1c3026ebba40d4bc81063
+    # via -r backend/requirements-runtime.in
 pycparser==3.0 \
     --hash=sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992
     # via cffi
@@ -2347,6 +2350,7 @@ typing-extensions==4.16.0 \
     #   minio
     #   openai
     #   psycopg
+    #   psycopg-pool
     #   pydantic
     #   pydantic-core
     #   pytorch-lightning

@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from psycopg.rows import dict_row
+from app.services.catalog_queries import catalog_reader
 from task_usage.billing_contract import BILLING_VERSION, BILLING_CHECKSUM
 
 _ROLES = ('nexpoly_api', 'nexpoly_auth', 'nexpoly_service', 'nexpoly_mutable_audit')
@@ -46,18 +47,37 @@ def _expression(value):
     return re.sub(r'[\s()]', '', value or '').replace('::text', '').lower()
 
 
-def validate_billing_schema(connection):
+def validate_billing_schema(connection, *, pipeline=False):
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute("SELECT current_setting('search_path') AS value")
             previous = cursor.fetchone()['value']
             cursor.execute('SET LOCAL search_path=pg_catalog')
-            result = _validate_billing_schema(connection)
+            result = _validate_billing_schema(connection, pipeline=pipeline)
             cursor.execute("SELECT set_config('search_path',%s,true)", (previous,))
             return result
 
 
-def _validate_billing_schema(connection):
+def _table_queries(table, schema):
+    oid = table['oid']
+    return {
+        'ownership': ("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s) AND (pg_has_role(oid,%s,'MEMBER') OR pg_has_role(oid,%s,'MEMBER'))", (list(_ROLES), table['relowner'], schema['nspowner'])),
+        'columns': ("SELECT attname,attnotnull,format_type(atttypid,atttypmod) AS type FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND NOT attisdropped ORDER BY attnum", (oid,)),
+        'constraints': ('SELECT convalidated,condeferrable,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conrelid=%s', (oid,)),
+        'table_acl': ("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_class t
+                CROSS JOIN LATERAL aclexplode(coalesce(t.relacl,acldefault('r',t.relowner))) a
+                LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE t.oid=%s AND a.grantee<>t.relowner""", (oid,)),
+        'column_acl': ("""SELECT a.attname,r.rolname,x.privilege_type,x.is_grantable FROM pg_attribute a
+                CROSS JOIN LATERAL aclexplode(a.attacl) x LEFT JOIN pg_roles r ON r.oid=x.grantee
+                WHERE a.attrelid=%s AND a.attnum>0""", (oid,)),
+        'policies': ("""SELECT p.polname,p.polcmd,p.polpermissive,
+                ARRAY(SELECT r.rolname FROM unnest(p.polroles) x JOIN pg_roles r ON r.oid=x ORDER BY r.rolname) AS roles,
+                pg_get_expr(p.polqual,p.polrelid) AS using_expr,pg_get_expr(p.polwithcheck,p.polrelid) AS check_expr
+                FROM pg_policy p WHERE p.polrelid=%s""", (oid,)),
+    }
+
+
+def _validate_billing_schema(connection, *, pipeline=False):
     source = (Path(__file__).resolve().parents[2] / 'migrations/postgres' / (BILLING_VERSION + '.sql')).read_bytes()
     _require(hashlib.sha256(source).hexdigest() == BILLING_CHECKSUM, 'release source checksum')
     functions = dict(re.findall(r'CREATE FUNCTION billing\.(\w+)\(\) RETURNS trigger\s+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,billing AS \$\$(.*?)\$\$;', source.decode(), re.S))
@@ -73,13 +93,13 @@ def _validate_billing_schema(connection):
         c.execute("SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')", (schema['oid'],))
         tables = c.fetchall()
         _require({r['relname'] for r in tables} == set(_COLUMNS), 'table inventory')
+        queries = {t['oid']: _table_queries(t, schema) for t in tables}
+        rows = catalog_reader(connection, c, queries, pipeline=pipeline)
         for table in tables:
             name, oid = table['relname'], table['oid']
             _require(table['relkind'] == 'r' and table['relrowsecurity'] and table['relforcerowsecurity'], name + ' forced RLS')
-            c.execute("SELECT rolname FROM pg_roles WHERE rolname=ANY(%s) AND (pg_has_role(oid,%s,'MEMBER') OR pg_has_role(oid,%s,'MEMBER'))", (list(_ROLES), table['relowner'], schema['nspowner']))
-            _require(not c.fetchall(), name + ' runtime ownership')
-            c.execute("SELECT attname,attnotnull,format_type(atttypid,atttypmod) AS type FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND NOT attisdropped ORDER BY attnum", (oid,))
-            columns = c.fetchall()
+            _require(not rows(oid, 'ownership'), name + ' runtime ownership')
+            columns = rows(oid, 'columns')
             _require([r['attname'] for r in columns] == _COLUMNS[name].split(), name + ' columns')
             _require({r['attname'] for r in columns if not r['attnotnull']} == _NULLABLE[name], name + ' nullable columns')
             for column in columns:
@@ -90,27 +110,16 @@ def _validate_billing_schema(connection):
                                  'jsonb' if field == 'checkout_data' else
                                  'timestamp with time zone' if field.endswith('_at') or field == 'paid_through' else 'text')
                 _require(column['type'] == expected_type, name + '.' + field + ' type')
-            c.execute('SELECT convalidated,condeferrable,pg_get_constraintdef(oid,true) AS definition FROM pg_constraint WHERE conrelid=%s', (oid,))
-            constraints = c.fetchall()
+            constraints = rows(oid, 'constraints')
             _require(len(constraints) == len(_CONSTRAINTS[name]) and all(r['convalidated'] and not r['condeferrable'] for r in constraints)
                      and {_expression(r['definition']) for r in constraints} == {_expression(r) for r in _CONSTRAINTS[name]}, name + ' constraints')
-            c.execute("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_class t
-                CROSS JOIN LATERAL aclexplode(coalesce(t.relacl,acldefault('r',t.relowner))) a
-                LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE t.oid=%s AND a.grantee<>t.relowner""", (oid,))
             acl = {('nexpoly_service', 'SELECT', False), ('nexpoly_service', 'INSERT', False), ('nexpoly_mutable_audit', 'SELECT', False)}
             if name != 'payment_events':
                 acl |= {('nexpoly_service', 'UPDATE', False), ('nexpoly_api', 'SELECT', False)}
-            _require({(r['rolname'], r['privilege_type'], r['is_grantable']) for r in c} == acl, name + ' table ACL')
-            c.execute("""SELECT a.attname,r.rolname,x.privilege_type,x.is_grantable FROM pg_attribute a
-                CROSS JOIN LATERAL aclexplode(a.attacl) x LEFT JOIN pg_roles r ON r.oid=x.grantee
-                WHERE a.attrelid=%s AND a.attnum>0""", (oid,))
+            _require({(r['rolname'], r['privilege_type'], r['is_grantable']) for r in rows(oid, 'table_acl')} == acl, name + ' table ACL')
             expected_columns = {('owner_user_id', 'nexpoly_auth', 'INSERT', False)} if name == 'accounts' else set()
-            _require({tuple(r.values()) for r in c} == expected_columns, name + ' column ACL')
-            c.execute("""SELECT p.polname,p.polcmd,p.polpermissive,
-                ARRAY(SELECT r.rolname FROM unnest(p.polroles) x JOIN pg_roles r ON r.oid=x ORDER BY r.rolname) AS roles,
-                pg_get_expr(p.polqual,p.polrelid) AS using_expr,pg_get_expr(p.polwithcheck,p.polrelid) AS check_expr
-                FROM pg_policy p WHERE p.polrelid=%s""", (oid,))
-            actual = {r['polname']: r for r in c}
+            _require({tuple(r.values()) for r in rows(oid, 'column_acl')} == expected_columns, name + ' column ACL')
+            actual = {r['polname']: r for r in rows(oid, 'policies')}
             expected = {
                 'service_access': ('*', ['nexpoly_service'], 'true', 'true'),
                 'audit_access': ('r', ['nexpoly_mutable_audit'], 'true', None),

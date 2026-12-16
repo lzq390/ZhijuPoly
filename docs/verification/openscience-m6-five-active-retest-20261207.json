@@ -1,0 +1,453 @@
+{
+  "previous_account_cold_p95_ms": 50501,
+  "clock": "ticket to authenticated workspace health, nearest-rank P95",
+  "rounds": [
+    {
+      "round": 1,
+      "workflow": "three_then_two",
+      "browser_status": "failed",
+      "accounts": {
+        "a": {
+          "cold_ms": 40593,
+          "private_put_http": 200,
+          "private_put_ms": 3967,
+          "private_read_http": 200,
+          "observed_web_celsius": "70.43",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "b": {
+          "cold_ms": 34964,
+          "private_put_http": 200,
+          "private_put_ms": 4015,
+          "private_read_http": 200,
+          "observed_web_celsius": "74.60",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "c": {
+          "cold_ms": 35070,
+          "private_put_http": 200,
+          "private_put_ms": 3972,
+          "private_read_http": 200,
+          "observed_web_celsius": null,
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 0,
+          "verified_owner_login_and_result": false,
+          "provider_receipts": 4,
+          "visible_result": false
+        },
+        "d": {
+          "cold_ms": 35502,
+          "private_put_http": 200,
+          "private_put_ms": 4009,
+          "private_read_http": 200,
+          "observed_web_celsius": "73.71",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "e": {
+          "cold_ms": 35328,
+          "private_put_http": 200,
+          "private_put_ms": 3996,
+          "private_read_http": 200,
+          "observed_web_celsius": "95.12",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        }
+      },
+      "group_ready_ms": 40776,
+      "overflow_reason": "workspace_capacity",
+      "residents_preserved_on_overflow": 5,
+      "private_writes_read_back": 5,
+      "per_account_p95_ms": 40593,
+      "native_operations": 5,
+      "terminal_quota_events": 5,
+      "successful_debits": 4,
+      "provider_receipts": 20,
+      "quota_owner_issues": [
+        "c:native_and_completion_http200",
+        "c:one_successful_settlement",
+        "c:native_result_present",
+        "c:one_sync_task"
+      ],
+      "foreign_session_reads_denied": 16,
+      "previous_round_reads": null,
+      "automatic_recycling_seconds": 167.867,
+      "remaining_containers": 0,
+      "resources": {
+        "samples": 312,
+        "max_gap_seconds": 1.0,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1315160064,
+        "peak_simultaneous_workspace_and_controls_bytes": 1734193152,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 55214366720,
+          "target": 333759827968,
+          "archive_host": 55214366720
+        },
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          2
+        ]
+      },
+      "revision": "05ab8e7429d80a211ffc0aef844e439b8429322f"
+    },
+    {
+      "round": 2,
+      "workflow": "five_concurrent",
+      "browser_status": "failed",
+      "accounts": {
+        "a": {
+          "cold_ms": 21825,
+          "private_put_http": 200,
+          "private_put_ms": 5167,
+          "private_read_http": 200,
+          "observed_web_celsius": "70.43",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "b": {
+          "cold_ms": 18644,
+          "private_put_http": 200,
+          "private_put_ms": 5160,
+          "private_read_http": 200,
+          "observed_web_celsius": "74.60",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "c": {
+          "cold_ms": 25680,
+          "private_put_http": 200,
+          "private_put_ms": 5187,
+          "private_read_http": 200,
+          "observed_web_celsius": "73.48",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "d": {
+          "cold_ms": 17474,
+          "private_put_http": 200,
+          "private_put_ms": 5194,
+          "private_read_http": 200,
+          "observed_web_celsius": "73.71",
+          "native_operations": 1,
+          "terminal_quota_events": 1,
+          "successful_debits": 1,
+          "verified_owner_login_and_result": true,
+          "provider_receipts": 4,
+          "visible_result": true
+        },
+        "e": {
+          "cold_ms": 22876,
+          "private_put_http": 200,
+          "private_put_ms": 5174,
+          "private_read_http": 200,
+          "observed_web_celsius": null,
+          "native_operations": 0,
+          "terminal_quota_events": 0,
+          "successful_debits": 0,
+          "verified_owner_login_and_result": false,
+          "provider_receipts": 2,
+          "visible_result": false
+        }
+      },
+      "group_ready_ms": 26323,
+      "overflow_reason": "workspace_capacity",
+      "residents_preserved_on_overflow": 5,
+      "private_writes_read_back": 5,
+      "per_account_p95_ms": 25680,
+      "native_operations": 4,
+      "terminal_quota_events": 4,
+      "successful_debits": 4,
+      "provider_receipts": 18,
+      "quota_owner_issues": [],
+      "foreign_session_reads_denied": 16,
+      "previous_round_reads": {
+        "a": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "b": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "c": {
+          "prior_failed_turn_present": true,
+          "foreign_denied": 4
+        },
+        "d": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        },
+        "e": {
+          "own_answer_matches": true,
+          "foreign_denied": 4
+        }
+      },
+      "automatic_recycling_seconds": 208.86,
+      "remaining_containers": 0,
+      "resources": {
+        "samples": 318,
+        "max_gap_seconds": 1.0,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1379143680,
+        "peak_simultaneous_workspace_and_controls_bytes": 1812086784,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 54999433216,
+          "target": 333753835520,
+          "archive_host": 54999433216
+        },
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          6
+        ]
+      },
+      "revision": "0d93619ff3db67ed63e823af0789564c9ff5afd6"
+    }
+  ],
+  "measured": {
+    "scope": "two billable rounds across different revisions",
+    "mixed_revision_per_account_p95_ms": 40593,
+    "within_30s": 5,
+    "samples": 10,
+    "upstream_receipts": 38,
+    "matched_distinct_upstream_ids": 38,
+    "native_operations": 9,
+    "terminal_quota_events": 9,
+    "successful_debits": 8,
+    "rows_outside_submitted_sessions": 0,
+    "orphaned_receipts": 0,
+    "host_oom_delta": 0,
+    "docker_oom_events": {
+      "m1": 0,
+      "m2": 0
+    },
+    "resource_collection_errors": 0,
+    "protected_media_and_site": {
+      "source_media": true,
+      "restore_and_backup_media": true,
+      "source_site_sha256": true,
+      "source_members_sha256": true,
+      "source_owners_sha256": true,
+      "metadata": true,
+      "roster": true,
+      "budget_mib": true,
+      "max_slots": true,
+      "launcher_pid": true,
+      "launcher_tree_sha": true,
+      "control_count": true,
+      "gate": true
+    },
+    "model_rows_by_settlement": {
+      "actual": 38,
+      "estimated": 1
+    },
+    "r1_released_native_operations": 1,
+    "r2_unconfirmed_model_estimated_tokens": 47328,
+    "cgroup_oom_kills": 0
+  },
+  "status": "five_user_workflow_not_accepted",
+  "deploy_m6": {
+    "active": 2,
+    "workspace_memory_mib": 4288,
+    "allowlist": [
+      "A",
+      "B"
+    ]
+  },
+  "final_revision": {
+    "revision": "0d93619ff3db67ed63e823af0789564c9ff5afd6",
+    "cold_screening": [
+      {
+        "name": "dry-final-a",
+        "revision": "0d93619ff3db67ed63e823af0789564c9ff5afd6",
+        "cold_ms": {
+          "c": 17509,
+          "b": 19215,
+          "a": 22641,
+          "d": 23789,
+          "e": 27003
+        },
+        "first_ticket_to_all_healthy_ms": 27003,
+        "private_writes_read_back": 5,
+        "overflow_reason": "workspace_capacity",
+        "retained_residents": 5,
+        "write_latency_ms": {
+          "a": 3425,
+          "b": 3469,
+          "c": 3400,
+          "d": 3460,
+          "e": 3411
+        },
+        "new_model_native_quota_events": {
+          "model": 0,
+          "quota": 0,
+          "native": 0,
+          "settles": 0
+        },
+        "auto_recycle_seconds": 219.144
+      },
+      {
+        "name": "dry-final-b",
+        "revision": "0d93619ff3db67ed63e823af0789564c9ff5afd6",
+        "cold_ms": {
+          "a": 18084,
+          "b": 18786,
+          "e": 21825,
+          "c": 22996,
+          "d": 25680
+        },
+        "first_ticket_to_all_healthy_ms": 26127,
+        "private_writes_read_back": 5,
+        "overflow_reason": "workspace_capacity",
+        "retained_residents": 5,
+        "write_latency_ms": {
+          "a": 3486,
+          "b": 3570,
+          "c": 3578,
+          "d": 3563,
+          "e": 3490
+        },
+        "new_model_native_quota_events": {
+          "model": 0,
+          "quota": 0,
+          "native": 0,
+          "settles": 0
+        },
+        "auto_recycle_seconds": 219.074
+      }
+    ],
+    "cold_screening_p95_ms": 27003,
+    "all_comparable_web_cold_samples": 15,
+    "all_comparable_web_cold_p95_ms": 27003,
+    "within_30s": 15,
+    "billable_rounds_this_revision": 1
+  },
+  "protection_regressions": [
+    {
+      "revision": "05ab8e7429d80a211ffc0aef844e439b8429322f",
+      "global_low_all_six_refused": true,
+      "cold_start_refused": "workspace_capacity: global_disk (workspace_disk_low_watermark)",
+      "recovered_thresholds_mib": [
+        32768,
+        36864
+      ],
+      "oncall_events_received": 2,
+      "per_user_hard_bytes": 2000000000,
+      "native_edquot_roles": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "browser_verified_roles": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "revision": "0d93619ff3db67ed63e823af0789564c9ff5afd6",
+      "global_low_all_six_refused": true,
+      "cold_start_refused": "workspace_capacity: global_disk (workspace_disk_low_watermark)",
+      "recovered_thresholds_mib": [
+        32768,
+        36864
+      ],
+      "oncall_events_received": 2,
+      "per_user_hard_bytes": 2000000000,
+      "native_edquot_roles": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "browser_verified_roles": [
+        "a",
+        "b"
+      ]
+    }
+  ],
+  "evidence_sha256": {
+    "load/round-1-browser.json": "35c84d450bb41a5638fca6ce9759d62b310bd4dac12776751f8b5928fd2d5b90",
+    "load/round-1-summary.json": "97a0de2f1fadd59942a83691e481db8b30251d208325dcfc8b994972f88f1635",
+    "load/round-1-all-account-audit.json": "4c28f743bf20c8234a41ffc6bf3e3d6e4dd0355debc07da1bde3367899f15254",
+    "resources/measured-1-resources.json": "fd177f9b423ea5f4d206c0a0fa136ed0e6450413630501aad47bdb0dbdd5c28c",
+    "load/round-2-browser.json": "7db24bfec2141923b11233ba5fcbb7ebe3b89f59acbbe3b97a784c7d45e8e063",
+    "load/round-2-summary.json": "dec414951bbfbb789407932471d07aba05d0718e0e0604e72c9c66fea072c7ea",
+    "load/round-2-all-account-audit.json": "60f1ba6ff7afe2dd35549ce62b2c5dcf549f286f909c1167ae1a70ea2824f8ca",
+    "resources/measured-2-resources.json": "404a20d16778c2bda24a46ff1081a8181e120a7ad15006e7b11ee770101fa374",
+    "load/both-rounds-authoritative-accounting.json": "f8032444748a189b0f8e63dfda1d07f43fa5486ffd80460cb38c3e91e1138aba",
+    "resources/summary.json": "2f48d9767b6f62772fbd89375e95cea167f832c47f2893b5c111eca6b9968847",
+    "capacity-gate-open.json": "1d18a7b57c431d0a437aa13ffaf75e8305d3aa0bc0150ed3c2370e038b59d6a1",
+    "load/round-2-runtime.json": "31983ed64d4c5fbdc586c45ba3e42169f1f8e123ad24d256810f2f8e4ac37072",
+    "dry-final-a/browser.json": "cf9df0acf580ec008009e76925b816dfa1acd035f04f3171eddf99a20fe1d8ad",
+    "dry-final-a/recycle.json": "35369cba9d1a315d344d629d5808928099439f45c0b81ca0503df92d5ba5cc1f",
+    "dry-final-b/browser.json": "b82786828470edd198332bec7d603533b1eb267069235dbf24e8236980309c87",
+    "dry-final-b/recycle.json": "704502ac80aaf4a7de3735932ac705b72a0fa39b0fa356ca1bb391d64278abbe",
+    "guard-1796613618/guard-summary.json": "2eae7659f3b9ecd3da4bae2972e9bdee17be9fc5679cca6f04bfe58b0e47e58e",
+    "guard-1796613618/markers/browser.json": "5ffcab18fb0fda5ba7d3decfb91e4b40a63ac261d52753acad8975a2d2a61118",
+    "guard-1796614737/guard-summary.json": "dca212f9df923b22de523108ee042354669c43ac09e01192231594431822c233",
+    "guard-1796614737/markers/browser.json": "d520424ac476e78b2634c07a92d428fd51dbf414af4e188ee9b45044feed138e",
+    "load/round-1-native-admission-cause.json": "c408a84d70e1877d766ad5583e2ceb77b6ecf625720e701f4b8f5fbaac1e7cc7",
+    "load/round-2-e-provider-failure.json": "4015a77e175dda07cbb16755a35b86246e077c859c7936a68d3d2ad2a6028171",
+    "round-1-before-pivot-storage-and-ledgers.json": "3ab4b1d4590bef8663226e1463ebe7b6b8d15dbcaca765b0f161f1a3830742bb",
+    "resources-0d93619/official-load-round-2-critical-path.json": "5e19f5f1fa15c9b1b6013595f37e4c643e476741bfcf5e0ed7872fddedbb711d",
+    "passive-cold-and-writes-through-0d93619.json": "ca90ea2e8feed221f790057a4a07665d3b9126176ece213023dbca758f3f6279",
+    "resources-0d93619/dry-final-a-critical-path.json": "32f7fdc45832fb3c38f8e38fbb36145ab44478df84a8e6fbad8bead283378906",
+    "resources-0d93619/dry-final-b-critical-path.json": "f7fa253b37982c4c9b6a69a8d080c681e156c9bf2343f05c0039e7893a269f2b",
+    "five-site-gate-sealed.json": "823bcd5418a7adee0e75ead2b3d419ba2c6260f8eea9783cf674b8b7da0602f7",
+    "five-site-stopped.json": "a4dd29a2939817bf28801ba9a896b7e9cb3dd433c8d582324e49bdea6fdf50ae",
+    "storage-closed.json": "c82715c8011115801a3e9b0a8d8da804848d3b0d8da192f37f3abdcfa7d0aa62"
+  },
+  "closure": {
+    "trial_disks": 13,
+    "source_disks": 6,
+    "recovery_disks": 6,
+    "trial_gate_closed": true,
+    "trial_guest_down": true,
+    "trial_containers": 0,
+    "original_candidate_metadata_unchanged": true,
+    "archive_evidence_file_count": 180,
+    "archive_manifest_sha256": "42627481e4a81aee078a973dfdbf4c54926e2d159525f30a4525001122d8152e"
+  }
+}

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import logging
+import os
 import re
 import secrets
 import threading
@@ -109,10 +112,10 @@ class AuthService:
     @contextmanager
     def connection(self, *, service=False):
         import psycopg
-        from psycopg.rows import dict_row
+        from app.postgres_pool import runtime_connection
         try:
-            with psycopg.connect(self.settings.service_dsn if service else self.settings.auth_dsn,
-                                 row_factory=dict_row, connect_timeout=3) as connection:
+            with runtime_connection("service" if service else "auth",
+                                    self.settings.service_dsn if service else self.settings.auth_dsn) as connection:
                 yield connection
         except psycopg.Error as exc:
             raise HTTPException(503, '认证服务暂不可用。') from exc
@@ -206,6 +209,40 @@ class AuthService:
             from app.services.entitlement_repository import EntitlementRepository
             return EntitlementRepository().resolve_access_tier(
                 owner_user_id=owner_user_id, connection=connection) == "member"
+
+    def authorize_prediction_start(self, owner_user_id: str) -> bool:
+        if os.getenv("NEXPOLY_CAPACITY20_CATALOG") != "1" or str(owner_user_id) == SYSTEM_USER_ID:
+            return self.authorize_memory_start(owner_user_id)
+        from app.services.entitlement_catalog import check_catalog
+        from task_usage.entitlements import resolve_access_tier
+
+        requested = time.perf_counter()
+        with self.connection(service=True) as connection:
+            connected = time.perf_counter()
+            check_catalog(connection, owner=None)
+            # This grant never upgrades its lock. A workspace grant can share
+            # it, while disable, tier changes and payments still serialize here.
+            started = time.perf_counter()
+            user = connection.execute(
+                "SELECT status,is_system FROM auth.users WHERE user_id=%s FOR SHARE", (owner_user_id,)
+            ).fetchone()
+            acquired = time.perf_counter()
+            # Use a fresh READ COMMITTED statement after any lock wait. The
+            # account row may only have been locked, not changed, by a downgrade.
+            granted = bool(user and user["status"] == "active" and not user["is_system"]
+                           and resolve_access_tier(connection, owner_user_id=owner_user_id) == "member")
+            checked = time.perf_counter()
+        # SELECT includes any lock wait plus round-trip time. The final sample
+        # includes the transaction commit and return of the borrowed connection.
+        finished = time.perf_counter()
+        logging.getLogger("uvicorn.error").info(json.dumps({
+            "event": "rf_start_check", "connection_ms": round((connected - requested) * 1000, 3),
+            "catalog_ms": round((started - connected) * 1000, 3),
+            "lock_select_ms": round((acquired - started) * 1000, 3),
+            "tier_ms": round((checked - acquired) * 1000, 3),
+            "select_to_commit_ms": round((finished - started) * 1000, 3),
+        }, separators=(",", ":")))
+        return granted
 
     def assert_application_ready(self):
         import psycopg

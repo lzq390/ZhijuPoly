@@ -119,6 +119,54 @@ def test_terminal_failure_is_visible_and_replays_exact_metadata(caplog):
     second.finish()
 
 
+def test_independent_rf_starts_overlap_but_must_commit_before_execution(monkeypatch):
+    from threading import Barrier
+
+    monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", "1")
+    usage, repo = collector()
+    meet = Barrier(2, timeout=3)
+    seen = []
+
+    def observe(event):
+        if event["status"] == "running":
+            assert event["owner_user_id"] == current_owner_id()
+            meet.wait()
+            seen.append(current_owner_id())
+        return False
+
+    repo.fail = observe
+
+    def run(owner):
+        context = UsageContext(owner, "predict", "request:" + str(uuid4()), kind="execution")
+        with UsageSpan(context, usage):
+            assert owner in seen
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(run, [OWNER, OTHER]))
+    assert len(repo.events) == 4
+    assert sorted(seen) == sorted([OWNER, OTHER])
+
+
+def test_rf_write_failure_still_blocks_start_and_retries_exact_terminal(monkeypatch):
+    monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", "1")
+    usage, repo = collector()
+    context = UsageContext(OWNER, "predict", "request:a", kind="execution")
+    repo.fail = lambda event: True
+    with pytest.raises(UsageMeteringUnavailable):
+        with UsageSpan(context, usage):
+            pytest.fail("failed admission reached numerical execution")
+    assert usage.snapshot()["degraded"]
+    repo.fail = lambda event: event["status"] == "completed"
+    with UsageSpan(context, usage):
+        assert not usage.snapshot()["degraded"]
+    failed = repo.attempts[-1]
+    assert usage.snapshot()["pending_terminal_events"] == 1
+    repo.fail = lambda event: False
+    with UsageSpan(UsageContext(OTHER, "predict", "request:b", kind="execution"), usage):
+        assert repo.attempts[-2] == failed
+    assert not usage.snapshot()["degraded"]
+
+
 def test_caller_transaction_failure_propagates_without_deferred_replay():
     usage, repo = collector()
     context = UsageContext(OWNER, "monomer_md", "monomer_md:test")

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import os
 import re
 from threading import RLock
 from time import monotonic
@@ -80,6 +81,7 @@ class UsageCollector:
                  repository=None, settings=None):
         self.enabled = metering_enabled() if enabled is None else enabled
         self.dsn, self.settings, self._repository = dsn, settings, repository
+        self._parallel_rf = os.environ.get("RF_PREDICTION_PARALLEL_METERING") == "1"
         self._lock = RLock()
         self._pending: OrderedDict[tuple[str, ...], tuple[UsageContext, dict[str, Any]]] = OrderedDict()
         self._roots: dict[tuple[str, str], UsageSpan] = {}
@@ -121,6 +123,25 @@ class UsageCollector:
         ).hexdigest()
         key = (context.owner_user_id, context.module, context.task_id, context.attempt_id,
                context.kind, str(event["event_key"]))
+        # Only independently admitted RF executions can write in parallel.
+        # Each uses its own owner-bound transaction, and the span still waits
+        # for a durable start before invoking the next forest. Always serialize
+        # initialization, pending retries and caller-owned transactions.
+        with self._lock:
+            independent = (self._parallel_rf and context.module == "predict" and context.kind == "execution"
+                           and connection is None and self._repository is not None
+                           and not self._pending and not self._degraded)
+        if independent:
+            try:
+                self._write(context, event)
+                return True
+            except Exception:
+                with self._lock:
+                    self._failed(context, event)
+                    if defer_terminal:
+                        self._pending[key] = (context, event)
+                        return False
+                raise UsageMeteringUnavailable() from None
         with self._lock:
             try:
                 # Caller-owned transactions must remain atomic and never replay

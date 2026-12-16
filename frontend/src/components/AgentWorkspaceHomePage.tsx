@@ -1,5 +1,6 @@
+import { PrivateAgentFrame, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket, type WorkspaceEntryRef } from "./PrivateAgentFrame";
 import { isLocalOnly } from "../auth/access";
-import { useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
 import { requestServiceAccess } from "../auth/guestAccess";
 import { MessageSquare, BrainCircuit, ArrowUp, ArrowUpRight, BookOpen, ChartNoAxesCombined, Atom, LockKeyhole, LogIn } from "lucide-react";
@@ -87,14 +88,26 @@ function GuestConversation({ draft, setDraft }: { draft: string; setDraft: (valu
 }
 
 export function agentWorkspaceUrl() {
+  if (privateWorkspaceEnabled()) {
+    const configured = resolveAgentWorkspaceUrl(import.meta.env.VITE_OPENSCIENCE_ROUTER_URL ?? "");
+    if (!configured) return "";
+    const router = new URL(configured);
+    if (router.protocol !== "https:" || router.port === "9011") return "";
+    return configured;
+  }
   return resolveAgentWorkspaceUrl(import.meta.env.VITE_AGENT_WORKSPACE_URL ?? "") ?? "";
 }
 
 type AgentWorkspaceHomePageProps = {
+  active?: boolean;
   iframeRef?: Ref<HTMLIFrameElement>;
+  entryRef?: WorkspaceEntryRef;
   onLoad?: () => void;
+  onVerified?: () => void;
+  onUnavailable?: () => void;
   src?: string;
   reloadKey?: number;
+  takeTicket?: () => PreparedWorkspaceTicket | null;
 };
 
 function PreservedQuestion({ draft, onClear }: { draft: string; onClear: () => void }) {
@@ -131,22 +144,51 @@ function PreservedQuestion({ draft, onClear }: { draft: string; onClear: () => v
 }
 
 function IdentityWorkspace({
+  active = true,
   iframeRef,
+  entryRef,
   onLoad,
+  onVerified,
+  onUnavailable,
   src = agentWorkspaceUrl(),
   reloadKey = 0,
-  localOnly
-}: AgentWorkspaceHomePageProps & { localOnly: boolean }) {
+  takeTicket,
+  localOnly,
+  prepareAtLogin
+}: AgentWorkspaceHomePageProps & { localOnly: boolean; prepareAtLogin: boolean }) {
+  const auth = useAuth();
   const [draft, setDraft] = useState("");
+  const [opened, setOpened] = useState(false);
+  // A retained document must also reconfirm on browser Back or a direct module
+  // navigation that did not increment the assistant button's reload key.
+  const [entry, setEntry] = useState({active, reloadKey, serial:0});
+  if (prepareAtLogin && (entry.active !== active || entry.reloadKey !== reloadKey)) {
+    setEntry({active, reloadKey, serial:entry.serial + (active ? 1 : 0)});
+  }
+  const privateMode = privateWorkspaceEnabled();
+  const reusable = reusePrivateWorkspace();
+  useEffect(() => {
+    if (reusable && active && !localOnly) setOpened(true);
+  }, [active, localOnly, reusable]);
   if (localOnly) {
     return <GuestConversation draft={draft} setDraft={setDraft} />;
   }
+  if (reusable && !active && !opened && !prepareAtLogin) return null;
   const workspaceUrl = resolveAgentWorkspaceUrl(src);
+  const configuredRouter = privateMode ? agentWorkspaceUrl() : "";
+  const trustedRouter = Boolean(workspaceUrl && configuredRouter &&
+    new URL(workspaceUrl).origin === new URL(configuredRouter).origin);
 
   return (
     <div className="np-member-conversation">
       {draft && <PreservedQuestion draft={draft} onClear={() => setDraft("")} />}
-      {workspaceUrl ? <iframe
+      {privateMode && !trustedRouter ? <div role="alert">个人工作区地址未配置或无效。</div>
+      : workspaceUrl && privateMode ? <PrivateAgentFrame
+        key={reusable ? workspaceUrl : `${reloadKey}:${workspaceUrl}`}
+        url={workspaceUrl} takeTicket={reusable ? takeTicket : undefined}
+        homeRequest={reusable ? (prepareAtLogin ? entry.serial : reloadKey) : undefined} iframeRef={iframeRef} entryRef={entryRef}
+        onLoad={onLoad} onVerified={onVerified} onUnavailable={onUnavailable}
+        onLoginPreparation={auth?.finishWorkspaceLogin} /> : workspaceUrl ? <iframe
         key={reloadKey}
         ref={iframeRef}
         onLoad={onLoad}
@@ -169,5 +211,7 @@ export function AgentWorkspaceHomePage(props: AgentWorkspaceHomePageProps) {
   const auth = useAuth();
   // Membership refresh keeps this key; logout or another identity discards its draft.
   const identity = auth?.session?.user ? `${auth.session.user.id}:${auth.session.session_id}` : "guest";
-  return <IdentityWorkspace key={identity} {...props} localOnly={isLocalOnly(auth)} />;
+  const prepareAtLogin = preloadWorkspaceAtLogin() && auth?.status === "authenticated"
+    && !!auth.session.user && auth.session.capabilities["openscience.use"] === true;
+  return <IdentityWorkspace key={identity} {...props} localOnly={isLocalOnly(auth)} prepareAtLogin={prepareAtLogin} />;
 }
