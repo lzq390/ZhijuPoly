@@ -58,7 +58,14 @@ def test_real_property_query_cannot_bypass_counting_with_legacy_mode(setup,monke
 
 
 @pytest.mark.parametrize("mode",["structure","exact"])
-def test_real_structural_query_remains_rate_only_without_idempotency_key(setup,monkeypatch,mode):
+@pytest.mark.parametrize("entitled", [True, False])
+def test_real_structural_query_remains_rate_only_without_idempotency_key(setup,monkeypatch,mode,entitled):
+    from app.services import prediction_queue as rf
+    if not entitled:
+        monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED")
+    monkeypatch.setattr(rf, "prediction_queue", SimpleNamespace(
+        register=lambda *_: pytest.fail("structural search must not enter the RF queue"),
+    ))
     app,repo=setup;calls=mount_query(app,monkeypatch)
     with user_context(Identity(OWNER)),TestClient(app) as client:
         response=client.post("/api/v1/query/smiles",json={**QUERY,"match_mode":mode})
@@ -381,3 +388,69 @@ def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action,
         finally:
             queue.release(busy)
             worker.join(5)
+
+
+@pytest.mark.parametrize("entitled", [True, False])
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("logout", [True, False])
+def test_property_query_waits_before_claim_and_rechecks_login(setup, monkeypatch, entitled, split, logout):
+    from contextlib import contextmanager
+    from uuid import uuid4
+    from app import task_control
+    from app.routers import predict, query
+    from app.services import prediction_queue as rf, predictor
+    from test_entitlement_http import OTHER
+
+    app, repo = setup
+    if not entitled:
+        monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED")
+    login = str(uuid4())
+    active = True
+    opened, calls, waiting = [], [], []
+
+    @app.middleware("http")
+    async def test_login(request, call_next):
+        request.state.auth_token = "test"
+        return await call_next(request)
+
+    @contextmanager
+    def connect(_dsn):
+        opened.append(True)
+        yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+
+    def compute(smiles, properties, *args, **kwargs):
+        calls.append((active, bool(opened)))
+        return {properties[0]: 0.0}
+
+    class ObservedQueue(rf.PredictionQueue):
+        def register(self, owner, request_id=None):
+            nonlocal active
+            slot = super().register(owner, request_id)
+            if owner == OWNER:
+                # Occupy the only place until the observed request is queued.
+                waiting.append((slot.state, bool(opened), [op["state"] for op in repo.ops.values()]))
+                active = not logout
+                self.release(busy)
+            return slot
+
+    queue = ObservedQueue(1, 2, workers=1, split=split)
+    busy = queue.register(OTHER)
+    app.state.settings = SimpleNamespace(model_enabled=True, model_dir_path=None,
+        structured_data_backend="postgres", app_postgres_dsn="offline")
+    app.state.auth = SimpleNamespace(resolve=lambda token: {
+        "session_id": login, "user_id": OWNER, "must_change_password": False
+    } if token == "test" and active else None)
+    app.state.postgres_connection_factory = connect
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(task_control, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predict, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predictor, "_predict_unbounded", compute)
+    app.include_router(query.router)
+    with user_context(Identity(OWNER, login)), TestClient(app) as client:
+        response = client.post("/api/v1/query/smiles", headers={"Idempotency-Key": "offline-query-test"},
+            json={"smiles": "CC", "match_mode": "property", "property_name": "Glass transition temperature"})
+    assert (response.status_code, calls, [op["state"] for op in repo.ops.values()]) == (
+        401 if logout else 200, [] if logout else [(True, False)], ["succeeded"] if entitled and not logout else [])
+    assert waiting == [("queued", False, [])]
+    assert bool(opened) == (not logout)
+    assert not queue._owners

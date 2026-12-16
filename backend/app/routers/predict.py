@@ -56,6 +56,21 @@ async def prepare_prediction(request: Request, arguments):
         queue.release(slot)
 
 
+def predict_for_request(request: Request, smiles: str, properties: list[str]) -> dict[str, float]:
+    """Run after HTTP admission, including a new session check after any compute wait."""
+    slot = getattr(request.state, "prediction_slot", None)
+    model_dir = request.app.state.settings.model_dir_path
+    if slot is None:
+        return predict_properties(smiles, properties, model_dir=model_dir)
+    if slot.timings is None:
+        confirm_http_identity(request)
+        return predict_properties(smiles, properties, model_dir=model_dir, slot=slot)
+    return predict_properties(
+        smiles, properties, model_dir=model_dir, slot=slot,
+        confirm_session=lambda: confirm_http_identity(request),
+    )
+
+
 @router.post("/predict", response_model=PredictResponse, response_model_exclude_none=True)
 @entitled_sync("predict", prepare=prepare_prediction)
 async def predict(request_body: PredictRequest, request: Request,
@@ -77,15 +92,9 @@ async def predict(request_body: PredictRequest, request: Request,
             )
 
         compute_started = monotonic()
-        def run():
-            if slot is not None and slot.timings is not None:
-                return predict_properties(request_body.smiles, request_body.properties,
-                    model_dir=settings.model_dir_path, slot=slot, confirm_session=lambda: confirm_http_identity(request))
-            if slot is not None:
-                confirm_http_identity(request)
-            return predict_properties(request_body.smiles, request_body.properties,
-                model_dir=settings.model_dir_path, **({"slot":slot} if slot is not None else {}))
-        predictions = await run_in_threadpool(run)
+        predictions = await run_in_threadpool(
+            predict_for_request, request, request_body.smiles, request_body.properties,
+        )
         if slot is not None:
             timings = {"queue_wait_ms":(slot.started - slot.submitted) * 1000,
                        "execution_ms":(monotonic() - compute_started) * 1000}
