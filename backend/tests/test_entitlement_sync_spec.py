@@ -17,6 +17,7 @@ from app.auth.policy import capabilities
 from app.auth.service import csrf_token
 from app.models import OnlineKnowledgeSearchResponse
 from app.services.entitlement_sync import _facts, _request_data
+from task_usage.entitlements import EntitlementPolicyError
 from task_usage.entitlement_policy import qualify, normalize_spec
 from test_entitlement_http import OWNER, setup
 
@@ -57,7 +58,14 @@ def test_real_property_query_cannot_bypass_counting_with_legacy_mode(setup,monke
 
 
 @pytest.mark.parametrize("mode",["structure","exact"])
-def test_real_structural_query_remains_rate_only_without_idempotency_key(setup,monkeypatch,mode):
+@pytest.mark.parametrize("entitled", [True, False])
+def test_real_structural_query_remains_rate_only_without_idempotency_key(setup,monkeypatch,mode,entitled):
+    from app.services import prediction_queue as rf
+    if not entitled:
+        monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED")
+    monkeypatch.setattr(rf, "prediction_queue", SimpleNamespace(
+        register=lambda *_: pytest.fail("structural search must not enter the RF queue"),
+    ))
     app,repo=setup;calls=mount_query(app,monkeypatch)
     with user_context(Identity(OWNER)),TestClient(app) as client:
         response=client.post("/api/v1/query/smiles",json={**QUERY,"match_mode":mode})
@@ -158,6 +166,22 @@ def mount_predict(app,monkeypatch):
     monkeypatch.setattr(predict,"predict_properties",run)
     app.include_router(predict.router)
     return calls
+
+
+def test_prediction_replay_omits_unmeasured_timings(setup, monkeypatch):
+    app, repo = setup
+    calls = mount_predict(app, monkeypatch)
+    body = {"smiles": "CC", "properties": ["Tg"]}
+    with user_context(Identity(OWNER)), TestClient(app) as client:
+        first = client.post("/api/v1/predict", json=body, headers=KEY)
+        replay = client.post("/api/v1/predict", json=body, headers=KEY)
+    assert first.status_code == replay.status_code == 200
+    assert set(first.json()) == {"predictions", "query_time_ms"}
+    assert first.json()["predictions"] == {"Tg": 12.0}
+    assert replay.headers["X-Usage-Replayed"] == "true"
+    operation, = repo.ops.values()
+    assert first.json() == replay.json() == operation["result_json"]["payload"]
+    assert len(calls) == 1
 
 
 def test_prediction_distinct_properties_cannot_exceed_policy_with_duplicates(setup,monkeypatch):
@@ -270,3 +294,163 @@ def test_existing_guest_free_member_access_is_not_upgraded_by_counts(setup,monke
     if tier in {"guest","free"}:
         assert not capabilities(False)["prediction.use"]
         assert capabilities(False)["examples.view"]
+
+
+@pytest.mark.parametrize("failure", [EntitlementPolicyError("Portal catalog queue timeout"),
+                                     ValueError("Membership schema contract mismatch: subscriptions table ACL")])
+def test_catalog_failure_before_first_compute_releases_claim_and_replays(setup, monkeypatch, failure):
+    from app import task_control
+    from app.auth.service import AuthService
+    from app.routers import predict
+    from app.services import prediction_queue as rf, predictor
+
+    app, repo = setup
+    mount_predict(app, monkeypatch)
+    queue = rf.PredictionQueue(2, 1, workers=1, split=True)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(predict, "confirm_http_identity", lambda request: None)
+    monkeypatch.setattr(predict, "predict_properties", predictor.predict)
+    monkeypatch.setattr(task_control, "database_settings", object)
+    checks = []
+
+    def authorize(self, owner):
+        checks.append(owner)
+        if len(checks) == 1:
+            return True
+        assert next(iter(repo.ops.values()))["state"] == "running"
+        raise failure
+
+    monkeypatch.setattr(AuthService, "authorize_prediction_start", authorize)
+    monkeypatch.setattr(predictor, "_predict_unbounded", lambda *a, **kw: pytest.fail("ran prediction"))
+    with user_context(Identity(OWNER)), TestClient(app) as client:
+        for _ in range(2):
+            reply = client.post("/api/v1/predict", json={"smiles":"CC","properties":["Tg"]}, headers=KEY)
+            assert reply.status_code == 503 and reply.json()["detail"]["code"] == "prediction_authorization_unavailable"
+        assert reply.headers["X-Usage-Replayed"] == "true"
+    assert checks == [OWNER, OWNER] and not queue._owners
+    op, = repo.ops.values()
+    assert op["state"] == "released" and not op["qualified"]
+
+
+@pytest.mark.parametrize("action, status", [("cancel",409), ("logout",401), ("timeout",429)])
+def test_waiting_prediction_does_not_claim_or_charge(setup, monkeypatch, action, status):
+    import time
+    from threading import Thread
+    from uuid import uuid4
+    from app.routers import predict
+    from app.services import prediction_queue as rf
+    from test_entitlement_http import OTHER
+
+    app, repo = setup
+    calls = mount_predict(app, monkeypatch)
+    original_login = str(uuid4())
+    still_logged_in = True
+    app.state.auth = SimpleNamespace(resolve=lambda _: {
+        "session_id":original_login, "user_id":OWNER, "must_change_password":False
+    } if still_logged_in else None)
+    @app.middleware("http")
+    async def test_context(request, call_next):
+        request.state.auth_token = "local-test"
+        return await call_next(request)
+    queue = rf.PredictionQueue(2, .5 if action == "timeout" else 5, workers=1)
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(predict, "authorize_prediction_start", lambda owner: True)
+    busy = queue.register("already-running")
+    request_id = uuid4()
+    url = f"/api/v1/predict/queue/{request_id}"
+    result = []
+    with TestClient(app) as client:
+        def submit():
+            with user_context(Identity(OWNER, original_login)):
+                result.append(client.post("/api/v1/predict", json={"smiles":"CC","properties":["Tg"]},
+                    headers={**KEY, "X-Prediction-Request-Id":str(request_id)}))
+        worker = Thread(target=submit)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 3
+            with user_context(Identity(OWNER, original_login)):
+                while client.get(url).json().get("state") != "queued":
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+            assert not repo.ops and not calls
+            with user_context(Identity(OTHER)):
+                assert client.get(url).json()["state"] == "idle"
+                assert client.delete(url).status_code == 409
+            if action == "cancel":
+                with user_context(Identity(OWNER, original_login)):
+                    assert client.delete(url).status_code == 200
+            elif action == "logout":
+                still_logged_in = False
+                queue.release(busy)
+            worker.join(4)
+            assert not worker.is_alive() and result[0].status_code == status
+            assert not calls and not repo.ops
+        finally:
+            queue.release(busy)
+            worker.join(5)
+
+
+@pytest.mark.parametrize("entitled", [True, False])
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("logout", [True, False])
+def test_property_query_waits_before_claim_and_rechecks_login(setup, monkeypatch, entitled, split, logout):
+    from contextlib import contextmanager
+    from uuid import uuid4
+    from app import task_control
+    from app.routers import predict, query
+    from app.services import prediction_queue as rf, predictor
+    from test_entitlement_http import OTHER
+
+    app, repo = setup
+    if not entitled:
+        monkeypatch.delenv("USAGE_ENTITLEMENTS_ENABLED")
+    login = str(uuid4())
+    active = True
+    opened, calls, waiting = [], [], []
+
+    @app.middleware("http")
+    async def test_login(request, call_next):
+        request.state.auth_token = "test"
+        return await call_next(request)
+
+    @contextmanager
+    def connect(_dsn):
+        opened.append(True)
+        yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+
+    def compute(smiles, properties, *args, **kwargs):
+        calls.append((active, bool(opened)))
+        return {properties[0]: 0.0}
+
+    class ObservedQueue(rf.PredictionQueue):
+        def register(self, owner, request_id=None):
+            nonlocal active
+            slot = super().register(owner, request_id)
+            if owner == OWNER:
+                # Occupy the only place until the observed request is queued.
+                waiting.append((slot.state, bool(opened), [op["state"] for op in repo.ops.values()]))
+                active = not logout
+                self.release(busy)
+            return slot
+
+    queue = ObservedQueue(1, 2, workers=1, split=split)
+    busy = queue.register(OTHER)
+    app.state.settings = SimpleNamespace(model_enabled=True, model_dir_path=None,
+        structured_data_backend="postgres", app_postgres_dsn="offline")
+    app.state.auth = SimpleNamespace(resolve=lambda token: {
+        "session_id": login, "user_id": OWNER, "must_change_password": False
+    } if token == "test" and active else None)
+    app.state.postgres_connection_factory = connect
+    monkeypatch.setattr(rf, "prediction_queue", queue)
+    monkeypatch.setattr(task_control, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predict, "authorize_prediction_start", lambda owner: True)
+    monkeypatch.setattr(predictor, "_predict_unbounded", compute)
+    app.include_router(query.router)
+    with user_context(Identity(OWNER, login)), TestClient(app) as client:
+        response = client.post("/api/v1/query/smiles", headers={"Idempotency-Key": "offline-query-test"},
+            json={"smiles": "CC", "match_mode": "property", "property_name": "Glass transition temperature"})
+    assert (response.status_code, calls, [op["state"] for op in repo.ops.values()]) == (
+        401 if logout else 200, [] if logout else [(True, False)], ["succeeded"] if entitled and not logout else [])
+    assert waiting == [("queued", False, [])]
+    assert bool(opened) == (not logout)
+    assert not queue._owners

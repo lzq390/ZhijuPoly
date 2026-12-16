@@ -1,6 +1,7 @@
 """Owner access tiers, request observations, and a bounded operational rate guard."""
 from __future__ import annotations
 from collections import deque
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from functools import partial
 import logging
@@ -38,8 +39,9 @@ class RequestRateGuard:
             return True
 
 class EntitlementAccessMiddleware:
-    def __init__(self, app, *, repository, policy=None):
+    def __init__(self, app, *, repository, policy=None, admission_timer=None):
         self.app, self.repository, self.policy = app, repository, policy
+        self.admission_timer = admission_timer or nullcontext
         self.rate = RequestRateGuard()
 
     async def __call__(self, scope, receive, send):
@@ -93,7 +95,8 @@ class EntitlementAccessMiddleware:
                 received = True
             # This method deliberately works even while success limits are off:
             # switching collection off must not upgrade a free account.
-            tier = await call("resolve_access_tier", owner_user_id=identity.user_id)
+            with self.admission_timer("admission_total"):
+                tier = await call("resolve_access_tier", owner_user_id=identity.user_id)
             state["entitlement_tier"] = tier
             private = route_policy(path,method) == "member"
             account_route = path.startswith(("/api/v1/auth/", "/api/v1/usage/"))

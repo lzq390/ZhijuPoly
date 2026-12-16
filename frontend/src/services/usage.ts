@@ -1,5 +1,5 @@
 import { privateFetch } from "../auth/session";
-import type { UsageActivity, UsageCatalog, UsagePeriod, UsageRecords, UsageRecordsQuery, UsageSummary } from "../types/usage";
+import type { UsageActivity, UsageCatalog, UsageModuleGroup, UsagePeriod, UsageRecords, UsageRecordsQuery, UsageSummary } from "../types/usage";
 
 const BASE = `${import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}/usage`;
 export class UsageRequestError extends Error {
@@ -25,7 +25,19 @@ function periodParams(period: UsagePeriod) {
   if (period.module_group) query.set("module_group", period.module_group);
   return query;
 }
-export const fetchUsageCatalog = (signal?: AbortSignal) => get<UsageCatalog>("/catalog", signal);
+// Older API instances can still serve the previous high-throughput module name.
+export function withCurrentGroupLabels<T extends { module_groups: UsageModuleGroup[] }>(data: T): T {
+  if (!data.module_groups) return data;
+  return {
+    ...data,
+    module_groups: data.module_groups.map(group =>
+      group.id === "highThroughputWorkflowDemo" && group.label === "高通量优化演示"
+        ? { ...group, label: "高通量实验优化" }
+        : group
+    )
+  };
+}
+export const fetchUsageCatalog = (signal?: AbortSignal) => get<UsageCatalog>("/catalog", signal).then(withCurrentGroupLabels);
 export function fetchUsageSummary(period: UsagePeriod, signal?: AbortSignal) {
   const query = periodParams(period);
   if (period.timezone) query.set("timezone", period.timezone);
@@ -43,11 +55,11 @@ export function fetchUsageRecords(filter: UsageRecordsQuery, signal?: AbortSigna
 export function fetchUsageActivity(offset: number, module?: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ offset: String(offset), limit: "25" });
   if (module) query.set("module", module);
-  return get<UsageActivity>(`/activity?${query}`, signal);
+  return get<UsageActivity>(`/activity?${query}`, signal).then(withCurrentGroupLabels);
 }
 
 export function fetchUsageActivityByGroup(offset: number, moduleGroup?: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ offset: String(offset), limit: "25" });
   if (moduleGroup) query.set("module_group", moduleGroup);
-  return get<UsageActivity>(`/activity?${query}`, signal);
+  return get<UsageActivity>(`/activity?${query}`, signal).then(withCurrentGroupLabels);
 }

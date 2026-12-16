@@ -1,4 +1,4 @@
-"""A foreground disk confirmation can service only an overlapping background poll."""
+"""Overlapping admissions and polls share one kernel confirmation, with a live disk check per caller."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stderr
@@ -29,6 +29,7 @@ class CandidatePollTest(unittest.TestCase):
             "disk_watermark": self.policy, "native_claim": self.claim,
             "candidate_owners": {"a": {"uid": 21}, "b": {"uid": 22}},
         })
+        self.registry.quota_keys.return_value = ["deploy-m6/a", "deploy-m6/b"]
         self.pool = host.CandidatePool(self.registry, self.policy)
         self.pool.control.mkdir()
         host.water_monitor.publish(self.pool.control / "installed.json", dict(claim=self.claim, filesystem_uuid="host"))
@@ -71,9 +72,86 @@ class CandidatePollTest(unittest.TestCase):
             delay = waiter.result(timeout=3)
             self.assertGreater(delay, 0)
             self.assertLessEqual(delay, host.water_monitor.CADENCE_SECONDS)
-            self.assertEqual([c.args[0] for c in guest.call_args_list], ["inspect", "open"])
+            self.assertEqual([c.args[0] for c in guest.call_args_list], ["open"])
             host.command(self.registry, "sample", self.policy)
-            self.assertEqual([c.args[0] for c in guest.call_args_list], ["inspect", "open"] * 2)
+            self.assertEqual([c.args[0] for c in guest.call_args_list], ["open", "open"])
+
+    def test_five_overlapping_admissions_share_one_kernel_probe_and_restat_for_each_handoff(self):
+        self.publish()
+        barrier = threading.Barrier(6)
+        lock = host.water_monitor.locked
+
+        @contextmanager
+        def contended(root):
+            barrier.wait(timeout=3)
+            with lock(root) as acquired:
+                yield acquired
+
+        def admit():
+            def handoff():
+                with (self.pool.control / "monitor.lock").open("a") as fd, self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return host.command(self.registry, "sample", self.policy, on_normal=handoff)
+
+        with (
+            patch.object(host.water_monitor, "locked", side_effect=contended),
+            patch.object(host, "polling", return_value=True),
+            patch.object(host.CandidatePool, "space", return_value=self.space) as space,
+            patch.object(host.CandidatePool, "guest", return_value=dict(workspaces=self.rows, errors={})) as guest,
+            ThreadPoolExecutor(max_workers=5) as workers,
+        ):
+            requests = [workers.submit(admit) for _ in range(5)]
+            barrier.wait(timeout=3)
+            results = [future.result(timeout=3) for future in requests]
+            self.assertTrue(all(state["write_allowed"] for state in results))
+            self.assertEqual(len({state["sampled_at"] for state in results}), 1)
+            guest.assert_called_once_with("open")
+            # The confirming caller checks before and after opening the guest
+            # gates. Even the four callers sharing its result inspect the host.
+            self.assertGreaterEqual(space.call_count, 6)
+
+    def test_overlapping_write_at_low_water_blocks_every_kernel_gate(self):
+        self.publish()
+        @contextmanager
+        def concurrent_confirmation(root):
+            self.publish()
+            yield
+
+        closed = {r: {**row, "group_gate": "block", "group_hard_kib": 1, "group_hard_inodes": 1}
+                  for r, row in self.rows.items()}
+        with (
+            patch.object(host.water_monitor, "locked", side_effect=concurrent_confirmation),
+            patch.object(host, "polling", return_value=True),
+            patch.object(host.CandidatePool, "space", return_value={**self.space, "available_bytes": 20}),
+            patch.object(host.CandidatePool, "guest", return_value=dict(workspaces=closed, errors={})) as guest,
+        ):
+            handoff = Mock()
+            result = host.command(self.registry, "sample", self.policy, on_normal=handoff)
+            self.assertFalse(result["write_allowed"])
+            self.assertEqual(result["state"], "low")
+            guest.assert_called_once_with("block")
+            handoff.assert_not_called()
+
+    def test_cold_admission_waiting_for_the_lifecycle_lock_respects_its_original_scope_and_deadline(self):
+        origin = host.confirmation_origin(self.root)
+        other = host.confirmation_origin(self.root / "other-registry")
+        with (
+            patch.object(host, "polling", return_value=True),
+            patch.object(host.CandidatePool, "space", return_value=self.space),
+            patch.object(host.CandidatePool, "guest", return_value=dict(workspaces=self.rows, errors={})) as guest,
+        ):
+            # The normal sample was published during this cold request, before
+            # its lifecycle lock became available. The host still gets restatted.
+            self.publish()
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=origin)["write_allowed"])
+            guest.assert_not_called()
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=other)["write_allowed"])
+            guest.assert_called_once_with("open")
+            guest.reset_mock()
+            old = (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat()
+            self.publish(sampled_at=old)
+            self.assertTrue(host.command(self.registry, "sample", self.policy, since=origin)["write_allowed"])
+            guest.assert_called_once_with("open")
 
     def test_missing_unchanged_stale_faulted_or_mismatched_state_requires_full_poll(self):
         stale = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
@@ -86,6 +164,9 @@ class CandidatePollTest(unittest.TestCase):
             ("threshold changed", {"low_bytes": 19}, True, 50),
             ("other deployment", {"deployment": "other"}, True, 50),
             ("other disk", {"workspaces": {"a": self.rows["b"], "b": self.rows["b"]}}, True, 50),
+            ("reassigned uid", {"workspaces": {**self.rows, "b": {**self.rows["b"], "uid": 999}}}, True, 50),
+            ("changed user quota", {"workspaces": {**self.rows, "a": {**self.rows["a"], "user_hard_bytes": 0}}}, True, 50),
+            ("partial group gate", {"workspaces": {**self.rows, "a": {**self.rows["a"], "group_hard_inodes": 1}}}, True, 50),
             ("new low water", {}, True, 20),
         ):
             with self.subTest(reason=reason):
@@ -114,10 +195,12 @@ class CandidatePollTest(unittest.TestCase):
             patch.object(host.time, "time", return_value=105.25),
             patch.object(host.time, "monotonic", return_value=1005.25),
             patch.object(host.CandidatePool, "space", return_value=self.space),
+            patch.object(host, "polling", return_value=True),
         ):
-            self.assertEqual(host.next_poll_after_confirmation(self.pool, self.path, 100, 1000), 1.75)
+            start = host.ConfirmationOrigin(self.path, None, 100, 1000)
+            self.assertEqual(host.overlapping_confirmation(self.pool, start)[1], 1.75)
             # A backward wall-clock step must not extend a sample already more than two seconds old.
-            self.assertIsNone(host.next_poll_after_confirmation(self.pool, self.path, 100, 990))
+            self.assertIsNone(host.overlapping_confirmation(self.pool, start._replace(monotonic_clock=990)))
 
     def test_unexpected_poll_error_is_reported_and_the_next_tick_still_runs(self):
         stop = threading.Event()
@@ -233,6 +316,6 @@ class CandidatePollTest(unittest.TestCase):
                 patch.object(host.CandidatePool, "space", return_value=self.space), \
                 patch.object(host.CandidatePool, "guest", return_value={"workspaces": [], "errors": {}}) as guest:
             result = host.command(self.registry, "sample", self.policy)
-        self.assertEqual([c.args[0] for c in guest.call_args_list], ["inspect", "block"])
+        self.assertEqual([c.args[0] for c in guest.call_args_list], ["open", "block"])
         self.assertFalse(result["write_allowed"])
         self.assertEqual(result["last_transition"]["notification"], "degraded")

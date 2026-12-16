@@ -21,7 +21,7 @@ const modules = [
   ["monomerDft", "单体 DFT", "/monomer-dft"],
   ["conditionalGeneration", "条件聚合物生成", "/conditional-generation"],
   ["reverseDesign", "Tg 逆向设计", "/reverse-design"],
-  ["highThroughputWorkflowDemo", "高通量优化演示", "/high-throughput-workflow-demo"]
+  ["highThroughputWorkflowDemo", "高通量实验优化", "/high-throughput-experiment-optimization"]
 ] as const;
 
 const mocks = vi.hoisted(() => ({ rendered: vi.fn() }));
@@ -82,6 +82,35 @@ describe("实验工具目录接入", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe(module));
     expect(window.location.pathname).toBe(path);
+  });
+
+  it("打开高通量旧链接时替换当前地址，保留查询参数、锚点和历史状态", async () => {
+    const suffix = "?target=tg&target=cte#validation";
+    window.history.replaceState({ stage: 2 }, "", "/high-throughput-workflow-demo/" + suffix);
+    const length = window.history.length;
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe("highThroughputWorkflowDemo"));
+    expect(window.location.pathname + window.location.search + window.location.hash)
+      .toBe("/high-throughput-experiment-optimization" + suffix);
+    expect(window.history.length).toBe(length);
+    expect(window.history.state).toEqual({ stage: 2 });
+  });
+
+  it("后退到高通量旧链接时规范化该条记录，前进后仍可返回", async () => {
+    const suffix = "?target=tg#results";
+    window.history.replaceState(null, "", "/high-throughput-workflow-demo" + suffix);
+    window.history.pushState(null, "", "/research-tools");
+    render(<App />);
+    window.history.back();
+    await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe("highThroughputWorkflowDemo"));
+    expect(window.location.pathname + window.location.search + window.location.hash)
+      .toBe("/high-throughput-experiment-optimization" + suffix);
+    window.history.forward();
+    await screen.findByRole("heading", { name: "实验工具" });
+    window.history.back();
+    await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe("highThroughputWorkflowDemo"));
+    expect(window.location.pathname + window.location.search + window.location.hash)
+      .toBe("/high-throughput-experiment-optimization" + suffix);
   });
 
   it("模块往返及浏览器后退恢复独立展开状态，刷新目录恢复默认单行", async () => {

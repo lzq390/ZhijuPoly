@@ -10,7 +10,7 @@ from typing import Callable
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.context import Identity, user_context
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection as postgres_connection
 
 
 def read_snapshot(dsn: str, identity: Identity, auth_settings, module: str) -> list[dict]:

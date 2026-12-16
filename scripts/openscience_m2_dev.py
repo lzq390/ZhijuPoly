@@ -13,6 +13,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,10 +23,13 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from openscience_per_user_dev import (
-    KNOWN_STATES, MOUNT, candidate_roster, local_engine, locked_registry,
+    CANDIDATE_ROLES, KNOWN_STATES, DIRECT_BACKEND, MOUNT, NFS_BACKEND, TEN_CAPACITY, TWENTY_CAPACITY, candidate_roster, check_ten_host_headroom,
+    check_twenty_host_headroom, local_engine, locked_registry,
     pilot_module, validate_quota_binding, write_atomic,
 )
 from openscience_per_user_service import ensure_timeout_seconds
+from openscience_mcp_dev import read_private_path
+from openscience_m4_deepseek_egress import MODEL_ID as DEEPSEEK_ID, ORIGIN as DEEPSEEK_ORIGIN
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +37,8 @@ OPS = ROOT / "ops/openscience-per-user-dev"
 DEFAULT = Path.home() / ".local/state"
 REGISTRY = DEFAULT / "nexpoly-openscience-m1-dev"
 sys.path.insert(0, str(ROOT / "backend"))
-from app.auth.openscience_candidate import PROFILES, candidate_database, candidate_members
+from app.auth.openscience_candidate import PROFILES, candidate_database, candidate_members, candidate_profile
+from app.auth.openscience_m4_instruct_release import INSTRUCT_MANIFEST_SHA256, INSTRUCT_MODEL
 
 SECOND_ROOT = DEFAULT / "nexpoly-m6-ac22"
 DEPLOY_ROOT = DEFAULT / "nexpoly-m6-deploy-01"
@@ -51,6 +56,19 @@ def run(*args, **kw):
 def file(path, content, mode=0o600):
     path.write_text(content)
     path.chmod(mode)
+
+
+def install_login_preparation(web):
+    # This release loads the theme script synchronously before the workspace bundle.
+    # Extend only the complete station's private UI copy and keep the pinned upstream bytes.
+    theme = web / "openscience-theme-preload.js"
+    marker = b"\n// NexPoly isolated login preparation\n"
+    original = theme.read_bytes().split(marker, 1)[0]
+    if hashlib.sha256(original).hexdigest() != "72fdb9ad513c9411991c08261cb2b461d8b76f045946f83f335ab7610194582c":
+        raise ValueError("Unrecognized OpenScience UI release for login preparation")
+    script = original + marker + (OPS / "login-ready.js").read_bytes()
+    if theme.read_bytes() != script:
+        write_atomic(theme, script, 0o644)
 
 
 def secret(path, *, pg=False):
@@ -116,8 +134,18 @@ def workspace_overlay(args, state, transport):
     cache.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         code = Path(tmp) / "code"
+        model_options = {"model_id": DEEPSEEK_ID} if getattr(args, "m4_deepseek_config", None) else {}
+        if getattr(args, "m4_local_instruct_gpu", None):
+            model_options["model_id"] = INSTRUCT_MODEL
+        if getattr(args, "m4_local_cpus", None) or getattr(args, "m4_deepseek_capacity_dir", None):
+            model_options["queued_model"] = True
+            if getattr(args, "m4_public_prefix", False):
+                model_options["cache_public"] = True
+        if getattr(args, "capacity_twenty", False) and os.environ.get("OPENSCIENCE_M6_FRESH_SESSION_LIST") == "1":
+            model_options["fresh_session_list"] = True
         runpy.run_path(str(ROOT / "ops/openscience-m3-dev/workspace.py"))["prepare"](
-            code, args.registry, args.m3_adapters, args.m4, args.verify_retries
+            code, args.registry, args.m3_adapters, args.m4, args.verify_retries,
+            **model_options,
         )
         signature = hashlib.sha256(json.dumps([args.m3_gateway_image, args.m3_adapters, args.m4]).encode())
         sources = {path.name: hashlib.sha256(path.read_bytes()).digest() for path in sorted(code.iterdir())}
@@ -133,6 +161,29 @@ def workspace_overlay(args, state, transport):
     # Host AF_UNIX paths are length-limited. Docker mounts the persistent real paths.
     (transport / "m3").symlink_to(overlay, target_is_directory=True)
     return overlay
+
+
+def start_deepseek_egress(stack, logs, transport, source):
+    config = json.loads(read_private_path(source))
+    provider = config.get("provider", {}).get("deepseek-api", {})
+    options = provider.get("options", {})
+    key = options.get("apiKey")
+    if (options.get("baseURL") != DEEPSEEK_ORIGIN or DEEPSEEK_ID not in provider.get("models", {})
+            or provider.get("npm") not in {"@ai-sdk/openai", "@ai-sdk/openai-compatible"}
+            or not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1024}", key)
+            or any(c in key for c in "{}")):
+        raise ValueError("Expected the approved DeepSeek development provider")
+    key_file = transport / "deepseek-key"
+    file(key_file, key)
+    egress = transport / "deepseek-egress"
+    egress.mkdir(mode=0o700)
+    endpoint = egress / "upstream.sock"
+    process = launch(stack, logs, "deepseek-egress", [
+        sys.executable, str(ROOT / "scripts/openscience_m4_deepseek_egress.py"), str(endpoint),
+    ])
+    wait(lambda: process.poll() is None and endpoint.is_socket(), "private DeepSeek egress socket", 5)
+    return [*mount(egress, "/m4egress"), *mount(key_file, "/m4-upstream-key"),
+            "-e", "M4_DEEPSEEK_KEY_FILE=/m4-upstream-key"]
 
 
 def attachment_matches(row, overlay):
@@ -151,7 +202,12 @@ def attachment_matches(row, overlay):
     attached = mounts(row["container_id"])
     if row.get("environment") == "deploy-m6":
         volume = attached.get(MOUNT, {})
-        if volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
+        bind_source = row.get("direct_source") or row.get("nfs_client_source")
+        if bind_source:
+            if (volume.get("Type"), volume.get("Source"), volume.get("Propagation"), volume.get("RW")) != (
+                    "bind", bind_source, "rprivate", True):
+                return False
+        elif volume.get("Type") != "volume" or volume.get("Name") != row["volume"]:
             return False
     sources = {dest: item["Source"] for dest, item in attached.items()}
     if overlay is None:
@@ -195,7 +251,7 @@ def recycle_workspaces(targets, attempt, grace_seconds=20):
         time.sleep(min(1, remaining))
 
 
-def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *, member_snapshot=None):
+def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *, member_snapshot=None, capacity_flag=None):
     endpoints, evidence = {}, {}
     for name, image in ADAPTER_IMAGES.items():
         ipc = transport / ("m3-" + name)
@@ -251,6 +307,7 @@ def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *,
             "PYTHONPATH=/app/backend:/app",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
+            *(["-e", f"OPENSCIENCE_M6_{capacity_flag.upper()}=1"] if capacity_flag else []),
             *([*mount(member_snapshot, "/candidate-members.json"),
                "-e", "OPENSCIENCE_M2_ENVIRONMENT=deploy-m6",
                "-e", "OPENSCIENCE_CANDIDATE_MEMBERS_FILE=/candidate-members.json"]
@@ -281,43 +338,56 @@ def start_adapters(stack, state, transport, api_socket, cred, deploy, verify, *,
 
 def require_quota_workspaces(rows, environment="dev-m1", users=("test-user-a", "test-user-b")):
     expected = {(environment, user) for user in users}
-    if len(rows) != 2 or len(expected) != 2 or {(r.get("environment"), r.get("user_id")) for r in rows} != expected:
-        raise RuntimeError("Expected the selected candidate's two registered quota workspaces")
+    if len(expected) < 2 or len(rows) != len(expected) or {(r.get("environment"), r.get("user_id")) for r in rows} != expected:
+        raise RuntimeError("Expected the selected candidate's registered quota workspaces")
+    backend = rows[0].get("storage_backend")
+    if backend != NFS_BACKEND and not (backend == DIRECT_BACKEND and environment == "deploy-m6" and len(rows) == 21):
+        raise RuntimeError("Expected the selected candidate's enforced storage provider")
     for row in rows:
         # list/status reads the owner, actual filesystem and enforced kernel
         # policy. A requested tier or an unverified Docker volume label cannot
         # enable mutation controls on a standard development workspace.
         policy = row.get("quota")
-        if (row.get("storage_backend") != "nfs-ext4-user-quota" or not isinstance(policy, dict)
+        if (row.get("storage_backend") != backend or not isinstance(policy, dict)
                 or type(row.get("uid")) is not int or policy.get("uid") != row["uid"]
                 or policy.get("accounting") is not True or policy.get("enforced") is not True
                 or policy.get("hard_bytes") != 2_000_000_000):
-            raise RuntimeError("Both quota workspaces need a verified owner and enforced 2,000,000,000-byte limit")
+            raise RuntimeError("All quota workspaces need a verified owner and enforced 2,000,000,000-byte limit")
 
 
 def deployment_workspaces(root, deployment, members, *, attest_storage):
     """Inspect both registered Docker pairs without requiring both volumes to be online on resume."""
     with locked_registry(root, False, operation="list") as registry:
         registry.check_format()
-        if registry.data["deployment"] != deployment or registry.data["format"] not in (4, 5):
-            raise ValueError("Expected this candidate's claimed NFS quota registry")
+        if registry.data["deployment"] != deployment or registry.data["format"] not in (4, 5, 7):
+            raise ValueError("Expected this candidate's claimed quota registry")
         candidate_roster(registry.data.get("candidate_owners"), {"environment": "deploy-m6", "members": members})
         found = set()
         rows = []
         for ws in registry.bindings():
             validate_quota_binding(ws.quota_binding, local=False)
-            slot = ws.nfs["slot"]
-            run_id = ws.nfs["run_id"]
-            if (not re.fullmatch(r"[0-9a-f]{12}", run_id)
-                    or ws.volume != f"nexpoly-m5-{run_id}-{slot}"
-                    or ws.quota_binding["mount"] != f"{pilot_module('quota_nfs').GUEST_ROOT}/{slot}"):
-                raise ValueError("Deployment workspace differs from its registered NFS slot")
+            if ws.nfs:
+                slot = ws.nfs["slot"]
+                run_id = ws.nfs["run_id"]
+                if (not re.fullmatch(r"[0-9a-f]{12}", run_id)
+                        or ws.volume != f"nexpoly-m5-{run_id}-{slot}"
+                        or ws.quota_binding["mount"] != f"{pilot_module('quota_nfs').GUEST_ROOT}/{slot}"):
+                    raise ValueError("Deployment workspace differs from its registered NFS slot")
             if attest_storage:
                 row = ws.state()
             else:
                 backend = ws.resource("backend")
                 row = dict(environment=ws.env, user_id=ws.user, workspace=ws.row["id"], volume=ws.volume,
                            state=backend["state"] if backend else "recycled", container_id=backend["id"] if backend else None)
+            if ws.direct:
+                row["direct_source"] = ws.direct["source"]
+                if not attest_storage and backend:
+                    ws.quota_status()
+                    ws.verify_live_quota_mount(backend)
+            if ws.nfs and ws.nfs.get("per_account"):
+                row["nfs_client_source"] = str(pilot_module("quota_nfs").namespace_mount(ws.nfs, ws.quota_binding)[0])
+                if not attest_storage and backend:
+                    ws.verify_live_quota_mount(backend)
             fixture = ws.resource("fixture")
             if row["container_id"]:
                 if row["state"] not in KNOWN_STATES:
@@ -338,11 +408,197 @@ def deployment_workspaces(root, deployment, members, *, attest_storage):
         return rows
 
 
+def platform_server_tls(state, hosts):
+    """Issue a server leaf so desktop browsers can trust the local station CA."""
+    ca, ca_key = state / "tls.crt", state / "tls.key"
+    chain, key = state / "portal-chain.pem", state / "portal-server.key"
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if chain.exists() and key.exists():
+        valid_chain = all(subprocess.run(args, **quiet).returncode == 0 for args in [
+            ["openssl", "x509", "-in", chain, "-noout", "-checkend", "86400"],
+            *(["openssl", "verify", "-CAfile", ca, "-verify_hostname", host, "-purpose", "sslserver", chain] for host in hosts),
+        ])
+        if valid_chain:
+            public = subprocess.run(["openssl", "pkey", "-in", key, "-pubout"], capture_output=True)
+            expected = subprocess.check_output(["openssl", "x509", "-in", chain, "-noout", "-pubkey"])
+            if public.returncode == 0 and public.stdout == expected:
+                return chain, key
+    with tempfile.TemporaryDirectory(dir=state) as temporary:
+        work = Path(temporary)
+        leaf = work / "leaf.pem"
+        (work / "extensions").write_text("basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+            "subjectAltName=" + ",".join("DNS:" + host for host in hosts) + "\n")
+        subprocess.run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + hosts[0],
+                        "-keyout", work / "key", "-out", work / "request"], check=True, **quiet)
+        subprocess.run(["openssl", "x509", "-req", "-in", work / "request", "-CA", ca, "-CAkey", ca_key,
+                        "-set_serial", str(secrets.randbits(127) + 1), "-days", "29", "-sha256",
+                        "-extfile", work / "extensions", "-out", leaf], check=True, **quiet)
+        for host in hosts:
+            subprocess.run(["openssl", "verify", "-CAfile", ca, "-purpose", "sslserver", "-verify_hostname", host, leaf],
+                           check=True, **quiet)
+        write_atomic(key, (work / "key").read_bytes(), 0o600)
+        write_atomic(chain, leaf.read_bytes() + ca.read_bytes(), 0o600)
+    return chain, key
+
+
+def local_model_placement(cpu_list):
+    """Use one logical sibling per physical core in a single host NUMA domain."""
+    if not re.fullmatch(r"[0-9]+(?:,[0-9]+)*", cpu_list):
+        raise ValueError("Provide a comma-separated list of physical CPU IDs for local inference")
+    cpus = [int(part) for part in cpu_list.split(",")]
+    if not 1 <= len(cpus) <= 32 or not set(cpus) <= os.sched_getaffinity(0):
+        raise ValueError("Local model CPU set exceeds the permitted host cores")
+    nodes, cores = set(), set()
+    for cpu in cpus:
+        root = Path(f"/sys/devices/system/cpu/cpu{cpu}")
+        (node,) = root.glob("node[0-9]*")
+        nodes.add(int(node.name[4:]))
+        cores.add(((root / "topology/physical_package_id").read_text().strip(),
+                   (root / "topology/core_id").read_text().strip()))
+    if len(nodes) != 1 or len(cores) != len(cpus):
+        raise ValueError("Local inference needs distinct physical cores within one NUMA node")
+    return {"cpus": ",".join(map(str, cpus)), "threads": len(cpus), "numa": nodes.pop()}
+
+
+def capacity_trial_pg_connections(environment, capacity_twenty, platform):
+    if os.environ.get("OPENSCIENCE_M6_PG_CAPACITY_TRIAL") != "1":
+        return None
+    if environment != "deploy-m6" or not capacity_twenty or not platform:
+        raise ValueError("The PostgreSQL capacity trial requires the complete twenty-workspace deploy-m6 platform")
+    return 160
+
+
+def capacity_rf_slots(environment, capacity_twenty, gateway):
+    """One startup value for the isolated assistant FIFO and its native RF pool."""
+    raw = os.environ.get("OPENSCIENCE_M6_RF_SLOTS")
+    if raw is None:
+        return None
+    if environment != "deploy-m6" or not capacity_twenty or not gateway:
+        raise ValueError("RF slots require the twenty-workspace deploy-m6 native gateway")
+    if not re.fullmatch(r"[2-8]", raw):
+        raise ValueError("OPENSCIENCE_M6_RF_SLOTS must be an integer from 2 to 8")
+    return int(raw)
+
+
+def instruct_gpu_options(gpu, placement, weights):
+    if not placement or not re.fullmatch(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gpu):
+        raise ValueError("The Instruct worker requires the dedicated local queue and one full NVIDIA GPU UUID")
+    if hashlib.sha256((weights / "asset_manifest.json").read_bytes()).hexdigest() != INSTRUCT_MANIFEST_SHA256:
+        raise ValueError("The Instruct worker requires its pinned local release")
+    return ["--gpus", f"device={gpu}", "-e", f"NVIDIA_VISIBLE_DEVICES={gpu}", "-e", "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+            "-e", "CUDA_VISIBLE_DEVICES=0", "-e", f"M4_LOCAL_MODEL={INSTRUCT_MODEL}"]
+
+
+def deepseek_capacity(args):
+    directory = getattr(args, "m4_deepseek_capacity_dir", None)
+    budget = getattr(args, "m4_deepseek_daily_budget", None)
+    if directory is None:
+        if budget is not None:
+            raise ValueError("A dedicated model budget requires the DeepSeek capacity trial")
+        return None
+    if (args.environment != "deploy-m6" or not args.capacity_twenty or not args.platform_dir
+            or not args.m4 or not args.m4_deepseek_config or args.verify_retries):
+        raise ValueError("The DeepSeek capacity trial requires the complete twenty-workspace station")
+    if (not directory.is_absolute() or directory.resolve(strict=True) != directory
+            or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(directory))
+            or not directory.is_dir() or directory.stat().st_uid != os.getuid()
+            or stat.S_IMODE(directory.stat().st_mode) != 0o700):
+        raise ValueError("Expected an owner-only 0700 DeepSeek capacity directory")
+    path = directory / "streams"
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 3 or not re.fullmatch(rb"(?:3|5|10|20|30)\n?", path.read_bytes())):
+        raise ValueError("Expected a private 0600 streams file containing 3, 5, 10, 20 or 30")
+    return path
+
+
+AUTH_POOL_SHA256 = "2e44329155c410b5e8666372db44276a8b1ebd8c90f1c3026ebba40d4bc81063"
+
+
+def authority_pool_wheel(capacity_file, pg_max_connections):
+    source = os.environ.get("OPENSCIENCE_M6_AUTH_POOL_WHEEL")
+    if not source:
+        return None
+    if not capacity_file or pg_max_connections != 160:
+        raise ValueError("Authority pooling requires the twenty-owner DeepSeek station with PG160")
+    path = Path(source)
+    if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("Expected the pinned psycopg-pool wheel")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != AUTH_POOL_SHA256:
+        raise ValueError("Expected the pinned psycopg-pool 3.3.0 wheel")
+    return data
+
+
+def m3_entitlement_policy(capacity_platform=None):
+    policy = json.loads((ROOT / "config/examples/entitlements-example-v1.json").read_bytes())
+    policy["version"] = "dev-m1-adapters-v1"
+    policy["tiers"]["member"]["pools"].update(generation=50, chemistry_small=50)
+    if capacity_platform is not None:
+        # The portal API and the assistant's native RF service debit the same
+        # monthly ledger. Only accept the dedicated station's bounded variation.
+        portal = json.loads(read_private_path(capacity_platform / "policy.json"))
+        limit = portal["tiers"]["member"]["pools"]["chemistry_small"]
+        if portal["version"] == "capacity20-deepseek-direct-1215-rf-v2":
+            # This station keeps its existing monthly debits and all historical
+            # operations. The immutable ledger also limits retained rows per owner.
+            if type(limit) is not int or limit != 256 or type(portal["operation_max_rows"]) is not int:
+                raise ValueError("Unexpected capacity station RF quota")
+            policy["operation_max_rows"] = 320
+        elif type(limit) is not int or not 50 <= limit <= 200:
+            raise ValueError("Unexpected capacity station chemistry quota")
+        policy["version"] = portal["version"]
+        policy["tiers"]["member"]["pools"]["chemistry_small"] = limit
+        if portal != policy:
+            raise ValueError("Unexpected changes to the capacity station entitlement policy")
+    return policy
+
+
 def run_stack(args, stack):
     environment = args.environment
-    profile = PROFILES[environment]
+    capacity_five = getattr(args, "capacity_five", False)
+    capacity_ten = getattr(args, "capacity_ten", False)
+    capacity_twenty = getattr(args, "capacity_twenty", False)
+    rf_slots = capacity_rf_slots(environment, capacity_twenty, getattr(args, "m3_gateway_image", None))
+    prepared_station = capacity_ten or capacity_twenty
+    platform = getattr(args, "platform_dir", None)
+    pg_max_connections = capacity_trial_pg_connections(environment, capacity_twenty, platform)
+    if platform is not None:
+        if (not capacity_twenty or not platform.is_absolute() or platform.resolve(strict=True) != platform
+                or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(platform))
+                or len(os.fsencode(platform / "ipc/server.sock")) >= 108
+                or platform.stat().st_uid != os.getuid() or platform.stat().st_mode & 0o077):
+            raise ValueError("The complete platform requires an owner-private twenty-workspace platform directory")
+        if not (platform / "www/index.html").is_file():
+            raise ValueError("Build the isolated NexPoly frontend in the platform directory before launch")
+    capacity_file = deepseek_capacity(args)
+    pool_wheel = authority_pool_wheel(capacity_file, pg_max_connections)
+    placement = None
+    if getattr(args, "m4_local_cpus", None):
+        if not platform or not args.m4 or args.m4_deepseek_config or args.verify_retries:
+            raise ValueError("The model queue requires the complete dedicated station with local Qwen")
+        placement = local_model_placement(args.m4_local_cpus)
+    gpu = getattr(args, "m4_local_instruct_gpu", None)
+    device_args = instruct_gpu_options(gpu, placement, args.m4_weights) if gpu else ["-e", "CUDA_VISIBLE_DEVICES="]
+    cache_public = getattr(args, "m4_public_prefix", False)
+    batch_size = getattr(args, "m4_local_batch_size", 1)
+    if batch_size not in (1, 2, 3) or (batch_size > 1 and not gpu):
+        raise ValueError("Local microbatching requires the dedicated Instruct GPU")
+    if cache_public and not placement:
+        raise ValueError("The public prefix requires the dedicated local model queue")
+    profile = candidate_profile(environment, capacity_five, capacity_ten, capacity_twenty)
+    capacity_flag = None
+    if capacity_five:
+        capacity_flag = "capacity_five"
+    elif capacity_ten:
+        capacity_flag = "capacity_ten"
+    elif capacity_twenty:
+        capacity_flag = "capacity_twenty"
     database = candidate_database(environment)
-    members = candidate_members(environment, args.candidate_members)
+    members = candidate_members(environment, args.candidate_members, capacity_five=capacity_five,
+                                capacity_ten=capacity_ten, capacity_twenty=capacity_twenty)
+    slots = CANDIDATE_ROLES[:len(members)]
     users = {m["workspace_user_id"] for m in members}
     node = shutil.which("node")
     if environment == "deploy-m6":
@@ -361,9 +617,28 @@ def run_stack(args, stack):
             (args.verify and (not (args.m3_gateway_image or args.m4) or args.m3_adapters))):
         raise ValueError("The deployment candidate supports the scoped gateway and model browser checks")
     registry = json.loads((args.registry / "registry.json").read_bytes())
+    if capacity_flag:
+        count = profile["member_count"]
+        if registry["max_active"] != count - 1 or len(registry.get("candidate_owners", {})) != count:
+            raise ValueError("Capacity profile differs from the registered workspace or overflow roster")
+    if prepared_station:
+        if registry.get("capacity") != (TWENTY_CAPACITY if capacity_twenty else TEN_CAPACITY):
+            raise ValueError("This capacity profile requires its dedicated memory budget and shared-host reserves")
+        media = registry.get("host_media", {})
+        if set(media) != {f"{environment}/{user}" for user in users}:
+            raise ValueError("Missing registered host media or overflow binding")
+        # A fresh NFS claim is format 4 until its supervisor registers the disk watermark.
+        if registry.get("format") == 7:
+            if not capacity_twenty or set(registry.get("direct_storage", {})) != set(media):
+                raise ValueError("Direct quota media require the twenty-owner capacity profile")
+        elif registry.get("format") not in (4, 5) or set(registry.get("nfs_endpoints", {})) != set(media):
+            raise ValueError("This capacity profile requires registered quota NFS media")
+        check_headroom = check_twenty_host_headroom if capacity_twenty else check_ten_host_headroom
+        check_headroom(*(pilot_module("quota_nfs").host_free_mib(pin) for pin in media.values()),
+                       media_devices={pin["device"] for pin in media.values()})
     required = {f"{environment}/{user}" for user in users}
     if not required.issubset(registry["workspaces"]) or (environment != "dev-m1" and set(registry["workspaces"]) != required):
-        raise ValueError("Both workspace bindings must belong to the selected candidate environment")
+        raise ValueError("All workspace bindings must belong to the selected candidate environment")
     if args.m3_adapters and not args.m3_gateway_image:
         raise ValueError("--m3-adapters requires the reviewed --m3-gateway-image")
     if args.verify_retries and not args.m3_gateway_image:
@@ -411,20 +686,27 @@ def run_stack(args, stack):
         write_atomic(identifier, uuid4().hex.encode(), 0o600)
     deploy = UUID(identifier.read_text()).hex
     # Refuse port collisions before starting dependencies or claiming workspace lifecycles.
-    for port in (parent_url.port, agent_url.port, authority_port, frontend_port):
+    ports = [parent_url.port, agent_url.port, authority_port]
+    if platform is None:
+        ports.append(frontend_port)
+    for port in ports:
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", port))
-    transport = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="np-m2-")))
+    transport = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="np-m2-", dir="/tmp" if prepared_station else None)))
     logs = state / "logs"
     logs.mkdir(exist_ok=True)
-    pg_socket, api_socket = transport / "pg", transport / "auth"
-    pg_socket.mkdir(mode=0o700)
+    pg_socket = (platform or transport) / "pg"
+    api_socket = transport / "auth"
+    # The full API retains this bind mount across native supervisor restarts.
+    pg_socket.mkdir(mode=0o700, exist_ok=bool(platform))
+    if pg_socket.is_symlink() or pg_socket.stat().st_uid != os.getuid():
+        raise ValueError("Expected a local PostgreSQL socket directory owned by the site operator")
     pg_socket.chmod(0o1777)
     api_socket.mkdir(mode=0o700)
     web, cred = state / "ui", state / "credentials"
     cred.mkdir(mode=0o700, exist_ok=True)
-    for name in ("admin", "api", "auth", "service", "router", "a", "b"):
+    for name in ("admin", "api", "auth", "service", "router", *slots):
         secret(cred / name, pg=name == "admin")
     cert, key = state / "tls.crt", state / "tls.key"
     if (
@@ -459,6 +741,8 @@ def run_stack(args, stack):
             check=True,
             stderr=subprocess.DEVNULL,
         )
+    if platform:
+        cert, key = platform_server_tls(state, (parent_url.hostname, agent_url.hostname))
     if not web.exists():
         copy = transport / "ui"
         copy.mkdir()
@@ -471,6 +755,8 @@ def run_stack(args, stack):
             (state / "ui.partial").rename(web)
         finally:
             run("docker", "rm", cid)
+    if platform:
+        install_login_preparation(web)
     pg_volume = "nexpoly-m2-auth-" + deploy
     label = "org.nexpoly.m2.deployment"
     if not resume_authority:
@@ -492,9 +778,10 @@ def run_stack(args, stack):
         "--label",
         label + "=" + deploy,
         "--memory",
-        "512m",
+        "6g" if platform else "2g" if capacity_twenty else "512m",
+        *(["--memory-swap", "6g"] if platform else []),
         "--cpus",
-        "1",
+        "24" if platform else "8" if capacity_twenty else "1",
         *mount(pg_socket, "/m2pg", True),
         *mount(cred / "admin", "/admin-pw"),
         *mount(hba, "/m2_hba.conf"),
@@ -521,6 +808,7 @@ def run_stack(args, stack):
         "unix_socket_directories=/var/run/postgresql,/m2pg",
         "-c",
         "hba_file=/m2_hba.conf",
+        *(["-c", f"max_connections={pg_max_connections}"] if pg_max_connections is not None else []),
     )
 
     def pg_ready():
@@ -539,6 +827,10 @@ def run_stack(args, stack):
         "PGHOST": str(pg_socket),
         "PGUSER": "m2_admin",
     }
+    if pg_max_connections is not None and run(
+        "psql", "-XAt", "-d", "postgres", "-c", "SHOW max_connections", env=pg_env,
+    ) != str(pg_max_connections):
+        raise RuntimeError("The private PostgreSQL capacity trial did not start with the requested connection limit")
     if not run(
         "psql",
         "-XAt",
@@ -572,6 +864,11 @@ def run_stack(args, stack):
     }
     if args.m6_operator_id is not None:
         env["OPENSCIENCE_M6_OPERATOR_ID"] = str(args.m6_operator_id)
+    if capacity_flag:
+        env[f"OPENSCIENCE_M6_{capacity_flag.upper()}"] = "1"
+    if prepared_station:
+        env["OPENSCIENCE_M6_TEN_AUTH_MODE"] = os.environ.get(
+            "OPENSCIENCE_M6_TEN_AUTH_MODE", "batch-reuse" if capacity_twenty else "startup")
     common = [
         "--label",
         label + "=" + deploy,
@@ -583,7 +880,7 @@ def run_stack(args, stack):
         "--memory",
         "6g" if args.m3_adapters else "2g",
         "--cpus",
-        "2",
+        "8" if capacity_twenty else "2",
         "--user",
         f"{os.getuid()}:{os.getgid()}",
         *mount(ROOT / "backend", "/app/backend"),
@@ -592,6 +889,8 @@ def run_stack(args, stack):
     ]
 
     m3_api, manager_env, tool_config = [], dict(os.environ), {}
+    if capacity_twenty:
+        manager_env.setdefault("OPENSCIENCE_M6_TEN_PROBE_CHANNEL", "1")
     member_snapshot = None
     if environment == "deploy-m6":
         member_snapshot = transport / "members.json"
@@ -643,11 +942,13 @@ def run_stack(args, stack):
             USAGE_ENTITLEMENTS_POLICY_FILE="/m3policy.json",
             USAGE_METERING_ENABLED="true",
         )
-        # Both gateway modes use the same retained accounts and monthly ledger.
-        # Keep their established development limits when starting either mode.
-        policy_data = json.loads((ROOT / "config/examples/entitlements-example-v1.json").read_bytes())
-        policy_data["version"] = "dev-m1-adapters-v1"
-        policy_data["tiers"]["member"]["pools"].update(generation=50, chemistry_small=50)
+        policy_data = m3_entitlement_policy(platform if capacity_file else None)
+        if rf_slots is not None:
+            # Queue in the router before granting delegation. The portal's
+            # cookie-based HTTP queue is not applicable to delegated requests.
+            env.update(RF_PREDICTION_NUMERIC_PROCESSES=str(rf_slots), RF_PREDICTION_SINGLE_ROW="1",
+                       RF_PREDICTION_PARALLEL_METERING="1", RF_PREDICTION_TIMING="1",
+                       OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
         policy = transport / "m3-policy.json"
         file(policy, json.dumps(policy_data), 0o444)
         common += mount(policy, "/m3policy.json")
@@ -714,6 +1015,39 @@ def run_stack(args, stack):
             m4_config[service + "_key_file"] = str(path)
         env.update(OPENSCIENCE_M4_ENABLED="1", M4_MODEL_SOCKET="/m4provider/model.sock")
         m3_api += mount(worker_ipc, "/m4provider")
+        remote = getattr(args, "m4_deepseek_config", None)
+        if remote:
+            env["M4_EXTERNAL_MODEL"] = DEEPSEEK_ID
+            worker_args = start_deepseek_egress(stack, logs, transport, remote)
+            worker_module = "app.auth.openscience_m4_provider_deepseek:create_app"
+            if capacity_file:
+                # Bind the directory so an atomic replacement between idle waves is visible to both readers.
+                m3_api += mount(capacity_file.parent, "/m4-capacity")
+                env["M4_DEEPSEEK_CAPACITY_FILE"] = "/m4-capacity/streams"
+                if args.m4_deepseek_daily_budget:
+                    env["M4_DEEPSEEK_DAILY_BUDGET"] = str(args.m4_deepseek_daily_budget)
+                m4_config.update(deepseek_capacity_file=str(capacity_file), stream_answers=True)
+                worker_args += ["-e", "M4_DEEPSEEK_TIMING=1"]
+                if os.environ.get("OPENSCIENCE_M4_DEEPSEEK_PROXY"):
+                    env["M4_DEEPSEEK_PREPARE"] = "1"
+                    worker_args += ["-e", "M4_DEEPSEEK_PREPARE=1"]
+        else:
+            worker_args = mount(args.m4_weights.resolve(strict=True), "/model")
+            worker_module = "app.auth.openscience_m4_provider:create_app"
+            if gpu:
+                env["M4_LOCAL_MODEL"] = INSTRUCT_MODEL
+        threads = placement["threads"] if placement else 4
+        if placement:
+            m4_config["local_queue_owners"] = len(members) - 1
+            if gpu:
+                m4_config.update(local_batch_size=batch_size, stream_answers=True)
+                worker_args += ["-e", f"M4_LOCAL_BATCH_SIZE={batch_size}"]
+            if cache_public:
+                worker_args += mount(overlay / "code/public-research.txt", "/m4-public-research.txt")
+                worker_args += ["-e", "M4_PUBLIC_RESEARCH_PREFIX=1"]
+            worker_args += ["--cpuset-cpus", placement["cpus"], "--cpuset-mems", str(placement["numa"]),
+                            "-e", "M4_LOCAL_MODEL_QUEUE=1", "-e", "OMP_PROC_BIND=close",
+                            "-e", "OMP_PLACES=cores", "-e", "OMP_WAIT_POLICY=PASSIVE"]
         worker = container(
             stack,
             "--label",
@@ -724,17 +1058,17 @@ def run_stack(args, stack):
             "--tmpfs",
             "/tmp:rw,nosuid,size=64m",
             "--memory",
-            "22g",
+            "512m" if remote else "22g",
             "--memory-swap",
-            "22g",
+            "512m" if remote else "22g",
             "--cpus",
-            "4",
+            str(threads),
             "--pids-limit",
             "128",
             "--user",
             f"{os.getuid()}:{os.getgid()}",
             *mount(ROOT / "backend", "/app/backend"),
-            *mount(args.m4_weights.resolve(strict=True), "/model"),
+            *worker_args,
             *mount(worker_ipc, "/m4provider", True),
             *mount(model_receipts, "/m4receipts", True),
             "-e",
@@ -745,12 +1079,11 @@ def run_stack(args, stack):
             "PYTHONDONTWRITEBYTECODE=1",
             "-e",
             "HF_HUB_OFFLINE=1",
+            *device_args,
             "-e",
-            "CUDA_VISIBLE_DEVICES=",
+            f"OMP_NUM_THREADS={threads}",
             "-e",
-            "OMP_NUM_THREADS=4",
-            "-e",
-            "MKL_NUM_THREADS=4",
+            f"MKL_NUM_THREADS={threads}",
             "-e",
             "OPENBLAS_NUM_THREADS=1",
             "-e",
@@ -759,7 +1092,7 @@ def run_stack(args, stack):
             "python",
             "-m",
             "uvicorn",
-            "app.auth.openscience_m4_provider:create_app",
+            worker_module,
             "--factory",
             "--uds",
             "/m4provider/model.sock",
@@ -775,8 +1108,7 @@ def run_stack(args, stack):
     admin = {
         **env,
         "OPENSCIENCE_M2_ADMIN_DSN": dsn("admin"),
-        "OPENSCIENCE_M2_PASSWORD_A_FILE": "/m2a",
-        "OPENSCIENCE_M2_PASSWORD_B_FILE": "/m2b",
+        **{f"OPENSCIENCE_M2_PASSWORD_{slot.upper()}_FILE": "/m2" + slot for slot in slots},
     }
     bootstrap = [
         "docker",
@@ -787,8 +1119,7 @@ def run_stack(args, stack):
         "none",
         *common,
         *mount(OPS / "m2_database.py", "/bootstrap-m2.py"),
-        *mount(cred / "a", "/m2a"),
-        *mount(cred / "b", "/m2b"),
+        *(item for slot in slots for item in mount(cred / slot, "/m2" + slot)),
         *env_file("bootstrap.env", admin),
         API_IMAGE,
         "python",
@@ -851,7 +1182,7 @@ def run_stack(args, stack):
         if args.m3_adapters:
             tool_config["adapters"], adapter_evidence = start_adapters(
                 stack, state, transport, api_socket, cred, deploy, args.verify or args.verify_retries,
-                member_snapshot=member_snapshot,
+                member_snapshot=member_snapshot, capacity_flag=capacity_flag,
             )
         if args.verify_retries or (args.verify and not args.m3_adapters and not args.m4):
             retry_evidence = transport / "retry.json"
@@ -873,6 +1204,18 @@ def run_stack(args, stack):
             )
             wait(replay.is_socket, "private M3 retry verifier")
             tool_config["gateway_socket"] = str(replay)
+    if pool_wheel:
+        # Only this API borrows pooled connections. Use the bytes checked before
+        # startup, never load an arbitrary directory in the authority's path.
+        wheel = transport / "authority-pool.whl"
+        write_atomic(wheel, pool_wheel, 0o600)
+        m3_api += mount(wheel, "/authority-pool.whl")
+        # 48 authority + 40 portal + 40 per-ticket sessions leaves 29 of
+        # PG160's 157 application slots for native jobs and catalog checks.
+        env.update(PYTHONPATH="/authority-pool.whl:" + env["PYTHONPATH"],
+                   OPENSCIENCE_M6_AUTH_POOL="1", NEXPOLY_DB_POOL_ENABLED="1",
+                   NEXPOLY_DB_POOL_AUTH_MAX="26", NEXPOLY_DB_POOL_APP_MAX="18",
+                   NEXPOLY_DB_POOL_SERVICE_MAX="4", NEXPOLY_DB_POOL_TIMEOUT_SECONDS="2")
     api_args = [
         *common,
         *m3_api,
@@ -890,7 +1233,7 @@ def run_stack(args, stack):
         "--no-proxy-headers",
     ]
     api = authority.start_api(api_args) if authority else container(stack, *api_args)
-    wait(lambda: (api_socket / "auth.sock").is_socket(), "M2 authority")
+    wait(lambda: (api_socket / "auth.sock").is_socket(), "M2 authority", 120 if rf_slots else 45)
     if environment == "deploy-m6":
         before = deployment_workspaces(args.registry, expected_identity["registry_deployment"], members,
                                        attest_storage=attest_storage)
@@ -903,8 +1246,8 @@ def run_stack(args, stack):
         for b in before
         if b["environment"] == environment and b["user_id"] in users
     }
-    if len(retained) != 2:
-        raise RuntimeError(f"Both {environment} workspace bindings are required")
+    if set(retained) != users:
+        raise RuntimeError(f"All {environment} workspace bindings are required")
 
     scoped = bool(args.m3_gateway_image or args.m4)
     if not all(attachment_matches(row, overlay if scoped else None) for row in retained.values()):
@@ -937,7 +1280,13 @@ def run_stack(args, stack):
                               "recycle", "--environment", environment, "--user-id", user, env=manager_env))
 
     stack.callback(recycle_workspaces, targets, attempt_recycle)
-    supervisor_socket = args.registry / "supervisor.sock"
+    socket_dir = args.registry
+    if prepared_station:
+        # Node also derives each workspace's transport/api path from this parent.
+        # Keep the durable registry path for ownership, NFS claims and Docker binds.
+        socket_dir = transport / "ws"
+        socket_dir.symlink_to(args.registry, target_is_directory=True)
+    supervisor_socket = socket_dir / "supervisor.sock"
     if not supervisor_socket.exists():
         launch(
             stack,
@@ -948,6 +1297,7 @@ def run_stack(args, stack):
                 str(ROOT / "scripts/openscience_per_user_service.py"),
                 "--state-dir",
                 str(args.registry),
+                *(["--socket-dir", str(socket_dir)] if prepared_station else []),
             ],
             env=manager_env,
         )
@@ -967,52 +1317,79 @@ def run_stack(args, stack):
     }
     if args.m5_quota_files:
         config["quota_files"] = True
+    if capacity_flag:
+        config[capacity_flag] = True
+    if capacity_twenty and os.environ.get("OPENSCIENCE_M6_FRESH_SESSION_LIST") == "1":
+        config["chat_action_timing"] = True
+    if capacity_twenty and os.environ.get("OPENSCIENCE_M6_EARLY_ENTRY_CHECK") == "1":
+        config["phased_entry_check"] = True
+    if pool_wheel:
+        config["independent_entry_check"] = True
     if args.m4:
         config["m4"] = m4_config
     if args.m3_gateway_image:
         config["m3"] = tool_config
+    if rf_slots is not None:
+        config["rf_slots"] = rf_slots
     config_file = transport / "router.json"
     file(config_file, json.dumps(config))
     launch(stack, logs, "router", [node, str(OPS / "m2-router.mjs"), "--config", str(config_file)])
-    frontend = ROOT / "frontend"
-    launch(
-        stack,
-        logs,
-        "frontend",
-        [
-            node,
-            str(frontend / "node_modules/vite/bin/vite.js"),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(frontend_port),
-            "--strictPort",
-            "--mode",
-            "m2",
-        ],
-        cwd=frontend,
-        env={
-            **os.environ,
-            "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
-            "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
-            "VITE_OPENSCIENCE_PER_USER": "true",
-            "VITE_SERVER_MONITORING_ENABLED": "false",
-            "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
-            "DEV_PROXY_TARGET": authority_url,
-            "VITE_API_BASE_URL": "/api/v1",
-        },
-    )
+    if not platform:
+        frontend = ROOT / "frontend"
+        launch(
+            stack,
+            logs,
+            "frontend",
+            [
+                node,
+                str(frontend / "node_modules/vite/bin/vite.js"),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(frontend_port),
+                "--strictPort",
+                "--mode",
+                "m2",
+            ],
+            cwd=frontend,
+            env={
+                **os.environ,
+                "OPENSCIENCE_M6_LOCAL_FONTS": "1" if args.candidate_browser else "0",
+                "OPENSCIENCE_M2_VITE_CACHE": str(state / "vite-cache"),
+                "VITE_OPENSCIENCE_PER_USER": "true",
+                "VITE_OPENSCIENCE_REUSE_FRAME": "true" if prepared_station else "false",
+                **({"VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL": "true"} if capacity_twenty else {}),
+                "VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL": "true" if config.get("phased_entry_check") else "false",
+                "VITE_SERVER_MONITORING_ENABLED": "false",
+                "VITE_OPENSCIENCE_ROUTER_URL": agent + "/",
+                "DEV_PROXY_TARGET": authority_url,
+                "VITE_API_BASE_URL": "/api/v1",
+            },
+        )
     conf = transport / "nginx.conf"
     policy = (f"style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
               f"frame-src 'self' {agent}; form-action 'self' {agent}")
     candidate_headers = f'add_header Content-Security-Policy "{policy}" always;' if args.candidate_browser else ""
+    upstreams = ""
+    portal_locations = (
+        f"location /api/ {{ proxy_pass http://unix:{api_socket}/auth.sock:; proxy_set_header Host $http_host; }}\n"
+        f"location / {{ proxy_pass http://127.0.0.1:{frontend_port}; proxy_set_header Host 127.0.0.1; }}"
+    )
+    if platform:
+        upstreams = (f"upstream workspace_authority {{ server unix:{api_socket}/auth.sock; }}\n"
+                     f"upstream platform_api {{ server unix:{platform}/ipc/server.sock; }}\n"
+                     "include /etc/nginx/mime.types; types { application/javascript mjs; }")
+        portal_locations = f'root "{platform}/www"; include "{OPS}/platform-parent.nginx.inc";'
+    worker_limits = "worker_rlimit_nofile 4096;" if platform else ""
     file(
         conf,
         f"""daemon off;
 pid {transport}/nginx.pid;
 error_log {logs}/nginx-error.log warn;
-events {{ worker_connections 256; }}
+{worker_limits}
+events {{ worker_connections {2048 if platform else 256}; }}
 http {{
+  {upstreams}
   access_log off;
   client_body_temp_path {transport}/body;
   proxy_temp_path {transport}/proxy;
@@ -1029,9 +1406,8 @@ http {{
     ssl_certificate {cert};
     ssl_certificate_key {key};
     {candidate_headers}
-    location /api/ {{ proxy_pass http://unix:{api_socket}/auth.sock:; proxy_set_header Host $http_host; }}
+    {portal_locations}
     location /internal/ {{ return 404; }}
-    location / {{ proxy_pass http://127.0.0.1:{frontend_port}; proxy_set_header Host 127.0.0.1; }}
   }}
 }}
 """,
@@ -1042,9 +1418,10 @@ http {{
         lambda: loopback_http.open(authority_url + "/api/v1/auth/session", timeout=2).status == 200,
         "login API via Unix socket",
     )
-    wait(
-        lambda: loopback_http.open(f"http://127.0.0.1:{frontend_port}", timeout=2).status == 200, "NexPoly frontend"
-    )
+    if not platform:
+        wait(
+            lambda: loopback_http.open(f"http://127.0.0.1:{frontend_port}", timeout=2).status == 200, "NexPoly frontend"
+        )
 
     def listening():
         with socket.create_connection(("127.0.0.1", agent_url.port), timeout=1):
@@ -1065,6 +1442,17 @@ http {{
     }
     if environment == "deploy-m6":
         ready["members"] = members
+    if capacity_flag:
+        ready[capacity_flag] = True
+    if rf_slots is not None:
+        ready["rf_slots"] = rf_slots
+    if platform:
+        ready["platform_dir"] = str(platform)
+        ready["platform_server_tls"] = True
+    if pg_max_connections is not None:
+        ready["pg_capacity_trial_max_connections"] = pg_max_connections
+    if pool_wheel:
+        ready["authority_pool"] = {"auth": 26, "app": 18, "service": 4, "entry_workers": 12}
     if authority:
         ready["api_engine"] = "recovery-authority-vm"
     if args.m5_quota_files:
@@ -1092,14 +1480,28 @@ http {{
                 raise RuntimeError("Private M4 model worker exited")
             return (worker_ipc / "model.sock").is_socket()
 
-        wait(model_ready, "verified Qwen CPU worker", 180)
-        ready.update(
-            m4=True,
-            model_image=API_IMAGE,
-            model_manifest_sha256=hashlib.sha256(
+        wait(model_ready, "private M4 model worker", 180)
+        ready.update(m4=True, model_image=API_IMAGE, model_id=env.get("M4_EXTERNAL_MODEL", env.get("M4_LOCAL_MODEL", "qwen2.5-7b")))
+        if placement:
+            ready["local_model_queue"] = {**placement, "owners": len(members) - 1, "streams": 1,
+                                          "public_prefix": cache_public}
+            if gpu:
+                ready["local_model_queue"].update(device="cuda:0", gpu_uuid=gpu, streams=batch_size, stream_answers=True)
+        if remote:
+            if capacity_file:
+                ready["deepseek_model_queue"] = {
+                    "owners": len(members) - 1, "per_owner_streams": 2, "stream_answers": True,
+                    "foreground_priority": True,
+                    "capacity_file": str(capacity_file), "daily_budget": args.m4_deepseek_daily_budget or 131072,
+                }
+            route = {"model": DEEPSEEK_ID, "origin": DEEPSEEK_ORIGIN, "provider": "deepseek-api"}
+            ready["model_route_sha256"] = hashlib.sha256(
+                json.dumps(route, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+        else:
+            ready["model_manifest_sha256"] = hashlib.sha256(
                 (args.m4_weights / "asset_manifest.json").read_bytes()
-            ).hexdigest(),
-        )
+            ).hexdigest()
     info = state / "running.json"
     file(info, json.dumps(ready))
     stack.callback(info.unlink, missing_ok=True)
@@ -1139,7 +1541,15 @@ def main():
     parser.add_argument("--environment", choices=PROFILES, help="Use the named candidate and its local-only browser profile")
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--registry", type=Path)
-    parser.add_argument("--candidate-members", type=Path, help="Trusted two-account enrollment file for deploy-m6")
+    parser.add_argument("--platform-dir", type=Path, help="Twenty-workspace platform directory with www/ and ipc/server.sock")
+    parser.add_argument("--candidate-members", type=Path, help="Trusted account enrollment file for deploy-m6")
+    capacity = parser.add_mutually_exclusive_group()
+    capacity.add_argument("--capacity-five", action="store_true",
+                        help="Use the separate loopback capacity profile for five active instances and one overflow owner")
+    capacity.add_argument("--capacity-ten", action="store_true",
+                          help="Use the isolated ten-active station with one overflow owner")
+    capacity.add_argument("--capacity-twenty", action="store_true",
+                          help="Use the isolated twenty-active interactive station with one overflow owner")
     parser.add_argument("--m5-quota-files", action="store_true",
                         help="Enable quota-aware files on verified dev-m1 NFS volumes, with the selected M3/M4 services")
     parser.add_argument("--m6-operator-id", type=UUID,
@@ -1177,7 +1587,28 @@ def main():
         help="Local immutable Qwen2.5-7B release verified by the development worker",
     )
     parser.add_argument("--recovery-authority-vm", type=Path, help="Private loopback guest directory for the deploy-m6 recovery login API")
+    parser.add_argument("--m4-local-cpus", default=os.environ.get("OPENSCIENCE_M4_LOCAL_CPUS"),
+                        help="Dedicated NUMA-local physical CPU IDs for the twenty-member offline model queue")
+    parser.add_argument("--m4-local-instruct-gpu", default=os.environ.get("OPENSCIENCE_M4_LOCAL_INSTRUCT_GPU"),
+                        help="Opt in to the pinned Qwen2.5-7B-Instruct release on one NVIDIA GPU UUID, with the local queue")
+    parser.add_argument("--m4-local-batch-size", type=int, choices=(1, 2, 3), default=1,
+                        help="Maximum independent rows per physical Instruct GPU generation")
+    parser.add_argument("--m4-public-prefix", action="store_true", default=os.environ.get("OPENSCIENCE_M4_PUBLIC_PREFIX") == "1",
+                        help="Opt in to the immutable public Qwen research prefix after local quality validation")
+    parser.add_argument("--m4-deepseek-config", type=Path,
+                        help="Use the fixed DeepSeek Flash upstream from an owner-only development provider configuration")
+    parser.add_argument("--m4-deepseek-capacity-dir", type=Path,
+                        help="Enable the twenty-owner DeepSeek queue with a private streams file, replaced only at idle")
+    parser.add_argument("--m4-deepseek-daily-budget", type=int, choices=(131072, 262144, 524288),
+                        help="Explicit per-owner UTC-day token budget for the dedicated DeepSeek capacity trial")
     args = parser.parse_args()
+    if (args.capacity_five or args.capacity_ten or args.capacity_twenty) and (args.environment != "deploy-m6" or not args.state_dir or not args.registry
+                               or not args.candidate_members or args.recovery_authority_vm or args.m6_operator_id
+                               or any(p.resolve().is_relative_to(DEPLOY_ROOT.resolve())
+                                      for p in (args.state_dir, args.registry, args.candidate_members))):
+        parser.error("The capacity station requires its own explicit state, registry and enrollment outside deploy-m6")
+    if args.m4_deepseek_config and not args.m4:
+        parser.error("--m4-deepseek-config requires --m4")
     if args.recovery_authority_vm and (args.environment != "deploy-m6" or args.m4 or args.m3_gateway_image):
         parser.error("The split recovery authority supports only the deploy-m6 workspace recovery site")
     args.candidate_browser = args.environment is not None or args.m6_operator_id is not None

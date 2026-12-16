@@ -74,6 +74,11 @@ def workspace_extensions(dsn):
                 "AND attname='workspace_generation_fingerprint' AND NOT attisdropped",
                 "0009_m4_model_generation.sql",
             ),
+            (
+                "SELECT max(conname::text) FROM pg_constraint "
+                "WHERE conrelid='openscience_m4.model_requests'::regclass AND conname='model_requests_usage_check'",
+                "0012_m4_external_input.sql",
+            ),
         )
     if authority_environment() == "deploy-m6":
         tables = [("openscience_m2.environments", "0010_deploy_candidate.sql")]

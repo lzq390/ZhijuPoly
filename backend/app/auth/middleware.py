@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
 import hmac
 import logging
 import ipaddress
@@ -37,11 +42,50 @@ def _http_entry_origin(raw_headers):
     return origin.encode('ascii')
 
 
+@dataclass
+class _ReadinessCheck:
+    finished: Future[bool] = field(default_factory=Future)
+    followers: int = 0
+
+
 class AuthenticationMiddleware:
     """Runs before routing/body parsing; credentials never come from request data."""
     def __init__(self, app, auth_service):
         self.app, self.auth = app, auth_service
         self._ready = False
+        self._readiness_lock = Lock()
+        self._readiness_check: _ReadinessCheck | None = None
+
+    async def _ensure_application_ready(self):
+        # Only the schema/privilege preflight is shared. Each request resolves its own session and rights.
+        # Requests to one ASGI app can run on different threads and event loops.
+        # Hold the lock only while joining or publishing a check, never during I/O.
+        with self._readiness_lock:
+            if self._ready:
+                return
+            check = self._readiness_check
+            leader = check is None
+            if leader:
+                check = self._readiness_check = _ReadinessCheck()
+            else:
+                check.followers += 1
+        if not leader:
+            # Each loop has its own waiter. A cancelled request cannot cancel the shared result.
+            if not await asyncio.shield(asyncio.wrap_future(check.finished)):
+                raise RuntimeError("Application isolation preflight failed")
+            return
+        started = monotonic()
+        succeeded = False
+        try:
+            await anyio.to_thread.run_sync(self.auth.assert_application_ready)
+            succeeded = True
+        finally:
+            with self._readiness_lock:
+                self._ready = succeeded
+                self._readiness_check = None
+            check.finished.set_result(succeeded)
+            logging.getLogger("uvicorn.error").info("isolation_preflight success=%s followers=%d elapsed_ms=%.1f",
+                succeeded, check.followers, (monotonic() - started) * 1000)
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
@@ -149,8 +193,7 @@ class AuthenticationMiddleware:
                     return await reject(403, '请先修改初始密码。', 'password_change_required')
                 if not self._ready:
                     try:
-                        await anyio.to_thread.run_sync(self.auth.assert_application_ready)
-                        self._ready = True
+                        await self._ensure_application_ready()
                     except Exception:
                         logger.warning('Private API is closed: isolation preflight failed', exc_info=False)
                         return await reject(503, '用户隔离数据库尚未准备好。', 'isolation_not_ready')

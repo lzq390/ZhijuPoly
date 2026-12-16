@@ -132,6 +132,210 @@ class ManagerTest(TestCase):
                     patch.object(candidate, "volume_free_mib", return_value=m1.VOLUME_RESERVE_MIB + 1):
                 fresh.admit(candidate)
 
+    def test_five_active_candidate_has_six_distinct_registered_owners(self):
+        owners = {}
+        for index, role in enumerate("abcdef"):
+            uid = 220000 + index
+            owners[role] = dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+        members = dict(environment="deploy-m6", members=[
+            dict(user_id=o["user_id"], workspace_user_id=o["user_id"]) for o in owners.values()
+        ])
+        with TemporaryDirectory() as area:
+            root = Path(area) / "registry"
+            root.mkdir()
+            registry = m1.Registry(root)
+            settings = SimpleNamespace(max_active=5, idle_seconds=90, image="reviewed-image")
+            with self.assertRaises(m1.Problem):
+                registry.initialize(settings)
+            for key, content in (("candidate_owners", owners), ("candidate_members", members)):
+                path = Path(area) / key
+                path.write_text(json.dumps(content))
+                path.chmod(0o600)
+                setattr(settings, key, path)
+            with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+                registry.initialize(settings)
+            registry = m1.Registry(root)
+            registry.check_format()
+            self.assertEqual(registry.quota_keys(), ["deploy-m6/" + o["user_id"] for o in owners.values()])
+            limits = registry.set_capacity(10720, 16384, 32768)["capacity"]
+            with patch.object(m1, "host_available_mib", return_value=27104):
+                registry.check_capacity(lambda: 43008, 5, limits)
+                with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                    registry.check_capacity(lambda: 43008, 6, limits)
+                with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                    registry.check_capacity(lambda: 43007, 5, limits)
+            with self.assertRaises(m1.Problem):
+                registry.register_quota_storage([])
+        for field in ("uid", "user_id", "workspace"):
+            changed = {**owners["f"], field: owners["a"][field]}
+            if field == "uid":
+                changed["gid"] = changed["uid"]
+            with self.subTest(field=field), self.assertRaises(m1.Problem):
+                m1.candidate_roster({**owners, "f": changed}, members)
+        with self.assertRaises(m1.Problem):
+            m1.candidate_roster(owners, {**members, "members": members["members"][:-1]})
+
+    def test_ten_capacity_keeps_deploy_pair_headroom_and_refuses_eleventh_slot(self):
+        owners = {role: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                  for uid, role in enumerate("abcdefghijk", 211000)}
+        members = {"environment": "deploy-m6", "members": [
+            {"user_id": row["user_id"], "workspace_user_id": row["user_id"]} for row in owners.values()]}
+        with TemporaryDirectory() as parent:
+            root = Path(parent) / "ws"
+            root.mkdir()
+            settings = SimpleNamespace(max_active=10, idle_seconds=90, image="pinned")
+            for key, body in (("candidate_owners", owners), ("candidate_members", members)):
+                path = Path(parent) / key
+                path.write_text(json.dumps(body))
+                path.chmod(0o600)
+                setattr(settings, key, path)
+            reg = m1.Registry(root)
+            with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+                reg.initialize(settings)
+            self.assertEqual(reg.capacity_station_slots(), 10)
+            self.assertEqual(reg.capacity(), dict(workspace_memory_mib=21440, host_memory_floor_mib=20672,
+                                                  volume_free_floor_mib=36864))
+            with patch.object(m1, "host_available_mib", return_value=42112):
+                reg.check_capacity(lambda: 57344, 10, reg.capacity())
+                with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                    reg.check_capacity(lambda: 57343, 10, reg.capacity())
+                with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                    reg.check_capacity(lambda: 57344, 11, reg.capacity())
+            settings.max_active = 11
+            with self.assertRaisesRegex(m1.Problem, "1–10"):
+                reg.initialize(settings)
+
+    def test_ten_disk_reserve_requires_opt_in_and_different_physical_hardware(self):
+        root = Mock()
+        root.stat.return_value.st_dev = m1.os.makedev(259, 4)
+        disks = {"259:4": ({"device": "259:3"}, "nvme1"),
+                 "259:5": ({"device": "259:3"}, "nvme1"),
+                 "259:0": ({"device": "259:0"}, "nvme0")}
+        with (patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "1"}),
+              patch("openscience_m5_backup.physical_disk", side_effect=disks.__getitem__)):
+            self.assertEqual(m1.ten_docker_reserve_mib(root, ["259:0"]), 1024)
+            for devices in ([], ["259:4"], ["259:5"], ["259:0", "259:5"]):
+                self.assertEqual(m1.ten_docker_reserve_mib(root, devices), 2048)
+            with patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "0"}):
+                self.assertEqual(m1.ten_docker_reserve_mib(root, ["259:0"]), 2048)
+
+    def test_twenty_interactive_caps_match_admission_and_persist(self):
+        owners = {role: dict(environment=m1.DEPLOY_ENV, user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                  for uid, role in enumerate("abcdefghijklmnopqrstu", 211000)}
+        members = {"environment": m1.DEPLOY_ENV, "members": [
+            {"user_id": row["user_id"], "workspace_user_id": row["user_id"]} for row in owners.values()]}
+        root = self.registry.root / "twenty"
+        root.mkdir()
+        args = SimpleNamespace(max_active=20, idle_seconds=90, image="pinned")
+        for key, value in (("candidate_owners", owners), ("candidate_members", members)):
+            file = self.registry.root / key
+            file.write_text(json.dumps(value))
+            file.chmod(0o600)
+            setattr(args, key, file)
+        reg = m1.Registry(root)
+        with patch.object(m1, "software_image"), patch.object(m1, "docker"):
+            with self.assertRaisesRegex(m1.Problem, "interactive memory profile"):
+                reg.initialize(args)
+            args.memory_profile = "interactive"
+            reg.initialize(args)
+            reg = m1.Registry(root)
+            reg.initialize(args)
+        self.assertEqual(reg.capacity_station_slots(), 20)
+        self.assertEqual(reg.capacity(), {"workspace_memory_mib": 17280, "host_memory_floor_mib": 20672,
+                                         "volume_free_floor_mib": 36864})
+        with patch.object(m1, "host_available_mib", return_value=37952) as host:
+            reg.check_capacity(lambda: 77824, 20, reg.capacity())
+            with self.assertRaisesRegex(m1.CapacityRefusal, "workspace_memory"):
+                reg.check_capacity(lambda: 77824, 20, {**reg.capacity(), "workspace_memory_mib": 17279})
+            with self.assertRaisesRegex(m1.CapacityRefusal, "volume_free"):
+                reg.check_capacity(lambda: 77823, 20, reg.capacity())
+            with self.assertRaisesRegex(m1.CapacityRefusal, "instance_count"):
+                reg.check_capacity(lambda: 77824, 21, reg.capacity())
+            host.return_value -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "host_memory"):
+                reg.check_capacity(lambda: 77824, 20, reg.capacity())
+
+        ws = m1.Workspace(reg, m1.DEPLOY_ENV, owners["a"]["user_id"], m1.new_row(owners["a"]["workspace"], 211000))
+        with (patch.object(ws, "rotate_credential"), patch.object(ws, "transport_program", return_value="transport.py"),
+              patch.object(m1, "docker", return_value="fixture") as docker):
+            ws.create_pair()
+        caps = [(args[args.index("--memory") + 1], args[args.index("--memory-swap") + 1])
+                for args, _ in docker.call_args_list]
+        self.assertEqual(caps, [("96m", "96m"), ("768m", "768m")])
+        reg.data.pop("memory_profile")
+        with self.assertRaisesRegex(m1.Problem, "interactive memory profile"):
+            reg.check_format()
+
+    def test_twenty_preflight_reserves_full_disk_budget_on_both_devices(self):
+        fs = SimpleNamespace(f_bavail=77824, f_frsize=1024**2)
+        with (patch.object(m1, "local_engine"), patch.object(m1, "docker_data_root", return_value=Path("/")),
+              patch.object(m1.os, "statvfs", return_value=fs), patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "1"}),
+              patch.object(m1, "host_available_mib", return_value=37952) as host):
+            m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+            with self.assertRaisesRegex(m1.CapacityRefusal, "workspace media"):
+                m1.check_twenty_host_headroom(77823, media_devices=["259:0"])
+            fs.f_bavail -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "Docker"):
+                m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+            fs.f_bavail += 1
+            host.return_value -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "host_memory"):
+                m1.check_twenty_host_headroom(77824, media_devices=["259:0"])
+
+    def test_ten_host_preflight_enforces_each_disk_and_retains_memory_floor(self):
+        root = Mock()
+        root.stat.return_value.st_dev = m1.os.makedev(259, 4)
+        fs = SimpleNamespace(f_bavail=47104, f_frsize=1024**2)
+        with (patch.object(m1, "local_engine"), patch.object(m1, "docker_data_root", return_value=root),
+              patch.object(m1.os, "statvfs", return_value=fs),
+              patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "1"}),
+              patch("openscience_m5_backup.physical_disk", side_effect=lambda dev: ({"device": dev}, dev)),
+              patch.object(m1, "host_available_mib", return_value=42112) as mem):
+            m1.check_ten_host_headroom(57344, media_devices=["259:0"])
+            with self.assertRaisesRegex(m1.CapacityRefusal, "workspace media"):
+                m1.check_ten_host_headroom(57343, media_devices=["259:0"])
+            with self.assertRaisesRegex(m1.CapacityRefusal, "Docker"):
+                m1.check_ten_host_headroom(57344, media_devices=["259:4"])
+            fs.f_bavail -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "Docker"):
+                m1.check_ten_host_headroom(57344, media_devices=["259:0"])
+            fs.f_bavail += 1
+            mem.return_value -= 1
+            with self.assertRaisesRegex(m1.CapacityRefusal, "host_memory"):
+                m1.check_ten_host_headroom(57344, media_devices=["259:0"])
+
+    def test_ten_runtime_reserves_both_real_devices_per_resident(self):
+        registry = self.registry
+        registry.data.update(format=5, max_active=10, capacity=m1.TEN_CAPACITY,
+                             candidate_owners={r: {} for r in "abcdefghijk"})
+        self.a.env = "deploy-m6"
+        self.a.nfs = {"volume": "owned"}
+        pins = {self.a.env + "/" + self.a.user: {"device": "259:0", "file": "bound", "inode": 123}}
+        registry.data["host_media"] = pins
+        root = Mock()
+        root.stat.return_value.st_dev = m1.os.makedev(259, 4)
+        fs = SimpleNamespace(f_bavail=47104, f_frsize=1024**2)
+        with (patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "1"}),
+              patch.object(m1, "docker_data_root", return_value=root), patch.object(m1.os, "statvfs", return_value=fs),
+              patch("openscience_m5_backup.physical_disk", side_effect=lambda dev: ({"device": dev}, dev)),
+              patch.object(self.a, "helper", return_value="47104") as driver,
+              patch.object(m1.pilot_module("quota_nfs"), "host_free_mib", return_value=57344) as space,
+              patch.object(m1, "host_available_mib", return_value=42112),
+              patch.object(registry, "resident_ids", return_value=set("abcdefghi")),
+              patch.object(registry, "reconcile_residents", return_value=(set("abcdefghi"), []))):
+            registry.admit_capacity(self.a, self.a.driver_free_mib)
+            space.assert_called_once_with(next(iter(pins.values())))
+            for driver_free, media_free, reason in ((47103, 57344, "Docker"), (47104, 57343, "workspace media")):
+                driver.return_value, space.return_value = str(driver_free), media_free
+                with self.assertRaisesRegex(m1.CapacityRefusal, reason):
+                    registry.admit_capacity(self.a, self.a.driver_free_mib)
+            driver.return_value, space.return_value = "47104", 57344
+            with patch.dict(m1.os.environ, {m1.TEN_SPLIT_COLD: "0"}), self.assertRaisesRegex(m1.CapacityRefusal, "57344"):
+                registry.admit_capacity(self.a, self.a.driver_free_mib)
+            space.side_effect = ValueError("replaced pin")
+            with self.assertRaisesRegex(m1.CapacityRefusal, "probe_unavailable"):
+                registry.admit_capacity(self.a, self.a.driver_free_mib)
+
     def test_pair_memory_host_headroom_and_disk_reserve_include_unknown_residents(self):
         other = "f" * 32  # Labeled container whose binding is absent from this copy of the registry.
         output = f"backend|{other}\nfixture|{other}\nvolume-check|{self.a.row['id']}"

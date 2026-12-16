@@ -55,7 +55,7 @@ def policy_for(claim, filesystem_uuid, low_bytes, recover_bytes):
     )
 
 
-def checked_sample(policy, sample):
+def checked_space(policy, sample):
     if (
         sample["filesystem_uuid"] != policy["filesystem_uuid"]
         or sample["filesystem_type"] != "ext4"
@@ -63,7 +63,15 @@ def checked_sample(policy, sample):
         or type(sample["total_bytes"]) is not int
         or not 0 <= sample["available_bytes"] <= sample["total_bytes"]
         or policy["recover_bytes"] >= sample["total_bytes"]
-        or set(sample["workspaces"]) != {"a", "b"}
+    ):
+        raise ValueError("Live pool differs from the registered policy")
+    return sample
+
+
+def checked_sample(policy, sample):
+    checked_space(policy, sample)
+    if (
+        set(sample["workspaces"]) != set(policy["claim"]["filesystem_uuids"])
         or any(
             sample["workspaces"][r]["filesystem_uuid"] != u
             for r, u in policy["claim"]["filesystem_uuids"].items()
@@ -119,6 +127,17 @@ def low_water(policy, previous, free):
     )
 
 
+def capacity_low(policy, previous, sample):
+    if "total_inodes" in sample:
+        available, total = sample["available_inodes"], sample["total_inodes"]
+        low, recover = sample["low_inodes"], sample["recover_inodes"]
+        if not (0 <= available <= total and 0 < low < recover < total):
+            raise ValueError("Invalid physical pool inode sample")
+        if available <= low or (previous in ("low", "unavailable") and available < recover):
+            return True
+    return low_water(policy, previous, sample["available_bytes"])
+
+
 def previous_observation(root, policy, *, replay=True):
     state_file = root / "state.json"
     previous = read(state_file) if state_file.exists() else {}
@@ -145,11 +164,20 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
     try:
         # A failed block can leave a readable but still-open quota. Confirm
         # that both gates can actually close before allowing recovery.
-        raw = pool.gate("block", policy) if old == "unavailable" else pool.sample()
-        sample = checked_sample(policy, raw)
         if stopped:
             raise ValueError("Disk monitor is inactive")
-        low = low_water(policy, old, sample["available_bytes"])
+        if old == "unavailable":
+            sample = checked_sample(policy, pool.gate("block", policy))
+            if any(row["group_gate"] != "block" for row in sample["workspaces"].values()):
+                raise ValueError("Could not confirm every kernel gate closed after a fault")
+        elif refresh:
+            # The candidate must renew every gate even when it is already open.
+            # Choose the required operation from live pinned host space. The
+            # operation itself inspects all UID limits and reads back every gate.
+            sample = checked_space(policy, pool.space())
+        else:
+            sample = checked_sample(policy, pool.sample())
+        low = capacity_low(policy, old, sample)
         state = "low" if low else "normal"
         target = "block" if low else "open"
         if refresh or any(
@@ -158,7 +186,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
             sample = checked_sample(policy, pool.gate(target, policy))
             # Background I/O can consume the recovered margin while the two
             # kernel limits are opening. Check the returned physical sample.
-            if target == "open" and low_water(policy, old, sample["available_bytes"]):
+            if target == "open" and capacity_low(policy, old, sample):
                 state, target = "low", "block"
                 sample = checked_sample(policy, pool.gate(target, policy))
         if any(v["group_gate"] != target for v in sample["workspaces"].values()):
@@ -230,6 +258,11 @@ def record_observation(root, policy, previous, state, reason, sample=None, gate_
         workspaces=sample["workspaces"] if sample else {},
         **identity,
     )
+    if sample and "total_inodes" in sample:
+        for key in ("available_inodes", "total_inodes", "low_inodes", "recover_inodes"):
+            current[key] = sample[key]
+    if state == "normal" and sample and "resident_confirmation" in sample:
+        current["resident_confirmation"] = sample["resident_confirmation"]
     if gate_errors:
         current["gate_errors"] = gate_errors
         if old != state:

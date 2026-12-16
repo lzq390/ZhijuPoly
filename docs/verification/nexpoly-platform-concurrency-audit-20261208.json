@@ -1,0 +1,2279 @@
+{
+  "source_commit": "dd846b9",
+  "postgres": {
+    "major": 16,
+    "disposable": true,
+    "network": "private namespace; no published listener",
+    "capacity_per_container_cpus": 1,
+    "scientific_executions": 0
+  },
+  "test_file": "backend/tests/test_multiuser_contract.py",
+  "admission": {
+    "tests": 14,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suite_seconds": 77.098,
+    "cases": [
+      {
+        "name": "test_multiuser_batch_http_ten_users_compete_for_nine_slots_and_reenter_after_cleanup",
+        "seconds": 51.759
+      },
+      {
+        "name": "test_multiuser_batch_http_same_key_same_parameters_across_sessions_is_owner_scoped",
+        "seconds": 8.789
+      },
+      {
+        "name": "test_multiuser_atomic_persistent_global_capacity_and_replay[md-3-10]",
+        "seconds": 2.001
+      },
+      {
+        "name": "test_multiuser_atomic_persistent_global_capacity_and_replay[dft-9-10]",
+        "seconds": 2.417
+      },
+      {
+        "name": "test_multiuser_atomic_persistent_global_capacity_and_replay[batch-11-12]",
+        "seconds": 2.383
+      },
+      {
+        "name": "test_multiuser_same_owner_twenty_atomic_submissions_do_not_consume_other_owners_slot[md]",
+        "seconds": 2.449
+      },
+      {
+        "name": "test_multiuser_same_owner_twenty_atomic_submissions_do_not_consume_other_owners_slot[dft]",
+        "seconds": 2.338
+      },
+      {
+        "name": "test_multiuser_same_owner_twenty_atomic_submissions_do_not_consume_other_owners_slot[batch]",
+        "seconds": 2.39
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[online-2]",
+        "seconds": 0.02
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[ai-2]",
+        "seconds": 0.019
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[preflight-2]",
+        "seconds": 0.019
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[cpu-2]",
+        "seconds": 0.023
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[reverse-2]",
+        "seconds": 0.02
+      },
+      {
+        "name": "test_multiuser_twenty_threads_ten_owners_share_channel_and_release_once[backend_gpu-9]",
+        "seconds": 0.047
+      }
+    ],
+    "junit_sha256": "a6e0af01cbd6228308067de8f79a5da8e490847e10396eea5dd49906f8d16b53"
+  },
+  "coverage_notes": [
+    {
+      "surface": "Portal pages, dynamic modules, experiment and high-throughput demonstration",
+      "source": "frontend/src/pages.ts:11",
+      "boundaries": "24 lazy modules plus home; frontend rendering, static assets and browser context have separate resource costs."
+    },
+    {
+      "surface": "Overview, knowledge, database analysis/filter, history and account usage",
+      "source": [
+        "frontend/src/services/overviewData.ts:130",
+        "frontend/src/services/overviewTasks.ts:197",
+        "backend/app/routers/database_browser.py:312",
+        "backend/app/routers/knowledge.py:56",
+        "backend/app/routers/usage.py:66"
+      ],
+      "boundaries": "A single overview can issue four task-history reads plus structure list, knowledge sources, usage summary and usage activity. Paginated history can add requests. An HTTP 200 or a rendered header does not prove all sources are available."
+    },
+    {
+      "surface": "Login and ordinary business requests",
+      "source": [
+        "backend/app/auth/service.py:21",
+        "backend/app/auth/service.py:55",
+        "backend/app/auth/service.py:108",
+        "backend/app/auth/router.py:70",
+        "backend/app/auth/middleware.py:106",
+        "backend/app/entitlement_middleware.py:63",
+        "backend/app/postgres_database.py:29"
+      ],
+      "boundaries": "Login uses Argon2 at 64 MiB/3 passes/parallelism 4, does not hold its account-read database connection while hashing. Valid login removes its limiter entry. Thirty failed or outstanding attempts on one peer, ten per name inside 900 s can gate another attempt with HTTP 429. Default AnyIO threads and database connection capacity serve overlapping workloads; base connection factory opens per operation. Request-local ticket connections do not pool all module connections."
+    },
+    {
+      "surface": "Conditional generation, PolyTAO, predictive tools, reverse design, retrosynthesis",
+      "source": [
+        "docker-compose.prod.yml:7",
+        "backend/app/gpu_preflight.py:65",
+        "backend/app/services/gpu_runtime_registry.py:442",
+        "backend/app/services/retrosynthesis_jobs.py:62",
+        "backend/app/task_control.py:20",
+        "backend/app/services/in_memory_jobs.py:121"
+      ],
+      "boundaries": "Checked-in production compose: 1 web process, GPU 1 active + 8 waiting, generation 1 worker and 8 active jobs, PolyTAO 1 worker and 1 active job. GPU preflight rejects multi-worker process settings with its process-local scheduler. Some jobs/counters are process-local. SQL-held controls exist in persistent domains. Infer execution throughput from real completions separately."
+    },
+    {
+      "surface": "Monomer MD / DFT, polymer MD, batch polymerization, artifacts",
+      "source": [
+        "backend/app/config.py:1007",
+        "docker-compose.monomer-md-worker.yml:21",
+        "backend/app/services/monomer_dft_repository.py:535",
+        "backend/app/services/monomer_md_repository.py:169",
+        "backend/app/services/polymerization_batch/repository.py:215",
+        "backend/app/services/polymerization_batch/models.py:35",
+        "backend/app/main.py:388",
+        "backend/app/services/polymerization_batch/worker.py:291"
+      ],
+      "boundaries": "Admission is guarded with database transactions, owner and global limits; a cancellation can retain its slot until cleanup. Monomer MD worker default 1 running, 3 active; DFT fixed 9 active. Batch default 10 queue + one executor. Polymer MD download gate has two permits. A job accepted for enqueue, worker started, and job published results are separate events."
+    },
+    {
+      "surface": "Structures and scientific tools, online literature, assistant, browsing records, billing, monitoring",
+      "source": [
+        "backend/app/main.py:318",
+        "backend/app/main.py:350",
+        "backend/app/routers/structure_library.py:54",
+        "backend/app/routers/online_knowledge.py:93",
+        "backend/app/routers/browsing_recording.py:29",
+        "backend/app/billing/router.py:102",
+        "backend/app/auth/policy.py:17",
+        "frontend/src/services/serverMonitoring.ts:4"
+      ],
+      "boundaries": "Private library writes require owner-scoped permission, quota and correctness checks. Batch validation limit 2, single-molecule SmiPoly limit 1. Live external model/literature, callbacks, full job payload download, restricted lab/admin, payment/monitoring integrations and scientific worker capacity require their own environment and verification. No provider work was started by these admission checks."
+    },
+    {
+      "surface": "OpenScience login readiness and permission refresh",
+      "source": [
+        "frontend/src/components/PrivateAgentFrame.tsx:19",
+        "frontend/src/components/AgentWorkspaceHomePage.tsx:210",
+        "frontend/src/components/PrivateAgentFrame.tsx:164"
+      ],
+      "boundaries": "Current trial mounts only after authenticated session and OpenScience capability; flag plus document reuse are required. Receipt of login alone cannot guarantee the native workspace is ready. Overcapacity requires admission and capacity policy if login must represent resident readiness."
+    }
+  ],
+  "billing_and_gpu_admission": {
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suite_seconds": 12.123,
+    "cases": [
+      {
+        "path": "tests.test_billing_checkout",
+        "name": "test_parallel_payments_and_duplicate_callbacks_extend_exactly_twice",
+        "seconds": 2.859
+      },
+      {
+        "path": "tests.test_billing_simulation_checkout",
+        "name": "test_parallel_phone_and_desktop_confirmations_fulfill_only_once",
+        "seconds": 3.723
+      },
+      {
+        "path": "tests.test_gpu_runtime_registry",
+        "name": "test_queue_full_timeout_and_shutdown_are_typed_without_readiness_errors",
+        "seconds": 1.435
+      },
+      {
+        "path": "tests.test_gpu_runtime_registry",
+        "name": "test_registry_serializes_cross_model_inference_by_default",
+        "seconds": 0.002
+      },
+      {
+        "path": "tests.test_gpu_runtime_registry",
+        "name": "test_required_registry_rejects_production_concurrency_above_one",
+        "seconds": 0.002
+      }
+    ],
+    "execution": "Actual PostgreSQL for billing. Synthetic payment provider. CPU-only scheduler tests with no GPU execution.",
+    "junit_sha256": "1338605c2dbf90038892bbedcc21cf6bc33dead746027a929cd2673043139979"
+  },
+  "module_browser": {
+    "fixture": "Isolated full Uvicorn/PG16 app, two API CPUs, one DB CPU. Loopback Nginx 1.24.0 serving production-mode Vite assets, repository gzip/static/location rules, its API upstream changed to dedicated Unix socket. Synthetic registered members.",
+    "definitions": "One Chromium with 1 or 10 independent already-authenticated member contexts. Concurrent deep links, then per-module readiness barrier before issuing trusted business clicks. action_ms includes UI response body and visual/data checks. Deep-link elapsed includes the barrier and second action, so is NOT page-load time. Nearest-rank P95 equals maximum in one ten-user wave. Full, partial and timed-out rows are separate. No provider, scientific job or deployment to a public endpoint.",
+    "methods": {
+      "overview": "Initial overview and refresh read 8 business sources; assert 2000 seeded knowledge records reflected in UI and an active 30-day toggle, retain any partial sources.",
+      "database": "Initial and refresh read dataset summary and analytics snapshot. Verify summary contains datasets and dataset picker responds; partial when snapshot is unavailable.",
+      "knowledge": "Submit capacityneedle, check response source_file=capacity-fixture, exactly 50 results in 2000 records and first matching result ID displayed in the UI.",
+      "structure": "Wait for the native editor, type CCO, verify actual standardized API response, synchronize from canvas, and verify returned SMILES."
+    },
+    "builds": {
+      "workspace_cached": {
+        "source": "dd846b9",
+        "ketcher_manifest_sha256": "e9ba504c8d32aee787bb7342c662aa8e27b133146d856f9a91e227d255d08817",
+        "ketcher_version": "48d62325e7b3fdb9a1f1",
+        "micro": "micro-Cm9ePOQk.js",
+        "micro_sha256": "cf88014ab081d0f654b6793ecb6f771664113c7810a4393044cf9d8a31d4c4f1",
+        "locked_packages_installed_anew": false
+      },
+      "fresh_release": {
+        "source": "dd846b9",
+        "ketcher_manifest_sha256": "801cc9ee1ca9074dc9bacc26defda3e5f5fb8765d12b10a7333a0eb2d30a9445",
+        "ketcher_version": "48d62325e7b3fdb9a1f1",
+        "micro": "micro-Bz-GruYs.js",
+        "micro_sha256": "ebb107072a6f600b5035cc097b292da70891266511832a9b27345a24dfefd9f1",
+        "locked_packages_installed_anew": true
+      }
+    },
+    "series": {
+      "workspace_cached_1": [
+        {
+          "module": "overview",
+          "actor": 0,
+          "started_ms": 1796717903785,
+          "elapsed_ms": 3165,
+          "action_started_ms": 1796717905873,
+          "action_ms": 1072,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 0,
+          "started_ms": 1796717906954,
+          "elapsed_ms": 1929,
+          "action_started_ms": 1796717908278,
+          "action_ms": 597,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 0,
+          "started_ms": 1796717908884,
+          "elapsed_ms": 1296,
+          "action_started_ms": 1796717909744,
+          "action_ms": 436,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 0,
+          "started_ms": 1796717910181,
+          "elapsed_ms": 17145,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        }
+      ],
+      "workspace_cached_10": [
+        {
+          "module": "overview",
+          "actor": 0,
+          "started_ms": 1796717930494,
+          "elapsed_ms": 26678,
+          "action_started_ms": 1796717945582,
+          "action_ms": 11584,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 1,
+          "started_ms": 1796717930500,
+          "elapsed_ms": 26743,
+          "action_started_ms": 1796717945566,
+          "action_ms": 11674,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 2,
+          "started_ms": 1796717930503,
+          "elapsed_ms": 27080,
+          "action_started_ms": 1796717945587,
+          "action_ms": 11991,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 3,
+          "started_ms": 1796717930505,
+          "elapsed_ms": 26722,
+          "action_started_ms": 1796717945576,
+          "action_ms": 11647,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 4,
+          "started_ms": 1796717930508,
+          "elapsed_ms": 26517,
+          "action_started_ms": 1796717945571,
+          "action_ms": 11448,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 5,
+          "started_ms": 1796717930510,
+          "elapsed_ms": 26440,
+          "action_started_ms": 1796717945570,
+          "action_ms": 11377,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 6,
+          "started_ms": 1796717930512,
+          "elapsed_ms": 26464,
+          "action_started_ms": 1796717945574,
+          "action_ms": 11399,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 7,
+          "started_ms": 1796717930514,
+          "elapsed_ms": 27080,
+          "action_started_ms": 1796717945590,
+          "action_ms": 12000,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 8,
+          "started_ms": 1796717930516,
+          "elapsed_ms": 26982,
+          "action_started_ms": 1796717945585,
+          "action_ms": 11906,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "overview",
+          "actor": 9,
+          "started_ms": 1796717930519,
+          "elapsed_ms": 26880,
+          "action_started_ms": 1796717945579,
+          "action_ms": 11813,
+          "result": "partial",
+          "reason": null,
+          "visible": "部分数据可用",
+          "counts": {
+            "legacyRows": 2000,
+            "refresh200": 7,
+            "reads200": 7,
+            "readsTotal": 8
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-dft/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-md/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/monomer-polymerization/batch/jobs",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/polymer-md/jobs",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/structure-library/records",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/activity",
+              "status": 200,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/usage/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 0,
+          "started_ms": 1796717957598,
+          "elapsed_ms": 12474,
+          "action_started_ms": 1796717965456,
+          "action_ms": 4607,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 1,
+          "started_ms": 1796717957600,
+          "elapsed_ms": 12308,
+          "action_started_ms": 1796717965454,
+          "action_ms": 4446,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 2,
+          "started_ms": 1796717957601,
+          "elapsed_ms": 13289,
+          "action_started_ms": 1796717965455,
+          "action_ms": 5427,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 3,
+          "started_ms": 1796717957602,
+          "elapsed_ms": 12167,
+          "action_started_ms": 1796717965453,
+          "action_ms": 4304,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 4,
+          "started_ms": 1796717957604,
+          "elapsed_ms": 13225,
+          "action_started_ms": 1796717965454,
+          "action_ms": 5369,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 5,
+          "started_ms": 1796717957605,
+          "elapsed_ms": 13067,
+          "action_started_ms": 1796717965455,
+          "action_ms": 5211,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 6,
+          "started_ms": 1796717957606,
+          "elapsed_ms": 13200,
+          "action_started_ms": 1796717965454,
+          "action_ms": 5343,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 7,
+          "started_ms": 1796717957607,
+          "elapsed_ms": 12807,
+          "action_started_ms": 1796717965455,
+          "action_ms": 4951,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 8,
+          "started_ms": 1796717957607,
+          "elapsed_ms": 13150,
+          "action_started_ms": 1796717965455,
+          "action_ms": 5293,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "database",
+          "actor": 9,
+          "started_ms": 1796717957608,
+          "elapsed_ms": 12684,
+          "action_started_ms": 1796717965456,
+          "action_ms": 4827,
+          "result": "partial",
+          "reason": null,
+          "visible": "3 / 5 数据源",
+          "counts": {
+            "summary": 200,
+            "analytics": 503,
+            "datasets": 6,
+            "refreshed": {
+              "summary": 200,
+              "analytics": 503
+            }
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/analytics",
+              "status": 503,
+              "responses": 2
+            },
+            {
+              "path": "/api/v1/database-browser/datasets/summary",
+              "status": 200,
+              "responses": 2
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 0,
+          "started_ms": 1796717970892,
+          "elapsed_ms": 5695,
+          "action_started_ms": 1796717974321,
+          "action_ms": 2266,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 1,
+          "started_ms": 1796717970894,
+          "elapsed_ms": 5423,
+          "action_started_ms": 1796717974323,
+          "action_ms": 1993,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 2,
+          "started_ms": 1796717970894,
+          "elapsed_ms": 5096,
+          "action_started_ms": 1796717974324,
+          "action_ms": 1666,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 3,
+          "started_ms": 1796717970895,
+          "elapsed_ms": 5149,
+          "action_started_ms": 1796717974322,
+          "action_ms": 1721,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 4,
+          "started_ms": 1796717970895,
+          "elapsed_ms": 5346,
+          "action_started_ms": 1796717974327,
+          "action_ms": 1914,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 5,
+          "started_ms": 1796717970896,
+          "elapsed_ms": 5539,
+          "action_started_ms": 1796717974327,
+          "action_ms": 2108,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 6,
+          "started_ms": 1796717970896,
+          "elapsed_ms": 5385,
+          "action_started_ms": 1796717974325,
+          "action_ms": 1956,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 7,
+          "started_ms": 1796717970897,
+          "elapsed_ms": 5718,
+          "action_started_ms": 1796717974326,
+          "action_ms": 2288,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 8,
+          "started_ms": 1796717970897,
+          "elapsed_ms": 5592,
+          "action_started_ms": 1796717974325,
+          "action_ms": 2163,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "knowledge",
+          "actor": 9,
+          "started_ms": 1796717970898,
+          "elapsed_ms": 5277,
+          "action_started_ms": 1796717974324,
+          "action_ms": 1851,
+          "result": "ready",
+          "reason": null,
+          "visible": "seeded results rendered",
+          "counts": {
+            "total": 50,
+            "firstId": 40
+          },
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/search",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/knowledge/sources",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 0,
+          "started_ms": 1796717976618,
+          "elapsed_ms": 17162,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 1,
+          "started_ms": 1796717976618,
+          "elapsed_ms": 17192,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 2,
+          "started_ms": 1796717976619,
+          "elapsed_ms": 17154,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 3,
+          "started_ms": 1796717976619,
+          "elapsed_ms": 17162,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 4,
+          "started_ms": 1796717976619,
+          "elapsed_ms": 17155,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 5,
+          "started_ms": 1796717976620,
+          "elapsed_ms": 17219,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 6,
+          "started_ms": 1796717976620,
+          "elapsed_ms": 17219,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 7,
+          "started_ms": 1796717976620,
+          "elapsed_ms": 17277,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 8,
+          "started_ms": 1796717976620,
+          "elapsed_ms": 17230,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 9,
+          "started_ms": 1796717976621,
+          "elapsed_ms": 17262,
+          "action_started_ms": null,
+          "action_ms": null,
+          "result": "failed",
+          "reason": "page.waitForFunction: Timeout 17000ms exceeded.",
+          "visible": "unknown",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        }
+      ],
+      "fresh_release_1": [
+        {
+          "module": "structure",
+          "actor": 0,
+          "started_ms": 1796718743988,
+          "elapsed_ms": 3592,
+          "action_started_ms": 1796718745991,
+          "action_ms": 1588,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        }
+      ],
+      "fresh_release_10": [
+        {
+          "module": "structure",
+          "actor": 0,
+          "started_ms": 1796718752335,
+          "elapsed_ms": 6622,
+          "action_started_ms": 1796718756088,
+          "action_ms": 2868,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 1,
+          "started_ms": 1796718752337,
+          "elapsed_ms": 6501,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2748,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 2,
+          "started_ms": 1796718752337,
+          "elapsed_ms": 6719,
+          "action_started_ms": 1796718756086,
+          "action_ms": 2969,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 3,
+          "started_ms": 1796718752337,
+          "elapsed_ms": 6237,
+          "action_started_ms": 1796718756088,
+          "action_ms": 2485,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 4,
+          "started_ms": 1796718752338,
+          "elapsed_ms": 6178,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2427,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 5,
+          "started_ms": 1796718752338,
+          "elapsed_ms": 6724,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2972,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 6,
+          "started_ms": 1796718752338,
+          "elapsed_ms": 6669,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2918,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 7,
+          "started_ms": 1796718752339,
+          "elapsed_ms": 6479,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2729,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 8,
+          "started_ms": 1796718752339,
+          "elapsed_ms": 6592,
+          "action_started_ms": 1796718756090,
+          "action_ms": 2841,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        },
+        {
+          "module": "structure",
+          "actor": 9,
+          "started_ms": 1796718752339,
+          "elapsed_ms": 6451,
+          "action_started_ms": 1796718756089,
+          "action_ms": 2701,
+          "result": "ready",
+          "reason": null,
+          "visible": "edited and SMILES read back from real canvas",
+          "counts": {},
+          "api_statuses": [
+            {
+              "path": "/api/v1/auth/session",
+              "status": 200,
+              "responses": 1
+            },
+            {
+              "path": "/api/v1/structure/standardize-smiles",
+              "status": 200,
+              "responses": 1
+            }
+          ]
+        }
+      ]
+    },
+    "observed_editor_error_workspace_calibration": "结构编辑器运行失败：TypeError: Cannot read properties of null (reading 'useMemo')",
+    "build_profile": "Workspace bundle used pre-existing local SDK runtime. Fresh bundle: git archive dd846b9 into empty directory, Node 22, npm ci --offline, package patch verification (17 SDK assets and 4 versioned patches), npm run build with native react engine and same-source backend contracts. Browser sessions recreated after artifact changes.",
+    "harness_sha256": "691bdd35bb96fd95b373f2e5e5a2e7d8741b9c4d2be64cf9f343e7cacd647099",
+    "calibration_note": "An earlier one-user infrastructure probe used a broken Chrome localhost proxy bypass and yielded ERR_PROXY_CONNECTION_FAILED before receiving the app. Excluded as a setup error. The calibrated browser forces localhost to loopback and blocks external hostname lookup.",
+    "fresh_guest_diagnostic": {
+      "backend": "stubbed guest identity and off-network API; only for debugging native editor artifact, excluded from capacity counts",
+      "native_editor_ready": true,
+      "input": "CCO",
+      "confirmed_generated_smiles": "CCO"
+    },
+    "summary": {
+      "workspace_cached_1": {
+        "database": {
+          "planned": 1,
+          "full": 0,
+          "partial": 1,
+          "failed": 0,
+          "observed_action_p95_ms": 597,
+          "trusted_action_dispatch_barrier_release_spread_ms": 0,
+          "action_timing_includes_partial": true
+        },
+        "knowledge": {
+          "planned": 1,
+          "full": 1,
+          "partial": 0,
+          "failed": 0,
+          "observed_action_p95_ms": 436,
+          "trusted_action_dispatch_barrier_release_spread_ms": 0,
+          "action_timing_includes_partial": false
+        },
+        "overview": {
+          "planned": 1,
+          "full": 0,
+          "partial": 1,
+          "failed": 0,
+          "observed_action_p95_ms": 1072,
+          "trusted_action_dispatch_barrier_release_spread_ms": 0,
+          "action_timing_includes_partial": true
+        },
+        "structure": {
+          "planned": 1,
+          "full": 0,
+          "partial": 0,
+          "failed": 1,
+          "observed_action_p95_ms": null,
+          "trusted_action_dispatch_barrier_release_spread_ms": null,
+          "action_timing_includes_partial": false
+        }
+      },
+      "workspace_cached_10": {
+        "database": {
+          "planned": 10,
+          "full": 0,
+          "partial": 10,
+          "failed": 0,
+          "observed_action_p95_ms": 5427,
+          "trusted_action_dispatch_barrier_release_spread_ms": 3,
+          "action_timing_includes_partial": true
+        },
+        "knowledge": {
+          "planned": 10,
+          "full": 10,
+          "partial": 0,
+          "failed": 0,
+          "observed_action_p95_ms": 2288,
+          "trusted_action_dispatch_barrier_release_spread_ms": 6,
+          "action_timing_includes_partial": false
+        },
+        "overview": {
+          "planned": 10,
+          "full": 0,
+          "partial": 10,
+          "failed": 0,
+          "observed_action_p95_ms": 12000,
+          "trusted_action_dispatch_barrier_release_spread_ms": 24,
+          "action_timing_includes_partial": true
+        },
+        "structure": {
+          "planned": 10,
+          "full": 0,
+          "partial": 0,
+          "failed": 10,
+          "observed_action_p95_ms": null,
+          "trusted_action_dispatch_barrier_release_spread_ms": null,
+          "action_timing_includes_partial": false
+        }
+      },
+      "fresh_release_1": {
+        "structure": {
+          "planned": 1,
+          "full": 1,
+          "partial": 0,
+          "failed": 0,
+          "observed_action_p95_ms": 1588,
+          "trusted_action_dispatch_barrier_release_spread_ms": 0,
+          "action_timing_includes_partial": false
+        }
+      },
+      "fresh_release_10": {
+        "structure": {
+          "planned": 10,
+          "full": 10,
+          "partial": 0,
+          "failed": 0,
+          "observed_action_p95_ms": 2972,
+          "trusted_action_dispatch_barrier_release_spread_ms": 4,
+          "action_timing_includes_partial": false
+        }
+      }
+    },
+    "editor_conclusion": "A self-consistent previously cached native runtime failed on one and ten browsers before input. Using fresh locked production build, real members could edit CCO, obtain HTTP 200 from structure/standardize-smiles and read CCO back from their own native editor (1/1, 10/10)."
+  },
+  "raw_evidence_local": "/data/lzq/nexpoly-platform-admission-YW4EJn5x"
+}

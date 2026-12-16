@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from app.services.entitlement_sync import entitled_sync
-
-from time import perf_counter
+from contextlib import nullcontext
+from time import monotonic, perf_counter
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
@@ -20,7 +19,9 @@ from app.models import (
     StructureImageRecognitionResponse,
 )
 from app.postgres_database import PostgresUnavailableError
+from app.routers.predict import predict_for_request, prepare_prediction
 from app.services.aggregator import load_polymer_result_postgres, load_polymer_results_postgres
+from app.services.entitlement_sync import entitled_sync
 from app.services.gpu_runtime_registry import (
     GpuQueueFullError,
     GpuQueueStoppedError,
@@ -88,14 +89,22 @@ def _run_ocsr_inference(app, image_bytes: bytes, content_type: str | None):
     return result
 
 
+def prepare_property_query(request: Request, arguments):
+    if arguments["request_body"].match_mode != "property":
+        return nullcontext()
+    return prepare_prediction(request, arguments)
+
+
 @router.post("/query/smiles", response_model=SmilesQueryResponse)
-@entitled_sync("query")
+@entitled_sync("query", prepare=prepare_property_query)
 async def query_smiles(request_body: SmilesQueryRequest, request: Request) -> SmilesQueryResponse:
-    return await run_in_threadpool(_query_smiles_sync, request_body, request.app)
+    return await run_in_threadpool(_query_smiles_sync, request_body, request)
 
 
-def _query_smiles_sync(request_body: SmilesQueryRequest, app) -> SmilesQueryResponse:
-    started_at = perf_counter()
+def _query_smiles_sync(request_body: SmilesQueryRequest, request: Request) -> SmilesQueryResponse:
+    slot = getattr(request.state, "prediction_slot", None)
+    started_at = slot.submitted if slot is not None else monotonic()
+    app = request.app
     settings = app.state.settings
     predicted_property_name: str | None = None
     predicted_property_value: float | None = None
@@ -105,6 +114,18 @@ def _query_smiles_sync(request_body: SmilesQueryRequest, app) -> SmilesQueryResp
         raise HTTPException(status_code=503, detail=POSTGRES_ONLY_DETAIL)
 
     try:
+        if request_body.match_mode == "property":
+            if request_body.property_name is None:
+                raise HTTPException(status_code=422, detail="property_name is required for property match mode")
+            if not settings.model_enabled:
+                raise HTTPException(status_code=503, detail="prediction service is disabled")
+            # Compute and meter before borrowing the search connection. Reuse the
+            # caller's ticket rather than entering the same owner's queue again.
+            if slot is not None:
+                predicted_property_value = predict_for_request(
+                    request, request_body.smiles, [request_body.property_name],
+                )[request_body.property_name]
+
         with app.state.postgres_connection_factory(settings.app_postgres_dsn) as connection:
             if request_body.match_mode == "structure":
                 rows_with_scores = similarity_search_postgres(
@@ -114,9 +135,7 @@ def _query_smiles_sync(request_body: SmilesQueryRequest, app) -> SmilesQueryResp
                     top_k=request_body.top_k,
                     index=app.state.structure_similarity_index,
                 )
-            elif request_body.property_name is not None:
-                if not settings.model_enabled:
-                    raise HTTPException(status_code=503, detail="prediction service is disabled")
+            else:
                 predicted_property_value, predicted_property_unit, rows_with_scores = property_similarity_search_postgres(
                     connection,
                     request_body.smiles,
@@ -124,10 +143,9 @@ def _query_smiles_sync(request_body: SmilesQueryRequest, app) -> SmilesQueryResp
                     model_dir=settings.model_dir_path,
                     similarity_threshold=request_body.similarity_threshold,
                     top_k=request_body.top_k,
+                    target_value=predicted_property_value,
                 )
                 predicted_property_name = request_body.property_name
-            else:
-                raise HTTPException(status_code=422, detail="property_name is required for property match mode")
 
             polymer_rows = [row for row, _ in rows_with_scores]
             scores = {int(row["polymer_id"]): score for row, score in rows_with_scores}
@@ -147,7 +165,7 @@ def _query_smiles_sync(request_body: SmilesQueryRequest, app) -> SmilesQueryResp
     except ModelArtifactError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    elapsed_ms = (perf_counter() - started_at) * 1000
+    elapsed_ms = (monotonic() - started_at) * 1000
     return SmilesQueryResponse(
         match_type=request_body.match_mode,
         query_time_ms=elapsed_ms,

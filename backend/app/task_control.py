@@ -10,6 +10,7 @@ from typing import Callable
 from fastapi import HTTPException
 
 from app.auth.context import SYSTEM_USER_ID, current_identity, current_owner_id, database_settings
+from app.services.prediction_workers import execution_slots
 from app.task_observability import TaskExecutionContext, log_task_event
 
 _lock = Lock()
@@ -17,7 +18,7 @@ _users: Counter[tuple[str, str]] = Counter()
 _global: Counter[str] = Counter()
 _start_checker: Callable[[str], bool] | None = None
 # GPU physical/global admission is still owned by GpuRuntimeRegistry/Broker.
-_limits = {"online": 2, "ai": 2, "preflight": 2, "cpu": 2, "reverse": 2, "backend_gpu": 9}
+_limits = {"online": 2, "ai": 2, "preflight": 2, "cpu": execution_slots(), "reverse": 2, "backend_gpu": 9}
 
 
 def configure_task_control(start_checker: Callable[[str], bool]) -> None:
@@ -85,6 +86,22 @@ def authorize_memory_start(owner_user_id: str) -> bool:
     if _start_checker is None:
         raise RuntimeError("execution authorization is not configured")
     return bool(_start_checker(owner_user_id))
+
+
+def authorize_prediction_start(owner_user_id: str) -> bool:
+    settings = database_settings()
+    if settings is None:
+        return authorize_memory_start(owner_user_id)
+    from app.auth.service import AuthService
+    from task_usage.entitlements import EntitlementPolicyError
+    try:
+        return AuthService(settings).authorize_prediction_start(owner_user_id)
+    except (EntitlementPolicyError, ValueError) as exc:
+        # The catalog leader can see a schema ValueError directly, while
+        # followers see EntitlementPolicyError. Both fail before any numeric
+        # call. Only this read-only check has a known non-execution outcome.
+        raise HTTPException(503, {"code": "prediction_authorization_unavailable",
+                                  "message": "暂时无法核验预测权限，请稍后重试。"}) from exc
 
 
 _START_TARGETS = {

@@ -69,6 +69,53 @@ function setup(check?: () => Promise<void | boolean>) {
 }
 
 describe("serial module transition", () => {
+  it("leaves a newly selected external control focused when the prepared navigation finishes", () => {
+    const h = setup();
+    render(<><button>assistant</button><button>account</button></>);
+    const trigger = screen.getByRole("button", {name:"assistant"});
+    const account = screen.getByRole("button", {name:"account"});
+    trigger.focus();
+    h.go("b", {hasPreparedView:() => true, focusTrigger:trigger});
+    end();
+    account.focus();
+    end();
+    expect(document.activeElement).toBe(account);
+  });
+
+  it("reveals a prepared view at route commit while keeping it inert through both fades", () => {
+    const h = setup();
+    const content = screen.getByTestId("content");
+    h.go("b", { hasPreparedView: () => true });
+    expect(h.control.phase).toBe("exiting");
+    expect(animations[0].options.duration).toBe(200);
+    end();
+    expect(content.dataset.module).toBe("b");
+    expect(h.control.phase).toBe("entering");
+    expect(content.hasAttribute("inert")).toBe(true);
+    expect(animations[1].options.duration).toBe(200);
+    end();
+    expect(h.control.phase).toBe("idle");
+    expect(content.hasAttribute("inert")).toBe(false);
+  });
+
+  it("prepares only after guard approval and discards an abandoned preparation", async () => {
+    let resolve!: (allowed: boolean) => void;
+    const h = setup(() => new Promise<boolean>(done => { resolve = done; }));
+    const discard = vi.fn();
+    const prepare = vi.fn(() => discard);
+    h.go("b", {prepare, kind: "command"});
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () => resolve(false));
+    expect(prepare).not.toHaveBeenCalled();
+    h.go("b", {prepare, kind: "command"});
+    await act(async () => resolve(true));
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(h.committed).not.toHaveBeenCalled();
+    act(() => h.control.cancel());
+    expect(discard).toHaveBeenCalledOnce();
+    expect(h.committed).not.toHaveBeenCalled();
+  });
+
   it("keeps the old route for 400ms, paints a 200ms blank, then fades the new page from zero for 400ms", () => {
     const h = setup();
     const content = screen.getByTestId("content");

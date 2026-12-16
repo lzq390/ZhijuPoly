@@ -22,7 +22,8 @@ class CleanupUnavailable(ValueError):
 
 def cold_owner(ws, require_low, *, reclaim_stopped=False):
     registry = ws.registry
-    if registry.data["format"] != 5 or not ws.nfs or not (
+    direct = registry.data["format"] == 7 and ws.direct
+    if not (direct or (registry.data["format"] == 5 and ws.nfs)) or not (
         (ws.env == "dev-m1" and ws.user in manager.PILOT_USERS)
         or (ws.env == manager.DEPLOY_ENV and ws.env + "/" + ws.user in registry.quota_keys())
     ):
@@ -35,10 +36,14 @@ def cold_owner(ws, require_low, *, reclaim_stopped=False):
                 or not ws.remove_pair(only_stopped_backend=True)):
             raise CleanupUnavailable("Recycle the selected workspace before offline file recovery")
     policy = ws.quota_status()
-    aliases = manager.docker("volume", "ls", "-q", "--filter",
-                             "label=org.nexpoly.m5.filesystem-uuid=" + policy["filesystem_uuid"]).splitlines()
-    if ws.volume not in aliases or any(manager.docker("ps", "-aq", "--filter", "volume=" + alias) for alias in aliases):
-        raise ValueError("Offline recovery requires a registered workspace volume with no attached containers")
+    if direct:
+        if manager.pilot_module("quota_direct").has_consumers([ws.direct], manager.docker):
+            raise ValueError("Direct workspace has an attached container")
+    else:
+        aliases = manager.docker("volume", "ls", "-q", "--filter",
+                                 "label=org.nexpoly.m5.filesystem-uuid=" + policy["filesystem_uuid"]).splitlines()
+        if ws.volume not in aliases or any(manager.docker("ps", "-aq", "--filter", "volume=" + alias) for alias in aliases):
+            raise ValueError("Offline recovery requires a registered workspace volume with no attached containers")
     if require_low and registry.disk_watermark()["state"] != "low":
         raise CleanupUnavailable("Offline cleanup is available only during verified low disk space")
     return {"environment": ws.env, "user_id": ws.user, "uid": ws.row["uid"], "workspace": ws.row["id"],
@@ -46,18 +51,18 @@ def cold_owner(ws, require_low, *, reclaim_stopped=False):
 
 
 def helper_command(ws, writable, entrypoint, args, *, name=None):
-    nfs = manager.pilot_module("quota_nfs")
-    client = Path(nfs.__file__).with_name("offline_file.py").read_text()
+    provider = manager.pilot_module("quota_nfs" if ws.nfs else "quota_direct")
+    client = Path(provider.__file__).with_name("offline_file.py").read_text()
     # Run the normal live-mount attestation in the same unprivileged process that
     # reads the file. Keep request data in argv, outside the helper program.
-    program = ("import sys\nrequest = sys.argv.pop()\n" + nfs.CLIENT_CHECK + "\n" + client
+    program = ("import sys\nrequest = sys.argv.pop()\n" + provider.CLIENT_CHECK + "\n" + client
                + "\n" + entrypoint)
     naming = ["--name", name] if name else []
     return ["docker", "run", *naming, "--rm", "--pull=never", "--read-only", "--cap-drop=ALL",
                "--security-opt=no-new-privileges", "--network=none", "--log-driver=none",
                "--memory=96m", "--cpus=0.5", "--pids-limit=32", "--user", ws.identity,
                *ws.label_flags("volume-check"), "--mount", ws.data_mount("/data") + ("" if writable else ",readonly"),
-               manager.PYTHON, "python", "-ISB", "-c", program, *nfs.client_args(ws.nfs, ws.quota_binding, "/data"),
+               manager.PYTHON, "python", "-ISB", "-c", program, *provider.client_args(ws.nfs or ws.direct, ws.quota_binding, "/data"),
                json.dumps(args)]
 
 

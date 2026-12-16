@@ -67,6 +67,37 @@ describe("personal overview task aggregation", () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
+  it("uses aggregate first pages once and reads only outstanding pages", async () => {
+    const fetch = transport((source, url) => {
+      expect(source).toBe("polymerizationBatch");
+      expect(url.searchParams.get("offset")).toBe("1");
+      return page(source, [task(source, "batch-next")], { total: 2, next_offset: null });
+    });
+    const sources = await fetchOverviewTasks(undefined, {
+      monomerMd: page("monomerMd", [task("monomerMd")]), monomerDft: null, polymerMd: page("polymerMd"),
+      polymerizationBatch: page("polymerizationBatch", [task("polymerizationBatch", "first")], { total: 2, next_offset: 1 })
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sources.map(source => source.status)).toEqual(["ready", "unavailable", "ready", "ready"]);
+    expect(sources[3].tasks.map(item => item.jobId)).toEqual(["first", "batch-next"]);
+  });
+
+  it("continues polymer MD pagination with display-only fields", async () => {
+    const fetch = transport((source, url) => {
+      expect(source).toBe("polymerMd");
+      expect(url.searchParams.get("view")).toBe("overview");
+      expect(url.searchParams.get("page")).toBe("2");
+      return page(source, [task(source, "older")], { total: 2, page: 2, page_size: 1 });
+    });
+    const sources = await fetchOverviewTasks(undefined, {
+      monomerMd: page("monomerMd"), monomerDft: page("monomerDft"), polymerizationBatch: page("polymerizationBatch"),
+      polymerMd: page("polymerMd", [task("polymerMd", "recent")], { total: 2, page: 1, page_size: 1 })
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sources[2].status).toBe("ready");
+    expect(sources[2].tasks.map(item => item.jobId)).toEqual(["recent", "older"]);
+  });
+
   it("starts all four independent sources concurrently", async () => {
     const pending: Array<() => void> = [];
     transport(source => new Promise(resolve => pending.push(() => resolve(page(source)))));
@@ -283,6 +314,11 @@ describe("personal overview task aggregation", () => {
       return page(source);
     });
     await expect(fetchOverviewTasks()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("propagates revocation from a task page instead of returning partial private rows", async () => {
+    transport(source => source === "polymerMd" ? json({ detail: { code: "membership_required" } }, 403) : page(source));
+    await expect(fetchOverviewTasks()).rejects.toMatchObject({ status: 403, code: "membership_required" });
   });
 
   it("makes no requests when the caller has already cancelled", async () => {

@@ -34,6 +34,7 @@ export type AppShellModuleItem = {
   icon: ReactNode;
   isActive: boolean;
   onClick: () => void;
+  onActivate?: (trigger: HTMLElement) => void;
 };
 
 export type AppShellModuleGroup = {
@@ -353,7 +354,11 @@ function SidebarModuleButton({
       aria-current={item.isActive ? "page" : undefined}
       title={item.description}
       className="np-sidebar-module"
-      onClick={() => onNavigate(item.onClick, { id: item.id, label: item.label })}
+      onClick={event => {
+        const trigger = event.currentTarget;
+        const activate = item.onActivate;
+        onNavigate(event.isTrusted && activate ? () => activate(trigger) : item.onClick, { id: item.id, label: item.label });
+      }}
     >
       <span className="np-sidebar-module__icon" aria-hidden="true">
         {pending && showPending ? <LoaderCircle className="np-sidebar-pending-spinner" /> : item.icon}

@@ -10,10 +10,14 @@
   // Preserve the parent associated with this page, scoped to its history entry.
   const savedParent = page && history.state?.npPage === page && history.state.npParent;
   const parentOrigin = savedParent || (document.referrer ? new URL(document.referrer).origin : null);
+  const phasedEntry = document.currentScript?.dataset.npPhasedEntry === "1";
+  let entry;
+  const retiredEntries = new Set();
   let expired = false;
   function expire() {
     if (expired) return;
     expired = true;
+    entry?.controller?.abort();
     document.documentElement.style.visibility = "hidden";
     if (parentOrigin && parent !== window) {
       parent.postMessage({ type: "nexpoly:openscience:expired", page_context: page }, parentOrigin);
@@ -106,16 +110,83 @@
   let timer;
   let counter = 0;
   let parentNonce = "";
+  let freshEntry = false;
+  let returnHome = false;
   function arm() {
     clearTimeout(timer);
     timer = setTimeout(expire, Math.max(0, deadline - performance.now()));
+  }
+  function acknowledge(nonce, home, validUntil) {
+    if (home && location.pathname !== "/") {
+      history.replaceState(history.state, "", "/");
+      window.dispatchEvent(new PopStateEvent("popstate", {state: history.state}));
+    }
+    parent.postMessage({ type: "nexpoly:openscience:verified", page_context: page, nonce,
+      ...(phasedEntry && {phased_entry_check:true}),
+      ...(validUntil !== undefined && {valid_until_ms:validUntil}) }, parentOrigin);
+  }
+  function discardEntry(state) {
+    if (!entry) return;
+    entry.controller?.abort();
+    if (state === "cancelled") retireEntry(entry.nonce);
+    entry = {nonce:entry.nonce,state};
+  }
+  function retireEntry(nonce) {
+    retiredEntries.add(nonce);
+    if (retiredEntries.size > 64) retiredEntries.delete(retiredEntries.values().next().value);
+  }
+  function finishEntry(attempt) {
+    if (expired || document.hidden || entry !== attempt || !attempt.commit || attempt.state !== "ready") return;
+    const remaining = Math.min(attempt.until - Date.now(), attempt.monoUntil - performance.now());
+    if (!(remaining > 0)) {
+      // The speculative check failed or expired before use. Commit gets its own fresh attempt.
+      if (attempt.startedOnCommit) return expire();
+      return startEntry(attempt.nonce, true, attempt.home);
+    }
+    deadline = performance.now() + Math.min(20000, remaining);
+    arm();
+    attempt.state = "consumed";
+    retireEntry(attempt.nonce);
+    document.documentElement.style.visibility = "";
+    acknowledge(attempt.nonce, attempt.home, Math.floor(Math.min(attempt.until, Date.now()+remaining)));
+  }
+  async function startEntry(nonce, commit, home) {
+    if (entry?.nonce !== nonce) discardEntry("cancelled");
+    else entry.controller?.abort();
+    parentNonce = "";
+    freshEntry = false;
+    returnHome = false;
+    const controller = new AbortController();
+    const attempt = entry = {nonce,controller,commit,home,startedOnCommit:commit,state:"checking",until:0,monoUntil:0};
+    const timeout = setTimeout(() => controller.abort(),3000);
+    try {
+      const response = await nativeFetch("/_nexpoly/status", {
+        headers:{"X-Nexpoly-Page":page, "X-Nexpoly-Entry-Check":"1"},
+        credentials:"same-origin", cache:"no-store", signal:controller.signal,
+      });
+      if (expired || entry !== attempt) return;
+      if ([401,403].includes(response.status)) return expire();
+      if (response.ok) {
+        const grant = await response.json();
+        if (expired || entry !== attempt) return;
+        if (grant.authorized === false) return expire();
+        if (grant.authorized === true && Number.isFinite(grant.valid_until_ms)) {
+          attempt.until = Math.min(Date.now()+20000, grant.valid_until_ms);
+          attempt.monoUntil = performance.now() + attempt.until - Date.now();
+        }
+      }
+    } catch { /* Commit may retry a failed prepare exactly once. */ }
+    finally { clearTimeout(timeout); }
+    attempt.state = "ready";
+    finishEntry(attempt);
   }
   const check = async () => {
     if (expired) return;
     const id = ++counter;
     try {
       const response = await nativeFetch("/_nexpoly/status", {
-        headers: { "X-Nexpoly-Page": page }, cache: "no-store", credentials: "same-origin",
+        headers: { "X-Nexpoly-Page": page, ...(freshEntry && { "X-Nexpoly-Entry-Check": "1" }) },
+        cache: "no-store", credentials: "same-origin",
         signal: AbortSignal.timeout(3000),
       });
       if (expired || id !== counter) return;
@@ -128,11 +199,13 @@
           if (remaining <= 0) return expire();
           deadline = performance.now() + Math.min(20000, remaining);
           arm();
-          if (!document.hidden) {
+          if (!document.hidden && !(entry?.commit && ["checking","ready"].includes(entry.state))) {
             document.documentElement.style.visibility = "";
             if (parentNonce && parentOrigin && parent !== window) {
-              parent.postMessage({ type: "nexpoly:openscience:verified", page_context: page, nonce: parentNonce }, parentOrigin);
+              acknowledge(parentNonce, returnHome);
+              returnHome = false;
               parentNonce = "";
+              freshEntry = false;
             }
           }
         }
@@ -141,13 +214,55 @@
   };
   function conceal() {
     ++counter;
+    if (entry?.state === "consumed") entry.focusUsed = true;
+    if (entry && !["cancelled","consumed"].includes(entry.state)) discardEntry("stale");
     document.documentElement.style.visibility = "hidden";
   }
   window.addEventListener("message", event => {
     const data = event.data;
-    if (event.source !== parent || event.origin !== parentOrigin || data?.type !== "nexpoly:openscience:recheck" ||
-        data.page_context !== page || typeof data.nonce !== "string") return;
+    if (expired || event.source !== parent || event.origin !== parentOrigin || data?.page_context !== page ||
+        typeof data.nonce !== "string" || !data.nonce) return;
+    if (phasedEntry) {
+      if (data.type === "nexpoly:openscience:focus-editor") {
+        if (document.hidden || location.pathname !== "/" || entry?.nonce !== data.nonce || entry.state !== "consumed" ||
+            !entry.home || entry.focusUsed || performance.now() >= entry.monoUntil || Date.now() >= entry.until) return;
+        entry.focusUsed = true;
+        const editor = document.querySelector('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');
+        if (!editor || (document.activeElement && document.activeElement !== document.body && document.activeElement !== editor) ||
+            editor.closest('[hidden],[inert],[aria-disabled="true"]') ||
+            Array.from(document.querySelectorAll('dialog[open],[role="dialog"]')).some(d => d.getClientRects().length)) return;
+        const rect = editor.getBoundingClientRect();
+        if (rect.width && rect.height && editor.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+          editor.focus({preventScroll:true});
+        }
+        return;
+      }
+      if (data.type === "nexpoly:openscience:cancel-entry") {
+        retireEntry(data.nonce);
+        if (entry?.nonce === data.nonce) discardEntry("cancelled");
+        return;
+      }
+      if (data.type === "nexpoly:openscience:prepare-entry") {
+        if (!document.hidden && !retiredEntries.has(data.nonce) && entry?.nonce !== data.nonce) void startEntry(data.nonce, false, false);
+        return;
+      }
+      if (data.type === "nexpoly:openscience:commit-entry") {
+        if (document.hidden || retiredEntries.has(data.nonce)) return;
+        if (entry?.nonce !== data.nonce || entry.state === "stale") {
+          void startEntry(data.nonce, true, data.returnHome === true);
+        } else if (entry.nonce === data.nonce && ["checking","ready"].includes(entry.state)) {
+          entry.commit = true;
+          entry.home = data.returnHome === true;
+          finishEntry(entry);
+        }
+        return;
+      }
+    }
+    if (data.type !== "nexpoly:openscience:recheck") return;
+    discardEntry("cancelled");
     parentNonce = data.nonce;
+    freshEntry = data.freshAuthorization === true;
+    returnHome = data.returnHome === true;
     void check();
   });
   window.addEventListener("pagehide", conceal);

@@ -1,4 +1,4 @@
-"""Lease kernel allocation gates on the two claimed deploy-m6 source volumes."""
+"""Lease kernel allocation gates on the claimed deploy-m6 source volumes."""
 
 import argparse
 import ctypes
@@ -39,19 +39,19 @@ def owners(claim):
     if (
         spec["environment"] != "deploy-m6"
         or actual != claim
-        or set(rows) != {"a", "b"}
+        or set(rows) != set(claim["filesystem_uuids"])
         or any(
             quota._identity(row)["environment"] != "deploy-m6" for row in rows.values()
         )
-        or len({rows[r]["uid"] for r in rows}) != 2
+        or len({row["uid"] for row in rows.values()}) != len(rows)
     ):
-        raise ValueError("Candidate gate requires the two claimed deploy-m6 owners")
+        raise ValueError("Candidate gate requires every claimed deploy-m6 owner")
     return rows
 
 
-def volume(role, owner, wanted_uuid, enable=False):
+def volume(role, owner, wanted_uuid, enable=False, probed=None):
     mount = Path(quota_nfs.GUEST_ROOT) / ("src-" + role)
-    node, fs = quota._filesystem(mount, quota._identity(owner), "src")
+    node, fs = quota._filesystem(mount, quota._identity(owner), "src", probed=probed)
     expected = Path("/dev/disk/by-id/virtio-m5-" + role)
     q = quota._on_device(node, owner, fs)
     if (
@@ -94,9 +94,20 @@ def volume(role, owner, wanted_uuid, enable=False):
 def apply(claim, mode, *, enable=False):
     rows = owners(claim)
     confirmed, errors = {}, {}
+    probed = None
+    if len(rows) in (6, 11, 21) and mode in ("inspect", "open"):
+        # blkid performs the same uncached per-device probes, without a guest
+        # process launch for each disk. Always close disks independently.
+        try:
+            devices = [(Path("/dev/disk/by-id") / ("virtio-m5-" + role)).resolve(strict=True) for role in rows]
+            probed = quota.probe_devices(devices)
+        except kernel.VOLUME_ERRORS as exc:
+            if mode == "open":
+                apply(claim, "block", enable=enable)
+            return {"workspaces": {}, "errors": dict.fromkeys(rows, type(exc).__name__)}
     for role, owner in rows.items():
         try:
-            node, row = volume(role, owner, claim["filesystem_uuids"][role], enable)
+            node, row = volume(role, owner, claim["filesystem_uuids"][role], enable, probed)
             if mode != "inspect":
                 kernel.set_group_gate(node, row, mode)
             confirmed[role] = row

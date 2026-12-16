@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import hmac
 from importlib.util import module_from_spec, spec_from_file_location
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 
@@ -38,11 +39,18 @@ CONTROL = "/run/nexpoly-m1-control"
 BACKEND_MEMORY_MIB = 2048
 FIXTURE_MEMORY_MIB = 96
 PAIR_MEMORY_MIB = BACKEND_MEMORY_MIB + FIXTURE_MEMORY_MIB
+# Local twenty-owner interactive station. The observed cold backend high-water mark
+# was 262 MiB; allow 768 MiB for growth and retain the network companion's limit.
+INTERACTIVE_BACKEND_MEMORY_MIB = 768
 VOLUME_RESERVE_MIB = 2048
+TEN_SPLIT_COLD = "OPENSCIENCE_M6_TEN_SPLIT_COLD"
+TEN_COLD_DOCKER_RESERVE_MIB = 1024
 QUOTA_BACKEND = "ext4-user-quota"
 NFS_BACKEND = "nfs-ext4-user-quota"
+DIRECT_BACKEND = "direct-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
+CANDIDATE_ROLES = "abcdefghijklmnopqrstu"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
                                   "offline-file", "abandon-pending-input"})
@@ -53,6 +61,11 @@ M3_MOUNTS = {"backend": "/m3-code", "fixture": "/m3-model.py"}
 DEFAULT_READY_SECONDS = 30
 DEFAULT_CAPACITY = {"workspace_memory_mib": 2 * PAIR_MEMORY_MIB, "host_memory_floor_mib": 16384,
                     "volume_free_floor_mib": 32768}
+# Ten active test owners share the host with the retained two-owner deployment.
+TEN_CAPACITY = {"workspace_memory_mib": 10 * PAIR_MEMORY_MIB,
+                "host_memory_floor_mib": DEFAULT_CAPACITY["host_memory_floor_mib"] + 2 * PAIR_MEMORY_MIB,
+                "volume_free_floor_mib": DEFAULT_CAPACITY["volume_free_floor_mib"] + 2 * VOLUME_RESERVE_MIB}
+TWENTY_CAPACITY = {**TEN_CAPACITY, "workspace_memory_mib": 20 * (INTERACTIVE_BACKEND_MEMORY_MIB + FIXTURE_MEMORY_MIB)}
 RUNTIME = ["--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--log-opt", "max-size=2m", "--log-opt", "max-file=1"]
 ENV = {"HOME": "/openscience/home", "XDG_CONFIG_HOME": "/openscience/config", "XDG_STATE_HOME": "/openscience/state",
@@ -116,14 +129,18 @@ sys.exit(0 if reply.status == 200 and json.loads(reply.read(4096)).get("healthy"
 """
 QUOTA_HEALTH_CMD = "exec python3 -ISB -c " + shlex.quote(QUOTA_HEALTH) + " >/dev/null 2>&1"
 READY = """
+_mark = globals().get("_resident_phase", lambda name: None)
+_mark("import_http")
 import json, sys, time, urllib.error, urllib.request
 from pathlib import Path
+_mark("credential")
 token = Path('/run/nexpoly-m1/token').read_text().strip()
 deadline = time.monotonic() + int(sys.argv[1])
 last = 'no response'
 while time.monotonic() < deadline:
     try:
         for path,key in [('/global/health', 'healthy'), ('/project/current','id')]:
+            _mark("health" if path == "/global/health" else "project")
             req = urllib.request.Request('http://127.0.0.1:4096' + path, headers={'Authorization':'Bearer ' + token})
             with urllib.request.urlopen(req, timeout=2) as response:
                 if not json.load(response).get(key):
@@ -131,6 +148,7 @@ while time.monotonic() < deadline:
         break
     except (ValueError, OSError) as error:
         last = path + ' ' + ('HTTP ' + str(error.code) if isinstance(error, urllib.error.HTTPError) else type(error).__name__)
+        _mark("retry_wait")
         time.sleep(0.15)
 else:
     raise SystemExit('workspace readiness timed out: ' + last)
@@ -158,7 +176,7 @@ class StorageUnattested(Problem):
     """A residual pair was retained because its owner's storage could not be attested."""
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=8)
 def pilot_module(name):
     # The offline guest may stage modules beside the supervisor instead of the repository layout.
     here = Path(__file__).resolve()
@@ -187,8 +205,9 @@ def account_uuid(user):
 
 
 def validate_candidate_owners(owners):
-    if not isinstance(owners, dict) or set(owners) != {"a", "b"}:
-        raise Problem("Expected two deployment storage owners")
+    if (not isinstance(owners, dict) or not (2 <= len(owners) <= 11 or len(owners) == 21)
+            or set(owners) != set(CANDIDATE_ROLES[:len(owners)])):
+        raise Problem("Expected consecutive deployment storage slots beginning with a and b")
     fields = {"environment", "user_id", "workspace", "uid", "gid"}
     for owner in owners.values():
         if (not isinstance(owner, dict) or set(owner) != fields or owner["environment"] != DEPLOY_ENV
@@ -197,7 +216,7 @@ def validate_candidate_owners(owners):
                 or type(owner["uid"]) is not int or not 210000 <= owner["uid"] < 100210000
                 or type(owner["gid"]) is not int or owner["uid"] != owner["gid"]):
             raise Problem("Invalid deployment storage owner")
-    if any(len({owner[field] for owner in owners.values()}) != 2 for field in ("user_id", "uid", "workspace")):
+    if any(len({owner[field] for owner in owners.values()}) != len(owners) for field in ("user_id", "uid", "workspace")):
         raise Problem("Deployment owners must have distinct accounts, UIDs and workspaces")
     return owners
 
@@ -206,10 +225,10 @@ def candidate_roster(owners, members):
     # The platform authority and the quota provisioner must agree before any volume is claimed.
     validate_candidate_owners(owners)
     if (not isinstance(members, dict) or members.get("environment") != DEPLOY_ENV
-            or not isinstance(members.get("members"), list) or len(members["members"]) != 2
+            or not isinstance(members.get("members"), list)
             or any(not isinstance(m, dict) or not account_uuid(m.get("user_id"))
                    or m["user_id"] != m.get("workspace_user_id") for m in members["members"])
-            or [m["user_id"] for m in members["members"]] != [owners[role]["user_id"] for role in "ab"]):
+            or [m["user_id"] for m in members["members"]] != [owners[role]["user_id"] for role in sorted(owners)]):
         raise Problem("Deployment membership does not match the registered storage accounts")
     return owners
 
@@ -269,6 +288,65 @@ def host_available_mib():
     return int(match[1]) // 1024
 
 
+def docker_data_root():
+    root = Path(docker("info", "--format", "{{.DockerRootDir}}"))
+    if not root.is_absolute() or not root.is_dir():
+        raise Problem("Cannot identify the local Docker data root")
+    return root
+
+
+def ten_docker_reserve_mib(docker_root, media_devices):
+    """The isolated cold/file drill has read-only instances and uses external NFS quota media."""
+    devices = set(media_devices)
+    if os.environ.get(TEN_SPLIT_COLD) != "1" or not devices:
+        return VOLUME_RESERVE_MIB
+    from openscience_m5_backup import physical_disk
+    dev = docker_root.stat().st_dev
+    root_device = f"{os.major(dev)}:{os.minor(dev)}"
+    if root_device in devices:
+        return VOLUME_RESERVE_MIB
+    root_disk, root_hardware = physical_disk(root_device)
+    for device in devices:
+        media_disk, media_hardware = physical_disk(device)
+        if root_disk["device"] == media_disk["device"] or root_hardware == media_hardware:
+            return VOLUME_RESERVE_MIB
+    return TEN_COLD_DOCKER_RESERVE_MIB
+
+
+class CandidateDisks(NamedTuple):
+    docker_mib: int
+    media_mib: int
+    docker_reserve_mib: int
+
+    def check(self, count, floor):
+        for name, free, reserve in (("Docker", self.docker_mib, self.docker_reserve_mib),
+                                    ("workspace media", self.media_mib, VOLUME_RESERVE_MIB)):
+            required = floor + count * reserve
+            if free < required:
+                raise CapacityRefusal("volume_free", f"{name} available_mib={free}, required_mib={required}")
+
+
+def check_candidate_headroom(count, capacity, media_free_mib, media_devices):
+    local_engine()
+    root = docker_data_root()
+    fs = os.statvfs(root)
+    docker_free = fs.f_bavail * fs.f_frsize // 1024**2
+    reserve = ten_docker_reserve_mib(root, media_devices) if count == 10 else VOLUME_RESERVE_MIB
+    CandidateDisks(docker_free, min(media_free_mib, default=docker_free), reserve).check(
+        count, capacity["volume_free_floor_mib"])
+    required = capacity["host_memory_floor_mib"] + capacity["workspace_memory_mib"]
+    if host_available_mib() < required:
+        raise CapacityRefusal("host_memory", f"{count}-owner preflight requires {required} MiB available")
+
+
+def check_ten_host_headroom(*media_free_mib, media_devices=()):
+    check_candidate_headroom(10, TEN_CAPACITY, media_free_mib, media_devices)
+
+
+def check_twenty_host_headroom(*media_free_mib, media_devices=()):
+    check_candidate_headroom(20, TWENTY_CAPACITY, media_free_mib, media_devices)
+
+
 def validated_capacity(limits):
     if (not isinstance(limits, dict) or limits.keys() != DEFAULT_CAPACITY.keys()
             or any(type(value) is not int or value <= 0 for value in limits.values())):
@@ -292,6 +370,7 @@ def local_engine():
         host = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
     if not host.startswith("unix://"):
         raise Problem("M1 requires the local Linux Docker Engine over a Unix socket")
+    return host.removeprefix("unix://")
 
 
 def software_image(image):
@@ -342,10 +421,6 @@ class Registry:
         write_atomic(self.file, json.dumps(self.data, sort_keys=True).encode() + b"\n", 0o600)
 
     def initialize(self, args):
-        if not 1 <= args.max_active <= 2 or not 1 <= args.idle_seconds <= 86400:
-            raise Problem("M1 supports 1–2 active instances and 1–86400 idle seconds")
-        software_image(args.image)
-        docker("image", "inspect", "--format", "{{.Id}}", PYTHON)
         settings = dict(image=args.image, template_version=VERSION, max_active=args.max_active,
                         idle_seconds=args.idle_seconds)
         owner_file = getattr(args, "candidate_owners", None)
@@ -356,6 +431,17 @@ class Registry:
             read_private = pilot_module("quota_nfs").private_content
             settings["candidate_owners"] = candidate_roster(json.loads(read_private(owner_file)),
                                                            json.loads(read_private(member_file)))
+        count = len(settings["candidate_owners"]) if owner_file else 2
+        interactive = getattr(args, "memory_profile", None) == "interactive"
+        if interactive or count == 21:
+            if not interactive or (count, args.max_active) != (21, 20):
+                raise Problem("The interactive memory profile requires exactly 20 active slots and 21 registered owners")
+            settings["memory_profile"] = "interactive"
+        max_slots = 20 if interactive else min(10, count)
+        if not 1 <= args.max_active <= max_slots or not 1 <= args.idle_seconds <= 86400:
+            raise Problem(f"Expected 1–{max_slots} active instances and 1–86400 idle seconds")
+        software_image(args.image)
+        docker("image", "inspect", "--format", "{{.Id}}", PYTHON)
         if self.data:
             self.check_format()
             if (any(self.data.get(k) != v for k, v in settings.items())
@@ -373,8 +459,11 @@ class Registry:
                 if hashlib.sha256(data).hexdigest() != expected:
                     raise Problem("Unexpected synthetic model template input")
                 write_atomic(self.root / name, data, 0o444)
+            capacity = TEN_CAPACITY if count == 11 and args.max_active == 10 else DEFAULT_CAPACITY
+            if interactive:
+                capacity = TWENTY_CAPACITY
             self.data = {**settings, "format": 6 if owner_file else 1, "deployment": uuid4().hex, "workspaces": {},
-                         "capacity": DEFAULT_CAPACITY.copy()}
+                         "capacity": capacity.copy()}
             self.save()
         return {**{k: v for k, v in self.data.items() if k != "workspaces"}, "capacity": self.capacity()}
 
@@ -382,8 +471,17 @@ class Registry:
         # Format-1 registries predate admission budgets. Apply the same defaults on first use.
         return validated_capacity(self.data.get("capacity", DEFAULT_CAPACITY))
 
+    def backend_memory_mib(self):
+        return INTERACTIVE_BACKEND_MEMORY_MIB if self.data.get("memory_profile") == "interactive" else BACKEND_MEMORY_MIB
+
+    def capacity_station_slots(self):
+        maximum = self.data.get("max_active")
+        if maximum in (5, 10, 20) and len(self.data.get("candidate_owners", {})) == maximum + 1:
+            return maximum
+        return 0
+
     def readiness_seconds(self):
-        if self.data and self.data.get("format") in (2, 3, 4, 5):
+        if self.data and self.data.get("format") in (2, 3, 4, 5, 7):
             return validated_readiness(self.data.get("readiness_seconds", DEFAULT_READY_SECONDS))
         return DEFAULT_READY_SECONDS
 
@@ -400,20 +498,30 @@ class Registry:
         owners = self.data.get("candidate_owners")
         if owners is None:
             return ["dev-m1/test-user-" + role for role in "ab"]
-        return [DEPLOY_ENV + "/" + owners[role]["user_id"] for role in "ab"]
+        return [DEPLOY_ENV + "/" + owners[role]["user_id"] for role in sorted(owners)]
 
     def check_format(self, *, allow_unclaimed=False):
-        if not self.data or self.data.get("format") not in (1, 2, 3, 4, 5, 6):
+        if not self.data or self.data.get("format") not in (1, 2, 3, 4, 5, 6, 7):
             raise Problem("Initialize an M1 development registry first")
         owners = self.data.get("candidate_owners")
+        if "nfs_client_mode" in self.data and (
+                self.data["nfs_client_mode"] != "per-account" or len(owners or {}) != 21 or self.data["format"] != 5):
+            raise Problem("Invalid isolated NFS client configuration")
+        if (self.data["format"] == 7) != ("direct_storage" in self.data):
+            raise Problem("Direct storage pins require a direct candidate registry")
+        if self.data["format"] == 7 and (self.capacity_station_slots() != 20 or not owners):
+            raise Problem("Direct storage requires the isolated twenty-owner station")
         if "candidate_owners" in self.data:
             validate_candidate_owners(owners)
-            if self.data["format"] not in (4, 5, 6):
+            if self.data["format"] not in (4, 5, 6, 7):
                 raise Problem("Invalid deployment identity registry")
+        if "memory_profile" in self.data or self.data.get("max_active", 0) > 10 or len(owners or {}) == 21:
+            if self.data.get("memory_profile") != "interactive" or self.capacity_station_slots() != 20:
+                raise Problem("Invalid twenty-owner interactive memory profile")
         if self.data["format"] == 6 and (not owners or self.data["workspaces"] or "nfs_endpoints" in self.data):
-            raise Problem("Unbound deployment registry requires its two owners and no attached workspaces")
+            raise Problem("Unbound deployment registry requires registered owners and no attached workspaces")
         # Older supervisors must refuse quota registries. A missing pin must never select the Docker backend.
-        if self.data["format"] in (2, 3, 4, 5):
+        if self.data["format"] in (2, 3, 4, 5, 7):
             ordered = self.quota_keys()
             expected = set(ordered)
             pins = self.data.get("quota_storage")
@@ -422,8 +530,8 @@ class Registry:
             if owners:
                 media = self.data.get("host_media")
                 if not isinstance(media, dict) or set(media) != expected:
-                    raise Problem("Deployment registry requires both host storage pins")
-                for role, key in zip("ab", ordered):
+                    raise Problem("Deployment registry requires all host storage pins")
+                for role, key in zip(sorted(owners), ordered):
                     owner, binding, row = owners[role], pins[key], self.data["workspaces"][key]
                     if (any(binding[k] != owner[k] for k in ("environment", "user_id", "workspace", "uid"))
                             or row["uid"] != owner["uid"] or row["id"] != owner["workspace"]):
@@ -437,17 +545,26 @@ class Registry:
                 if self.data["format"] in (4, 5):
                     module = pilot_module("quota_nfs")
                     phase = nfs[ordered[0]]["slot"][:3]
-                    if [nfs[key]["slot"] for key in ordered] != [phase + "-a", phase + "-b"]:
+                    roles = sorted(owners) if owners else "ab"
+                    if [nfs[key]["slot"] for key in ordered] != [phase + "-" + role for role in roles]:
                         raise Problem("NFS endpoint slots differ from the registered owners")
                     uuids = [pins[key]["filesystem_uuid"] for key in ordered]
                     if self.data.get("native_claim") != module.claim_record(phase, *module.ownership(self), *uuids):
                         raise Problem("NFS owner claim differs from this registry or its location")
+            elif self.data["format"] == 7:
+                direct = self.data["direct_storage"]
+                if nfs is not None or not isinstance(direct, dict) or set(direct) != expected:
+                    raise Problem("Direct storage requires distinct pins for all candidate accounts")
+                module = pilot_module("quota_nfs")
+                uuids = [pins[key]["filesystem_uuid"] for key in ordered]
+                if self.data.get("native_claim") != module.claim_record("src", *module.ownership(self), *uuids):
+                    raise Problem("Direct storage owner claim differs from this registry or its location")
             elif nfs is not None:
                 raise Problem("Unexpected NFS endpoints in a local ext4 registry")
         elif "quota_storage" in self.data:
             raise Problem("Unexpected quota storage in a format-1 registry")
 
-        if self.data["format"] == 5:
+        if self.data["format"] == 5 or (self.data["format"] == 7 and "disk_watermark" in self.data):
             self.validate_watermark(self.data.get("disk_watermark"))
         elif "disk_watermark" in self.data:
             raise Problem("A disk watermark requires a guarded registry")
@@ -484,17 +601,17 @@ class Registry:
 
     def configure_watermark(self, fs_uuid, low_mib, recover_mib, alert_socket=None):
         self.check_format()
-        if self.data["format"] not in (4, 5):
+        if self.data["format"] not in (4, 5, 7):
             raise Problem("Only the claimed native development quota volumes support the shared pool")
         policy = dict(filesystem_uuid=fs_uuid, low_bytes=low_mib * 1024**2, recover_bytes=recover_mib * 1024**2)
         self.validate_watermark(policy)
         candidate = bool(self.data.get("candidate_owners"))
         if not candidate and self.data.get("disk_watermark", policy) != policy:
             raise Problem("A different global disk policy is already configured")
-        if self.data["format"] != 5:
+        if not self.data.get("disk_watermark"):
             if self.resident_ids() or any(docker("ps", "-aq", "--filter", "volume=" + v["volume"])
-                                          for v in self.data["nfs_endpoints"].values()):
-                raise Problem("Recycle and detach both workspaces before first registering the shared pool")
+                                          for v in self.data.get("nfs_endpoints", {}).values()):
+                raise Problem("Recycle and detach all workspaces before first registering the shared pool")
         if candidate:
             return pilot_module("candidate_water").configure(self, policy, alert_socket)
         if self.data["format"] != 5:
@@ -506,23 +623,33 @@ class Registry:
         options = ("--alert-socket", alert_socket) if alert_socket is not None else ()
         return self.pool_command("configure", policy, *options)
 
-    def disk_watermark(self, action="sample", *, on_normal=None):
+    def disk_watermark(self, action="sample", *, on_normal=None, since=None):
         self.check_format()
         policy = self.data.get("disk_watermark")
         if policy is None:
+            if self.data.get("format") == 7:
+                raise Problem("workspace_disk_monitor_unavailable")
             return {"configured": False, "write_allowed": True}
         try:
             if self.data.get("candidate_owners"):
-                return pilot_module("candidate_water").command(self, action, policy, on_normal=on_normal)
+                host = pilot_module("candidate_water")
+                if since is not None:
+                    return host.command(self, action, policy, on_normal=on_normal, since=since)
+                return host.command(self, action, policy, on_normal=on_normal)
             return self.pool_command(action, policy)
         except (OSError, ValueError, TypeError, KeyError, Problem, subprocess.SubprocessError) as error:
             raise Problem("workspace_disk_monitor_unavailable") from error
 
-    def check_disk_admission(self, *, start=False, on_normal=None):
-        if start and self.data.get("format") != 5 and "disk_watermark" not in self.data:
+    def check_disk_admission(self, *, start=False, on_normal=None, since=None):
+        if start and self.data.get("format") not in (5, 7) and "disk_watermark" not in self.data:
             return
         try:
-            sample = self.disk_watermark(on_normal=on_normal) if on_normal is not None else self.disk_watermark()
+            options = {}
+            if on_normal is not None:
+                options["on_normal"] = on_normal
+            if since is not None:
+                options["since"] = since
+            sample = self.disk_watermark(**options)
             if not sample["write_allowed"]:
                 raise Problem("workspace_disk_low_watermark" if sample["state"] == "low" else "workspace_disk_monitor_unavailable")
             return sample
@@ -554,21 +681,21 @@ class Registry:
         else:
             self.bindings()
         seconds = self.readiness_seconds() if readiness_seconds is None else validated_readiness(readiness_seconds)
-        if not isinstance(bindings, list) or len(bindings) != 2:
-            raise Problem("Both retained dev-m1 quota bindings are required")
+        keys = self.quota_keys()
+        if not isinstance(bindings, list) or len(bindings) != len(keys):
+            raise Problem("Quota bindings are required for every registered account")
         for binding in bindings:
             validate_quota_binding(binding, local=manifest is None)
-        if any(len({b[key] for b in bindings}) != 2 for key in ("uid", "user_id", "workspace", "mount", "filesystem_uuid")):
-            raise Problem("Quota pilot requires two distinct users, UIDs, workspaces, mounts and filesystem UUIDs")
+        if any(len({b[key] for b in bindings}) != len(keys) for key in ("uid", "user_id", "workspace", "mount", "filesystem_uuid")):
+            raise Problem("Quota bindings require distinct users, UIDs, workspaces, mounts and filesystem UUIDs")
         pins = {b["environment"] + "/" + b["user_id"]: b for b in bindings}
-        keys = self.quota_keys()
         if set(pins) != set(keys):
             raise Problem("Supplied volumes do not match the registered accounts")
         owners = self.data.get("candidate_owners")
         if owners:
             if manifest is None:
                 raise Problem("The deployment candidate requires claimed NFS quota volumes")
-            for role, key in zip("ab", keys):
+            for role, key in zip(sorted(owners), keys):
                 if (any(pins[key][k] != owners[role][k] for k in ("workspace", "uid"))
                         or pins[key]["mount"] != f"/mnt/openscience-m5-quota/{phase}-{role}"):
                     raise Problem("Supplied volume differs from its registered deployment owner or slot")
@@ -598,6 +725,85 @@ class Registry:
             self.save()
         return {"deployment": self.data["deployment"], "storage_backend": NFS_BACKEND if nfs else QUOTA_BACKEND, "volumes": observed,
                 "readiness_seconds": seconds, **({"native_claim": claim} if nfs else {})}
+
+    def register_direct(self, manifest, readiness_seconds=None, *, reattach=False):
+        self.check_format()
+        if self.data["format"] not in (5, 6, 7) or self.capacity_station_slots() != 20:
+            raise Problem("Direct registration requires the isolated twenty-owner capacity station")
+        if reattach and self.data["format"] != 7:
+            raise Problem("Direct reattachment requires an already registered direct candidate")
+        seconds = self.readiness_seconds() if readiness_seconds is None else validated_readiness(readiness_seconds)
+        with (self.root / "service.lock").open("a") as service:
+            try:
+                fcntl.flock(service, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Problem("Stop the candidate supervisor before registering direct storage") from error
+            if self.resident_ids() or any(row["leases"] for row in self.data["workspaces"].values()):
+                raise Problem("Direct registration requires a drained candidate with no resident pairs or leases")
+            nfs = pilot_module("quota_nfs")
+            old_endpoints = self.data.get("nfs_endpoints", {})
+            if old_endpoints and (any(docker("ps", "-aq", "--filter", "volume=" + ep["volume"])
+                                      for ep in old_endpoints.values())
+                                  or nfs.namespace_consumers(old_endpoints.values(), docker)):
+                raise Problem("Detach NFS workspace consumers before registering direct storage")
+
+            provider = pilot_module("quota_direct")
+            pins, media, direct, claim = provider.register(self, manifest)
+            if provider.has_consumers(direct.values(), docker):
+                raise Problem("Detach direct workspace consumers before registering storage")
+            if self.data["format"] == 7:
+                if self.data["quota_storage"] != pins or self.data["host_media"] != media or self.data["native_claim"] != claim:
+                    raise Problem("Direct storage differs from this registry's existing pins")
+                if self.data["direct_storage"] != direct:
+                    if not reattach:
+                        raise Problem("Direct mount pins changed; verify cold reattachment before resuming")
+                    provider.verify_reattachment(self.data["direct_storage"], direct, docker)
+                    self.data["direct_storage"] = direct
+                    # The next registration of the watermark must install and observe
+                    # all replacement kernel gates before any ensure, attach or write.
+                    self.data.pop("disk_watermark", None)
+            else:
+                pilot_module("quota_web_files").prepare(self.root, self.data["image"])
+                if not self.data["workspaces"]:
+                    self.data["workspaces"] = {
+                        key: dict(new_row(pin["workspace"], pin["uid"], pin["generation"]), initialized=True)
+                        for key, pin in pins.items()
+                    }
+                for key in ("nfs_endpoints", "nfs_client_mode", "disk_watermark"):
+                    self.data.pop(key, None)
+                self.data.update(format=7, quota_storage=pins, host_media=media, direct_storage=direct, native_claim=claim)
+            self.data["readiness_seconds"] = seconds
+            self.check_format()
+            self.save()
+        return {"deployment": self.data["deployment"], "storage_backend": DIRECT_BACKEND, "registered": len(pins),
+                "readiness_seconds": seconds}
+
+    def configure_nfs_clients(self, mode):
+        self.check_format()
+        if mode not in {"shared", "per-account"} or self.data["format"] != 5 or len(self.data.get("candidate_owners", {})) != 21:
+            raise Problem("Separate NFS clients require the registered twenty-user candidate")
+        nfs = pilot_module("quota_nfs")
+        sessions = set()
+        for key in self.quota_keys():
+            workspace = self.workspace(*key.split("/", 1))
+            endpoint = self.data["nfs_endpoints"][key]
+            if (workspace.resource("backend") or workspace.resource("fixture")
+                    or docker("ps", "-aq", "--filter", "volume=" + endpoint["volume"])):
+                raise Problem("Quiesce all registered workspace containers before changing NFS clients")
+            if mode == "per-account":
+                source, _ = nfs.namespace_mount(endpoint, workspace.quota_binding)
+                session = json.loads(nfs.private_content(source.parent / "client.json"))["nfs_session_id"]
+                if session in sessions:
+                    raise Problem("Multiple registered workspaces share an NFS session")
+                sessions.add(session)
+        if nfs.namespace_consumers(self.data["nfs_endpoints"].values(), docker):
+            raise Problem("A workspace is still attached to a per-account NFS mount")
+        if mode == "per-account":
+            self.data["nfs_client_mode"] = mode
+        else:
+            self.data.pop("nfs_client_mode", None)
+        self.save()
+        return {"nfs_client_mode": mode, "registered": len(self.quota_keys())}
 
     def workspace(self, env, user, create=False):
         self.check_format()
@@ -666,7 +872,7 @@ class Registry:
     def check_capacity(self, free_mib, count, limits):
         if count > self.data["max_active"]:
             raise CapacityRefusal("instance_count", f"required={count}, limit={self.data['max_active']}")
-        committed = count * PAIR_MEMORY_MIB
+        committed = count * (self.backend_memory_mib() + FIXTURE_MEMORY_MIB)
         budget = limits["workspace_memory_mib"]
         if committed > budget:
             raise CapacityRefusal("workspace_memory", f"required_mib={committed}, limit_mib={budget}")
@@ -676,6 +882,9 @@ class Registry:
         if available < required:
             raise CapacityRefusal("host_memory", f"available_mib={available}, required_mib={required}")
         available = free_mib()
+        if isinstance(available, CandidateDisks):
+            available.check(count, limits["volume_free_floor_mib"])
+            return
         required = limits["volume_free_floor_mib"] + count * VOLUME_RESERVE_MIB
         if available < required:
             raise CapacityRefusal("volume_free", f"available_mib={available}, required_mib={required}")
@@ -687,6 +896,10 @@ class Registry:
     def admit_capacity(self, workspace, free_mib):
         try:
             limits = self.capacity()
+            if (os.environ.get(TEN_SPLIT_COLD) == "1" and self.capacity_station_slots() == 10
+                    and limits == TEN_CAPACITY and self.data.get("format") == 5 and workspace.nfs
+                    and workspace.env == DEPLOY_ENV):
+                free_mib = partial(free_mib, ten_cold_disks=True)
             candidate = workspace.row["id"]
             residents = self.resident_ids()
             try:
@@ -716,6 +929,7 @@ class Workspace:
         self.volume = self.base + "-data"
         self.quota_binding = None
         self.nfs = None
+        self.direct = None
         if "quota_storage" in registry.data:
             self.quota_binding = registry.data["quota_storage"].get(env + "/" + user)
             b = self.quota_binding
@@ -723,8 +937,22 @@ class Workspace:
                     or not row["initialized"]):
                 raise Problem("Registered quota storage and workspace identity differ")
             self.volume = "ext4:" + b["filesystem_uuid"]
+            if registry.data["format"] == 7:
+                self.direct = registry.data["direct_storage"][env + "/" + user]
+                claim = registry.data["native_claim"]
+                role = self.direct["role"]
+                if (self.direct["registry_sha256"] != claim["registry_sha256"]
+                        or self.direct["deployment"] != self.deployment
+                        or claim["filesystem_uuids"].get(role) != b["filesystem_uuid"]
+                        or registry.data["candidate_owners"][role]["user_id"] != user
+                        or any(self.direct[field] != registry.data["host_media"][env + "/" + user][field]
+                               for field in ("file", "device", "inode"))):
+                    raise Problem("Direct workspace differs from its registered account and host medium")
+                pilot_module("quota_direct").validate_endpoint(self.direct, b)
             if registry.data["format"] in (3, 4, 5):
                 self.nfs = registry.data["nfs_endpoints"][env + "/" + user]
+                if registry.data.get("nfs_client_mode") == "per-account":
+                    self.nfs = {**self.nfs, "per_account": True}
                 self.volume = self.nfs["volume"]
         self.backend, self.fixture = self.base + "-backend", self.base + "-fixture"
         self.uid = str(row["uid"])
@@ -757,20 +985,57 @@ class Workspace:
             return None
         fields = result.splitlines()
         labels = json.loads(fields[0]) or {}
-        if any(labels.get(k) != v for k, v in self.labels(role).items()):
-            raise Problem(f"Conflicting {kind} ownership or generation: {name}")
         if volume:
+            if any(labels.get(k) != v for k, v in self.labels(role).items()):
+                raise Problem(f"Conflicting volume ownership or generation: {name}")
             driver = docker("volume", "inspect", "--format", "{{.Driver}} {{json .Options}}", name)
             if driver not in ("local null", "local {}"):
                 raise Problem("Expected a private Docker local volume with default options")
             return name
+        return self.verified_container(role, name, labels, fields[1], fields[2], fields[3],
+                                       fields[4] if len(fields) > 4 else None)
+
+    def verified_container(self, role, name, labels, container_id, state, image, pid):
+        if any(labels.get(k) != v for k, v in self.labels(role).items()):
+            raise Problem(f"Conflicting container ownership or generation: {name}")
         wanted = self.registry.data["image"] if role == "backend" else PYTHON
-        if fields[3] != wanted:
+        if image != wanted:
             raise Problem("Unexpected workspace software image")
-        result = {"id": fields[1], "state": fields[2]}
-        if role == "backend" and self.quota_binding and result["state"] == "running":
-            result["pid"] = int(fields[4])
+        result = {"id": container_id, "state": state}
+        if role == "backend" and self.quota_binding and state == "running":
+            result["pid"] = int(pid)
         return result
+
+    def inspect_resident_pair(self):
+        # One typed snapshot per named container. Avoid fetching or logging unrelated
+        # inspect fields such as the application environment or health probe output.
+        fields = {"name": "Name", "labels": "Config.Labels", "id": "Id", "state": "State.Status",
+                  "image": "Image", "pid": "State.Pid", "started": "State.StartedAt", "mounts": "Mounts",
+                  "network": "HostConfig.NetworkMode", "user": "Config.User", "ports": "HostConfig.PortBindings",
+                  "cmd": "Config.Cmd"}
+        parts = ['"' + key + '":{{json .' + attr + '}}' for key, attr in fields.items()]
+        # Docker omits this key on the network companion, which has no healthcheck.
+        parts.append('"health":{{json (index .Config "Healthcheck")}}')
+        # Only variable names are needed to enforce the original BUN_JSC_ restriction.
+        parts.append('"env": [{{range .Config.Env}}{{json (index (split . "=") 0)}},{{end}}null]')
+        fmt = "{" + ",".join(parts) + "}"
+        output = docker("container", "inspect", "--format", fmt, self.backend, self.fixture, timeout=5)
+        rows = [json.loads(line) for line in output.splitlines()]
+        if len(rows) != 2 or {row["name"] for row in rows} != {"/" + self.backend, "/" + self.fixture}:
+            raise Problem("Resident inspection returned a different container pair")
+        by_name = {row["name"]: row for row in rows}
+        pair = []
+        for role, name in (("backend", self.backend), ("fixture", self.fixture)):
+            row = by_name["/" + name]
+            if not row["started"] or not row["id"] or row["state"] != "running":
+                raise Problem("Expected a running resident pair")
+            row["env"] = [key for key in row["env"] if key is not None]
+            pair.append(self.verified_container(role, name, row["labels"] or {}, row["id"], row["state"],
+                                                row["image"], row["pid"]))
+        if pair[0]["id"] == pair[1]["id"]:
+            raise Problem("Expected distinct backend and fixture")
+        starts = tuple(by_name["/" + name]["started"] for name in (self.backend, self.fixture))
+        return pair[0], pair[1], starts, {row["id"]: row for row in rows}
 
     @property
     def secret_dir(self):
@@ -785,11 +1050,19 @@ class Workspace:
         return f"type=bind,src={path},dst={destination},readonly"
 
     def data_mount(self, destination):
+        if self.direct:
+            return f"type=bind,src={self.direct['source']},dst={destination},bind-propagation=rprivate"
+        if self.nfs and self.nfs.get("per_account"):
+            source, _ = pilot_module("quota_nfs").namespace_mount(self.nfs, self.quota_binding)
+            return f"type=bind,src={source},dst={destination},bind-propagation=rprivate"
         if self.quota_binding and not self.nfs:
             return f"type=bind,src={self.quota_binding['mount']}/workspace,dst={destination},bind-propagation=rprivate"
         return f"type=volume,src={self.volume},dst={destination},volume-nocopy"
 
     def quota_status(self):
+        if self.direct:
+            return pilot_module("quota_direct").attest(self.direct, self.quota_binding, docker,
+                                                      owner=self.registry.data["native_claim"])
         if self.nfs:
             nfs = pilot_module("quota_nfs")
             return nfs.attest(self.nfs, self.quota_binding, docker, owner=self.registry.data["native_claim"])
@@ -798,10 +1071,10 @@ class Workspace:
     def verify_live_quota_mount(self, backend):
         # Docker inspect retains the old source string even if a filesystem was replaced at that path.
         if backend and backend["state"] == "running":
-            if self.nfs:
-                nfs = pilot_module("quota_nfs")
-                docker("exec", backend["id"], "python3", "-ISB", "-c", nfs.CLIENT_CHECK,
-                       *nfs.client_args(self.nfs, self.quota_binding, MOUNT))
+            if self.nfs or self.direct:
+                provider = pilot_module("quota_nfs" if self.nfs else "quota_direct")
+                docker("exec", backend["id"], "python3", "-ISB", "-c", provider.CLIENT_CHECK,
+                       *provider.client_args(self.nfs or self.direct, self.quota_binding, MOUNT))
                 return
             live = Path("/proc") / str(backend["pid"]) / "root" / MOUNT.lstrip("/")
             if not live.samefile(Path(self.quota_binding["mount"]) / "workspace"):
@@ -818,7 +1091,7 @@ class Workspace:
                       "--memory", "96m", "--cpus", "0.5", "--pids-limit", "32", *flags,
                       "--mount", mount, PYTHON, "python", "-Bc", script, *args)
 
-    def volume_free_mib(self):
+    def volume_free_mib(self, *, ten_cold_disks=False):
         # Probe the actual named volume when present. For first admission sample an anonymous
         # volume on the same local driver before allocating the user's persistent volume.
         exists = self.resource("volume")
@@ -826,15 +1099,23 @@ class Workspace:
             raise Problem("Persistent volume is missing; restore the registered volume before starting")
         # Dedicated ext4 filesystems already reserve private storage. Apply the deployment-wide
         # disk floor to the shared Docker driver, even when this user's quota is saturated.
-        return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists)
+        return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists, ten_cold_disks=ten_cold_disks)
 
-    def driver_free_mib(self, *, anonymous=True):
+    def driver_free_mib(self, *, anonymous=True, ten_cold_disks=False):
         value = self.helper(VOLUME_FREE_MIB, anonymous=anonymous)
         if not value.isascii() or not value.isdecimal():
             raise ValueError("Docker local volume probe returned invalid available MiB")
         if self.registry.data.get("candidate_owners"):
             media = self.registry.data["host_media"][self.env + "/" + self.user]
-            return min(int(value), pilot_module("quota_nfs").host_free_mib(media))
+            media_free = pilot_module("quota_nfs").host_free_mib(media)
+            if ten_cold_disks:
+                devices = {pin["device"] for pin in self.registry.data["host_media"].values()}
+                root = docker_data_root()
+                reserve = ten_docker_reserve_mib(root, devices)
+                root_fs = os.statvfs(root)
+                docker_free = min(int(value), root_fs.f_bavail * root_fs.f_frsize // 1024**2)
+                return CandidateDisks(docker_free, media_free, reserve)
+            return min(int(value), media_free)
         return int(value)
 
     def verify_template_files(self):
@@ -844,13 +1125,13 @@ class Workspace:
                 raise Problem("Stored synthetic model template differs from its registered version")
 
     def verify_nfs_client(self):
-        nfs = pilot_module("quota_nfs")
-        self.helper(nfs.CLIENT_CHECK, *nfs.client_args(self.nfs, self.quota_binding, "/data"))
+        provider = pilot_module("quota_nfs" if self.nfs else "quota_direct")
+        self.helper(provider.CLIENT_CHECK, *provider.client_args(self.nfs or self.direct, self.quota_binding, "/data"))
 
     def prepare_volume(self):
         if self.quota_binding:
             self.quota_status()
-            if self.nfs:
+            if self.nfs or self.direct:
                 self.verify_nfs_client()
             return
         if not self.resource("volume"):
@@ -873,6 +1154,8 @@ class Workspace:
         # A registry and its live containers may outlast a source checkout.
         path = self.registry.root / "m2-loopback-v1.py"
         if not path.exists() and not path.is_symlink():
+            if self.registry.unlocked:
+                raise Problem("Stored M2 loopback program disappeared during the workspace probe")
             source = M2_TRANSPORT.read_bytes()
             if hashlib.sha256(source).hexdigest() != M2_TRANSPORT_HASH:
                 raise Problem("Unexpected M2 loopback program")
@@ -908,7 +1191,11 @@ class Workspace:
             "/app/backend/cli/src/session/prompt.ts": code / "prompt.ts",
             "/app/backend/cli/src/server/server.ts": code / "server.ts",
         }
-        for target, name in [("session/llm.ts", "llm.ts"), ("provider/provider.ts", "provider.ts")]:
+        for target, name in [("session/llm.ts", "llm.ts"), ("provider/provider.ts", "provider.ts"),
+                             ("session/processor.ts", "processor.ts"), ("session/summary.ts", "summary.ts"),
+                             ("session/index.ts", "session-index.ts"),
+                             ("storage/storage.ts", "storage.ts"), ("storage/records.ts", "records.ts"),
+                             ("session/message-v2.ts", "message-v2.ts")]:
             if (code / name).is_file():
                 backend_overlay["/app/backend/cli/src/" + target] = code / name
         bridge = code / "capability-form-bridge.mjs"
@@ -976,7 +1263,11 @@ class Workspace:
                 "serve", "--hostname", "127.0.0.1", "--port", "4096", "--project-root",
                 "/openscience/files/projects", "--general-workspace", "/openscience/files/general"]
 
-    def create_pair(self):
+    def overlay_flags(self, bindings):
+        return [part for target, source in bindings.items()
+                for part in ("--mount", self.bind(source, target))]
+
+    def create_fixture(self):
         self.runtime.mkdir(mode=0o700, exist_ok=True)
         for path in (self.secret_dir, self.control):
             path.mkdir(mode=0o755, exist_ok=True)
@@ -989,22 +1280,20 @@ class Workspace:
         transport.chmod(0o733)  # Only accessible through the deployment owner's private runtime directory.
         backend_overlay, fixture_overlay = self.m3_overlay()
 
-        def mount_flags(bindings):
-            flags = []
-            for target, source in bindings.items():
-                flags.extend(("--mount", self.bind(source, target)))
-            return flags
-
         fixture_id = docker("run", "-d", *RUNTIME, *self.label_flags("fixture"), "--name", self.fixture,
                             "--network", "none", "--user", "65534:65534", "--memory", f"{FIXTURE_MEMORY_MIB}m",
                             "--memory-swap", f"{FIXTURE_MEMORY_MIB}m",
                             "--cpus", "0.5", "--pids-limit", "32", "--mount", secret, "--mount",
                             self.bind(self.registry.root / "fixture.py", "/fixture.py"), "--mount",
                             self.bind(self.transport_program(), "/m2-loopback.py"), "--mount",
-                            f"type=bind,src={transport},dst=/m2-transport", *mount_flags(fixture_overlay), PYTHON,
+                            f"type=bind,src={transport},dst=/m2-transport", *self.overlay_flags(fixture_overlay), PYTHON,
                             "python", "-B", "/m3-model.py" if fixture_overlay else "/m2-loopback.py")
+        return fixture_id, backend_overlay, bool(fixture_overlay)
+
+    def create_backend(self, fixture_id, backend_overlay, model_overlay):
+        memory = f"{self.registry.backend_memory_mib()}m"
         settings = dict(ENV)
-        if fixture_overlay:
+        if model_overlay:
             settings["OPENSCIENCE_CONFIG"] = "/m3-code/config.json"
         env = [arg for key, value in settings.items() for arg in ("--env", key + "=" + value)]
         health = []
@@ -1014,32 +1303,42 @@ class Workspace:
                       "--health-interval", "30s", "--health-timeout", "10s", "--health-retries", "3",
                       "--health-start-period", f"{self.registry.readiness_seconds()}s"]
         return docker("run", "-d", *RUNTIME, *self.label_flags("backend"), "--name", self.backend, "--network",
-                      "container:" + fixture_id, "--user", self.identity, *health, "--memory", f"{BACKEND_MEMORY_MIB}m",
-                      "--memory-swap", f"{BACKEND_MEMORY_MIB}m",
+                      "container:" + fixture_id, "--user", self.identity, *health, "--memory", memory,
+                      "--memory-swap", memory,
                       "--cpus", "1", "--pids-limit", "256", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
                       "--mount", self.data_mount(MOUNT),
-                      "--mount", secret, "--mount", self.bind(self.control, CONTROL),
-                      "--mount", self.bind(self.registry.root / "config.json", "/m1-config.json"), *mount_flags(backend_overlay), *env,
+                      "--mount", self.bind(self.secret_dir, TOKEN_DIR), "--mount", self.bind(self.control, CONTROL),
+                      "--mount", self.bind(self.registry.root / "config.json", "/m1-config.json"), *self.overlay_flags(backend_overlay), *env,
                       self.registry.data["image"], *self.backend_command())
+
+    def create_pair(self):
+        return self.create_backend(*self.create_fixture())
 
     def verify_pair(self, backend, fixture, *, require_current=True):
         self.verify_pair_layout(backend, fixture, require_current=require_current)
         if self.quota_binding:
             self.verify_live_quota_mount(backend)
 
-    def verify_pair_layout(self, backend, fixture, *, require_current=True):
+    def verify_pair_layout(self, backend, fixture, *, require_current=True, inspected=None):
         def info(container):
-            fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
             verify_runtime = self.quota_binding and container is backend and require_current
-            if verify_runtime:
-                fmt += "\n{{json .Config.Cmd}}\n{{json .Config.Env}}\n{{json .Config.Healthcheck}}"
-            mounts, network, user, ports, *extra = docker("container", "inspect", "--format", fmt, container["id"]).splitlines()
-            if verify_runtime:
-                cmd, env, health = map(json.loads, extra)
-                if (cmd != self.backend_command() or any(item.startswith("BUN_JSC_") for item in env) or not health
-                        or health.get("Test") != ["CMD-SHELL", QUOTA_HEALTH_CMD]):
-                    raise Problem("Quota backend runtime settings changed; recycle this workspace and ensure it again")
-            return {m["Destination"]: m for m in json.loads(mounts)}, network, user, json.loads(ports)
+            if inspected is not None:
+                row = inspected[container["id"]]
+                mounts, network, user, ports = row["mounts"], row["network"], row["user"], row["ports"]
+                cmd, env, health = row["cmd"], row["env"], row["health"]
+            else:
+                fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
+                if verify_runtime:
+                    fmt += "\n{{json .Config.Cmd}}\n{{json .Config.Env}}\n{{json .Config.Healthcheck}}"
+                output = docker("container", "inspect", "--format", fmt, container["id"])
+                raw_mounts, network, user, raw_ports, *extra = output.splitlines()
+                mounts, ports = json.loads(raw_mounts), json.loads(raw_ports)
+                if verify_runtime:
+                    cmd, env, health = map(json.loads, extra)
+            if verify_runtime and (cmd != self.backend_command() or any(item.startswith("BUN_JSC_") for item in env)
+                                   or not health or health.get("Test") != ["CMD-SHELL", QUOTA_HEALTH_CMD]):
+                raise Problem("Quota backend runtime settings changed; recycle this workspace and ensure it again")
+            return {m["Destination"]: m for m in mounts}, network, user, ports
         mounts, net, user, ports = info(backend)
         fm, fnet, fuser, fports = info(fixture)
         if (net != "container:" + fixture["id"] or fnet != "none" or user != self.identity
@@ -1052,8 +1351,9 @@ class Workspace:
                 or not mounts[MOUNT]["RW"]):
             raise Problem("Workspace private mounts differ from the M1 template")
         data = mounts[MOUNT]
-        if self.quota_binding and not self.nfs:
-            source = Path(self.quota_binding["mount"]) / "workspace"
+        if self.quota_binding and (not self.nfs or self.nfs.get("per_account")):
+            source = (pilot_module("quota_nfs").namespace_mount(self.nfs, self.quota_binding)[0] if self.nfs
+                      else self.direct["source"] if self.direct else Path(self.quota_binding["mount"]) / "workspace")
             if (data.get("Type"), data.get("Source"), data.get("Propagation")) != ("bind", str(source), "rprivate"):
                 raise Problem("Backend data mount differs from the registered ext4 volume")
         elif data.get("Type") != "volume" or data.get("Name") != self.volume:
@@ -1115,7 +1415,8 @@ class Workspace:
         backend = self.resource("backend")
         result = self.container_state(backend)
         if self.quota_binding:
-            result.update(storage_backend=NFS_BACKEND if self.nfs else QUOTA_BACKEND, quota=self.quota_status())
+            result.update(storage_backend=NFS_BACKEND if self.nfs else DIRECT_BACKEND if self.direct else QUOTA_BACKEND,
+                          quota=self.quota_status())
             self.verify_live_quota_mount(backend)
         if reason:
             result["reason"] = reason
@@ -1151,6 +1452,8 @@ class Workspace:
             self.verify_pair_layout(backend, fixture)
 
             def attest():
+                if self.direct:
+                    self.registry.check_disk_admission(start=True)
                 if self.quota_binding:
                     self.verify_live_quota_mount(backend)
                 if not self.resource("volume") or not self.row["initialized"]:
@@ -1158,9 +1461,9 @@ class Workspace:
                 (self.control / "draining").unlink(missing_ok=True)
 
             # Layout verification can restore the shared loopback program. Only the live
-            # NFS mount and volume attestation run outside the lifecycle lock, in the
+            # kernel mount and volume attestation run outside the lifecycle lock, in the
             # readiness probe's window, so this owner queues for the lock only once more.
-            outside = unlocked_readiness and self.nfs
+            outside = unlocked_readiness and (self.nfs or self.direct)
             if not outside:
                 attest()
             if unlocked_readiness:
@@ -1181,7 +1484,7 @@ class Workspace:
             # A pair whose removal did not finish, even partly removed: remove it and rebuild.
             self.remove_abandoned(abandoned, backend, raise_error=True)
             backend = fixture = None
-        if unlocked_readiness and self.nfs and not backend and not fixture:
+        if unlocked_readiness and (self.nfs or self.direct) and not backend and not fixture:
             return self.start_cold_nfs()
         self.registry.admit(self)
         if backend and backend["state"] == "running":
@@ -1201,16 +1504,32 @@ class Workspace:
         # No resident to reserve or reclaim yet. The owner and configuration locks
         # protect these read-only checks. No stale registry may be saved on relock.
         locks = self.registry.locks
+        parallel_start = self.registry.capacity_station_slots() and "disk_watermark" in self.registry.data
+        since = pilot_module("candidate_water").confirmation_origin(self.registry.root) if parallel_start else None
         with locks.lifecycle_released():
             try:
                 self.quota_status()
+                if parallel_start:
+                    # Read the owner's marker on a read-only mount concurrently
+                    # with other owners. Creating a resident still requires admission.
+                    self.verify_nfs_client()
             except (Problem, OSError, ValueError, subprocess.SubprocessError) as error:
                 # A low disk must still direct a cold login to file cleanup.
                 self.registry.check_disk_admission(start=True)
                 raise CapacityRefusal("probe_unavailable", str(error)) from error
             # The water monitor serializes the live disk and kernel gate checks.
             # Let other owners create their admitted pair while this check runs.
-            if self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
+            if parallel_start:
+                # Wait for the guest outside lifecycle. The monitor hands off each
+                # positive decision by acquiring lifecycle nonblocking while it
+                # still protects that decision. Never wait for either lock while
+                # holding the other; after a lost race wait for progress, then
+                # obtain a new decision using the same cold request's origin.
+                while not locks.lifecycle_held:
+                    self.registry.check_disk_admission(start=True, since=since, on_normal=locks.try_reacquire)
+                    if not locks.lifecycle_held:
+                        locks.wait_for_turn()
+            elif self.registry.data.get("candidate_owners") and self.registry.data.get("disk_watermark"):
                 self.registry.check_disk_admission(start=True, on_normal=locks.try_reacquire)
             acquired = locks.lifecycle_held
         current = self.reload_generation()
@@ -1221,10 +1540,11 @@ class Workspace:
         # Charge live residents and measure both shared disks under the same
         # lock that creates the new resident. No slot was claimed during I/O.
         current.registry.admit_capacity(current, current.driver_free_mib)
-        current.verify_nfs_client()
-        return current.start_pair(True)
+        if not parallel_start:
+            current.verify_nfs_client()
+        return current.start_pair(True, reserve_with_fixture=parallel_start)
 
-    def start_pair(self, unlocked_readiness):
+    def start_pair(self, unlocked_readiness, *, reserve_with_fixture=False):
         if "failed_generation" not in self.row:
             # A failure recorded before per-generation tracking belongs to the current generation.
             self.row["failed_generation"] = self.row["generation"] if self.row["failed_starts"] else None
@@ -1234,18 +1554,40 @@ class Workspace:
         self.row["last_activity"] = time.time()
         self.row["leases"] = []
         self.registry.save()
+        created = {}
+        launch = None
         try:
-            self.create_pair()
-            backend, fixture = self.resource("backend"), self.resource("fixture")
-            self.verify_pair(backend, fixture)
+            if reserve_with_fixture:
+                # The census charges this real companion at the full pair budget.
+                # Its immutable ID also pins the new backend's network namespace.
+                fixture_id, overlay, model = self.create_fixture()
+                created["fixture"] = {"id": fixture_id}
+                fixture = self.resource("fixture")
+                if not fixture or fixture["id"] != fixture_id or fixture["state"] != "running":
+                    raise Problem("The admitted workspace companion could not be verified")
+                created["fixture"] = fixture
+                backend = None
+
+                def launch():
+                    identifier = self.create_backend(fixture_id, overlay, model)
+                    created["backend"] = {"id": identifier}
+                    backend = self.resource("backend")
+                    if not backend or backend["id"] != identifier:
+                        raise Problem("The newly created workspace backend could not be verified")
+                    self.verify_pair(backend, fixture)
+                    return backend
+            else:
+                self.create_pair()
+                backend, fixture = self.resource("backend"), self.resource("fixture")
+                self.verify_pair(backend, fixture)
+                created = {"backend": backend, "fixture": fixture}
             if not unlocked_readiness:
                 self.ready(fixture, backend)
         except Exception as error:
-            self.fail_start(error)
+            self.fail_start(error, created=created)
         if unlocked_readiness:
-            created = {"backend": backend, "fixture": fixture}
             try:
-                current, failure, note = self.probe_unlocked(fixture, backend)
+                current, failure, note = self.probe_unlocked(fixture, backend, launch=launch)
             except Exception as error:
                 # The registry could not be re-read: keep the stale copy unsaved, but
                 # still remove the pair this start created.
@@ -1266,7 +1608,7 @@ class Workspace:
 
     def ensured_state(self, reason=None):
         args = (reason,) if reason else ()
-        if not self.nfs or not (self.registry.locks and self.registry.locks.lifecycle_held):
+        if not (self.nfs or self.direct) or not (self.registry.locks and self.registry.locks.lifecycle_held):
             return self.state(*args)
         # The live backend and hard quota are freshly verified even after a slow
         # probe. Protect this owner from cross-owner reclaim during the readback.
@@ -1331,7 +1673,7 @@ class Workspace:
         """
         current = self
         if self.quota_binding:
-            unlocked = bool(self.nfs and self.registry.locks and self.registry.locks.lifecycle_held)
+            unlocked = bool((self.nfs or self.direct) and self.registry.locks and self.registry.locks.lifecycle_held)
             current = self.attest_for_reclaim(unlocked=unlocked)
             if current is not self:
                 backend, fixture = current.resource("backend"), current.resource("fixture")
@@ -1507,14 +1849,14 @@ class Workspace:
                         failure_reason=None)
         self.registry.save()
 
-    def probe_unlocked(self, fixture, backend, *, prepare=None):
+    def probe_unlocked(self, fixture, backend, *, prepare=None, launch=None):
         """Probe a created pair's readiness without the cross-workspace lifecycle lock.
 
         ``prepare`` runs first in the same window. Its error is raised as is, without
         probing or recording a readiness failure.
 
-        Admission, storage checks and container creation stay serialized. The pair is a
-        Docker resident, so other admissions charge it, and the probe marker keeps
+        The resident pair or its reserved companion is already charged to capacity.
+        When supplied, launch creates and verifies the reserved backend. The probe marker keeps
         reconciliation from reclaiming it. This owner's workspace lock still excludes its
         other lifecycle work and offline file access; the shared supervisor lock still
         excludes configuration and backups. Returns this workspace re-read under the
@@ -1527,6 +1869,8 @@ class Workspace:
             if prepare is not None:
                 prepare()
             try:
+                if launch is not None:
+                    backend = launch()
                 self.ready(fixture, backend)
             except Exception as error:  # Recorded below under the lifecycle lock.
                 failure = error
@@ -1566,7 +1910,7 @@ class Workspace:
             return "activity_unknown"
 
     def retain_for_disk_recovery(self, command):
-        if command == "reap" and self.registry.data.get("format") == 5:
+        if command == "reap" and self.registry.data.get("format") in (5, 7):
             try:
                 self.registry.check_disk_admission(start=True)
             except CapacityRefusal:
@@ -1766,6 +2110,12 @@ class RegistryLocks:
         self.released = False
         return True
 
+    def wait_for_turn(self):
+        if not self.released:
+            raise Problem("Cannot queue for a lifecycle lock already held")
+        fcntl.flock(self.serial, fcntl.LOCK_EX)
+        fcntl.flock(self.serial, fcntl.LOCK_UN)
+
     @contextmanager
     def lifecycle_released(self, *, reacquire=True):
         """Release the lifecycle lock for the block.
@@ -1864,6 +2214,10 @@ def execute(args):
         elif args.command == "register-quota-nfs":
             output = registry.register_quota_storage(json.loads(args.bindings.read_bytes()), args.readiness_seconds,
                                                     manifest=args.manifest, phase=args.phase)
+        elif args.command == "register-quota-direct":
+            output = registry.register_direct(args.manifest, args.readiness_seconds, reattach=args.reattach)
+        elif args.command == "set-nfs-client-mode":
+            output = registry.configure_nfs_clients(args.mode)
         elif args.command == "set-disk-watermark":
             output = registry.configure_watermark(args.filesystem_uuid, args.low_mib, args.recover_mib, args.alert_socket)
         elif args.command == "disk-watermark":
@@ -1873,6 +2227,12 @@ def execute(args):
             output = registry.set_capacity(args.workspace_memory_mib, args.host_memory_floor_mib,
                                            args.volume_free_floor_mib)
         else:
+            # A fresh site starts its supervisor in format 4; that supervisor
+            # runs the poller needed to register the watermark. Check the live
+            # registry under the lifecycle lock before a prepared request can
+            # start a pair, including attach's cold fallback.
+            if getattr(args, "require_disk_watermark", False) and not (registry.data or {}).get("disk_watermark"):
+                raise Problem("Register the candidate disk watermark before preparing or attaching workspaces")
             project = registry.workspace(args.environment, args.user_id, create=args.command == "ensure")
             if args.command == "ensure":
                 output = project.ensure(unlocked_readiness=True)
@@ -1894,11 +2254,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True, type=Path, help="Persistent local private registry directory")
     commands = parser.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init", help="Initialize the fixed offline two-user development template")
+    init = commands.add_parser("init", help="Initialize the development template or a registered deployment candidate")
     init.add_argument("--image", required=True)
-    init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 A/B storage identity file")
+    init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 storage identity file")
     init.add_argument("--candidate-members", type=Path, help="Matching private platform member registration")
     init.add_argument("--max-active", type=int, default=2)
+    init.add_argument("--memory-profile", choices=["interactive"],
+                      help="Use the local twenty-owner interactive backend memory limit")
     init.add_argument("--idle-seconds", type=int, default=1800)
     upgrade = commands.add_parser("set-image", help="Change the pinned development image after recycling every instance")
     upgrade.add_argument("--image", required=True)
@@ -1909,11 +2271,17 @@ def main():
     quota = commands.add_parser("register-quota-storage", help="Attach both restored dev-m1 ext4 workspaces to a fresh registry")
     quota.add_argument("--bindings", type=Path, required=True)
     quota.add_argument("--readiness-seconds", type=int, help="Quota workspace startup probe deadline (30–180 seconds)")
-    nfs = commands.add_parser("register-quota-nfs", help="Attach both preprovisioned NFS quota clone volumes to a fresh registry")
+    nfs = commands.add_parser("register-quota-nfs", help="Attach the registered users' NFS quota volumes to a fresh registry")
     nfs.add_argument("--manifest", type=Path, required=True)
     nfs.add_argument("--phase", required=True, choices=("src", "dst"))
     nfs.add_argument("--bindings", type=Path, required=True)
     nfs.add_argument("--readiness-seconds", type=int)
+    direct = commands.add_parser("register-quota-direct", help="Attach the twenty-owner station's dedicated host ext4 mounts")
+    direct.add_argument("--manifest", type=Path, required=True)
+    direct.add_argument("--readiness-seconds", type=int)
+    direct.add_argument("--reattach", action="store_true", help="Rebind cold loop mounts after a verified holder restart")
+    clients = commands.add_parser("set-nfs-client-mode", help="Select the NFS queue layout for a quiescent twenty-user candidate")
+    clients.add_argument("mode", choices=("shared", "per-account"))
     water = commands.add_parser("set-disk-watermark", help="Configure free-space monitoring for the registered ext4 storage")
     water.add_argument("--filesystem-uuid", required=True, help="Host backing filesystem UUID for deploy-m6, guest pool UUID for dev-m1")
     water.add_argument("--alert-socket", help="Unix HTTP receiver path on the deploy-m6 host or the dev-m1 storage guest")
@@ -1931,6 +2299,9 @@ def main():
                                   "permission prompts keep alive; the prompts are abandoned, the volume is kept")
         sub.add_argument("--environment", required=True)
         sub.add_argument("--user-id", required=True)
+        if operation == "ensure":
+            sub.add_argument("--require-disk-watermark", action="store_true",
+                             help="Require a registered disk watermark for a capacity station handoff")
         if operation == "end":
             sub.add_argument("--lease", required=True)
         if operation == "abandon-pending-input":

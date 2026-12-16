@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import uuid4
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,49 @@ import water_pool
 
 
 class StorageProfileTest(unittest.TestCase):
+    def test_six_registered_accounts_reserve_source_restore_and_full_backup_space(self):
+        roles = "abcdef"
+        source, archive = Path("/target"), Path("/backup")
+        layout = vm.disk_layout(source, archive, roles=roles)
+        self.assertEqual(len(layout), 13)
+        self.assertEqual(layout["m5-backup"], (archive / "m5-backup.raw", 16 * vm.offline.GIB))
+        for role in roles:
+            self.assertEqual(layout["m5-" + role], (source / f"m5-{role}.raw", 3 * vm.offline.GIB))
+            self.assertEqual(layout["m5-restore-" + role], (archive / f"m5-restore-{role}.raw", 3 * vm.offline.GIB))
+
+    def test_ten_active_and_overflow_media_fit_selected_physical_disks(self):
+        source, archive = Path("/target"), Path("/backup")
+        roles = "abcdefghijk"
+        for local, expected in ((False, (33, 65)), (True, (66, 32))):
+            with self.subTest(local=local):
+                layout = vm.disk_layout(source, archive, roles=roles, restore_target=local)
+                self.assertEqual(len(layout), 23)
+                sizes = tuple(sum(size for path, size in layout.values() if path.parent == directory)
+                              for directory in (source, archive))
+                self.assertEqual(sizes, tuple(size * vm.offline.GIB for size in expected))
+                self.assertEqual(layout["m5-k"], (source / "m5-k.raw", 3 * vm.offline.GIB))
+                dst = source if local else archive
+                self.assertEqual(layout["m5-restore-k"], (dst / "m5-restore-k.raw", 3 * vm.offline.GIB))
+
+    def test_ten_build_refuses_low_docker_space_before_creating_station_or_media(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            image = folder / "base.img"
+            image.touch()
+            path = folder / "owners.json"
+            owners = {r: dict(environment="deploy-m6", user_id=str(uuid4()), workspace=uuid4().hex, uid=uid, gid=uid)
+                      for uid, r in enumerate("abcdefghijk", 210000)}
+            path.write_text(json.dumps(owners))
+            path.chmod(0o600)
+            work, archive = folder / "vm", folder / "archive"
+            with (patch.object(vm.offline, "file_digest", return_value="pinned"),
+                  patch.object(vm.offline, "image_lock", return_value={"sha256": "pinned"}),
+                  patch.object(vm, "check_ten_host_headroom", side_effect=ValueError("volume_free"))):
+                with self.assertRaisesRegex(ValueError, "volume_free"):
+                    vm.build(work, None, None, None, image, None, path, archive, local_destinations=True, create_work=True)
+            self.assertFalse(work.exists())
+            self.assertFalse(archive.exists())
+
     def test_split_candidate_rejects_replaced_or_crossed_disks(self):
         with TemporaryDirectory() as tmp, patch.object(vm, "secondary", return_value=("primary-id", "backup-id")):
             root = Path(tmp)

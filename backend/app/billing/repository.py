@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from psycopg.errors import UndefinedTable
 
 from app.auth.context import service_context
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection as postgres_connection
 from .development import (SIMULATION_APP_ID, SIMULATION_MERCHANT_ID, is_simulated_order,
                           simulation_token_matches, simulation_token_order_id)
 

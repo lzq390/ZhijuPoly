@@ -24,6 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useMdSimulationDemo } from "../hooks/useMdSimulationDemo";
 import type { MdDemoRunRequest, StructureWorkspaceContext } from "../types";
 import "../styles/structure-workbench.css";
@@ -52,6 +53,7 @@ type MdSimulationDemoPageProps = {
   resultRevealDelayMs?: number;
   embedded?: boolean;
   active?: boolean;
+  serviceToolbar?: HTMLElement | null;
   workspaceView?: WorkspaceTab;
   onWorkspaceViewChange?: (view: WorkspaceTab) => void;
 };
@@ -155,6 +157,7 @@ export function MdSimulationDemoPage({
   resultRevealDelayMs,
   embedded = false,
   active = true,
+  serviceToolbar,
   workspaceView,
   onWorkspaceViewChange,
 }: MdSimulationDemoPageProps) {
@@ -377,6 +380,27 @@ export function MdSimulationDemoPage({
     setResultSnapshot(null);
   }
 
+  const serviceControls = (
+    <div className={embedded ? "np-pmd-service-status" : "np-md-service-status"}>
+      <span className={`is-${serviceState}`} role="status">
+        {serviceState === "loading" && <LoaderCircle className="np-sw-spin" aria-hidden="true" />}
+        {serviceState === "ready" && <i className={embedded ? "np-pmd-ready-dot" : "np-md-ready-dot"} aria-hidden="true" />}
+        {serviceState === "unavailable" && <CircleOff aria-hidden="true" />}
+        {serviceState === "error" && <TriangleAlert aria-hidden="true" />}
+        {serviceLabel}
+      </span>
+      <button
+        type="button"
+        aria-label={embedded ? "刷新示例配置" : "重新加载 MD 模拟配置"}
+        disabled={simulation.defaultsLoading}
+        onClick={() => { if (requestServiceAccess()) void simulation.refreshDefaults(); }}
+      >
+        <RefreshCw className={simulation.defaultsLoading ? "np-sw-spin" : ""} aria-hidden="true" />
+        刷新
+      </button>
+    </div>
+  );
+
   return (
     <div
       className={embedded ? "np-pmd-demo-embedded" : "np-module-page np-structure-workbench np-md-simulation"}
@@ -388,30 +412,7 @@ export function MdSimulationDemoPage({
           <main className="np-sw-workspace">
             <div className="np-md-module-toolbar" aria-label="MD 模拟工具栏">
               <div className="np-md-toolbar-actions">
-                <div className="np-md-service-status">
-                  {!embedded ? <span className={`is-${serviceState}`} role="status">
-                    {serviceState === "loading" ? (
-                      <LoaderCircle className="np-sw-spin" />
-                    ) : null}
-                    {serviceState === "ready" ? (
-                      <i className="np-md-ready-dot" aria-hidden="true" />
-                    ) : null}
-                    {serviceState === "unavailable" ? <CircleOff /> : null}
-                    {serviceState === "error" ? <TriangleAlert /> : null}
-                    {serviceLabel}
-                  </span> : null}
-                  <button
-                    type="button"
-                    aria-label="重新加载 MD 模拟配置"
-                    disabled={simulation.defaultsLoading}
-                    onClick={() => void simulation.refreshDefaults()}
-                  >
-                    <RefreshCw
-                      className={simulation.defaultsLoading ? "np-sw-spin" : ""}
-                    />
-                    {embedded ? "刷新示例" : "刷新"}
-                  </button>
-                </div>
+                {embedded ? serviceToolbar && createPortal(serviceControls, serviceToolbar) : serviceControls}
                 <button
                   ref={parameterButtonRef}
                   type="button"

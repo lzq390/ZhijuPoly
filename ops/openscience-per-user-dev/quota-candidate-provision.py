@@ -45,8 +45,10 @@ def full_pair(volumes, users, phase):
 def main():
     spec = json.loads((guest.INPUTS / "spec.json").read_bytes())
     users = spec["users"]
-    guest.check(spec["environment"] == "deploy-m6" and set(users) == {"a", "b"}, "Unexpected candidate")
-    volumes = guest.mount_volumes(guest.blank_volumes(), [], users)
+    roles = sorted(users)
+    guest.check(spec["environment"] == "deploy-m6" and (2 <= len(roles) <= 11 or len(roles) == 21)
+                and roles == list("abcdefghijklmnopqrstu"[:len(roles)]), "Unexpected candidate")
+    volumes = guest.mount_volumes(guest.blank_volumes(roles), [], users)
     for role, owner in users.items():
         mount = volumes["src", role]
         guest.quota.install(mount, owner)
@@ -67,8 +69,9 @@ def main():
     snapshots = {r: guest.bundle.backup(volumes["src", r], users[r], guest.BACKUP / r,
                                           reserve_bytes=512 * guest.MIB) for r in users}
     result = {}
-    for role, owner in users.items():
-        other = "b" if role == "a" else "a"
+    for index, role in enumerate(roles):
+        owner = users[role]
+        other = roles[(index + 1) % len(roles)]
         target = volumes["dst", role]
         try:
             guest.bundle.restore(target, owner, guest.BACKUP / other, snapshots[other]["manifest_sha256"])

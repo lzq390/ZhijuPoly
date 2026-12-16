@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 
@@ -13,6 +14,13 @@ SOURCES = {
     "prompt": ("session/prompt.ts", "0b8c811b1872384f2ca22a576eb655fca8eb468a5d31aae307cb1b82f66704a1"),
     "server": ("server/server.ts", "8391babd70cd487e430851c9df7364d1e526462bc498cebf62f23a0ccf2171e5"),
 }
+SESSION_LIST_SOURCES = {
+    "session-index": ("session/index.ts", "e13db202b77533f208cea601989f72781a3358f5b615e85474646c1bf7bd677c"),
+    "storage": ("storage/storage.ts", "88b5385285c74bd265b2b3cac7c68426f601d5439fbd20f08f019d6ea1a7fc6d"),
+    "records": ("storage/records.ts", "59aa62d76634da184a1c6210bd99f8ff2e033fa9f4bb3f162c0f515696f9e085"),
+}
+ACTION_MESSAGE = ("session/message-v2.ts", "602a187c2214c61d504b47d77d8ba2980594959926c997c61f18a5bd33f5e5ee")
+MESSAGE_SUMMARY = ("session/summary.ts", "43958339067b3c6007c302020d275709468bc7f051ea55b416e7c844eee71714")
 
 
 # The reviewed image's server.ts wires the per-user activity middleware as
@@ -62,6 +70,60 @@ def wire_activity(source):
     return source
 
 
+def wire_message_title(source):
+    # Keep the session diff and each message's updated diffs. Share only the
+    # expensive title computation started both before and after a model step.
+    first = '      const agent = await Agent.get("title")'
+    last = '      const result = await stream.text\n      log.info("title", { title: result })'
+    start, end = source.index(first), source.index(last)
+    # Preserve the indentation of the embedded prompt template byte for byte.
+    task = source[start:end] + "        return stream.text"
+    source = anchor(source, source[start:end] + last, (
+        "      const result = await messageTitle(userMsg.sessionID, userMsg.id, async () => {\n"
+        + task + "\n      })\n      if (result === undefined) return"
+    ))
+    return 'import { messageTitle } from "/m3-code/instance.mjs"\n' + source
+
+
+def wire_session_list(name, source):
+    """Read the current project files directly. Keep the upstream query, order and legacy layout."""
+    if name == "session-index":
+        return anchor(source, '''    for (const item of await Storage.list(["session", project.id])) {
+      yield Storage.read<Info>(item)
+    }''', '''    yield* Storage.sessionValues<Info>(project.id)''')
+    if name == "storage":
+        before = "  export async function list(prefix: string[]) {"
+        return anchor(source, before, '''  export async function* sessionValues<T>(projectID: string) {
+    const current = await state()
+    if (current.mode === "records") {
+      yield* current.store.sessionValues<T>(projectID)
+      return
+    }
+    for (const key of await list(["session", projectID])) yield read<T>(key)
+  }
+
+''' + before)
+    if name == "records":
+        before = "      async read<T>(key: string[]) {"
+        return anchor(source, before, '''      async *sessionValues<T>(projectID: string) {
+        const ids = await folders(layout.project(projectID).sessions)
+        // Small bounded batches overlap file I/O without opening the entire history at once.
+        for (let offset = 0; offset < ids.length; offset += 4) {
+          const rows = await Promise.allSettled(ids.slice(offset, offset + 4).map(async id => {
+            const target = layout.session(projectID, id).info
+            using _ = await Lock.read(target)
+            return await load<T>(target)
+          }))
+          for (const row of rows) {
+            if (row.status === "fulfilled") yield row.value
+            else if (!(row.reason instanceof NotFoundError) && row.reason?.code !== "EISDIR") throw row.reason
+          }
+        }
+      },
+''' + before)
+    raise ValueError("Unexpected session list source")
+
+
 def reviewed_image(image):
     if image == IMAGE:
         return
@@ -80,26 +142,29 @@ def reviewed_image(image):
         raise ValueError("The scoped workspace requires an explicitly reviewed runtime image")
 
 
-def model_settings(fixture=None):
+def model_settings(fixture=None, model_id="qwen2.5-7b", queued_model=False):
+    model_name, output = {"qwen2.5-7b": ("Qwen2.5-7B", 128), "qwen2.5-7b-instruct": ("Qwen2.5-7B-Instruct", 256),
+                          "deepseek-v4-flash-agent": ("DeepSeek V4 Flash", 1024)}[model_id]
     protocols = {"m4local": "@ai-sdk/openai-compatible", "m4local-responses": "@ai-sdk/openai"}
     providers = {
         name: {
             "npm": sdk,
-            "name": "Qwen2.5-7B · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
-            "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 300000},
-            "models": {"qwen2.5-7b": {"name": "Qwen2.5-7B", "limit": {"context": 16384, "output": 12}}},
+            "name": model_name + " · " + ("Responses" if name.endswith("-responses") else "Chat Completions"),
+            "options": {"baseURL": "http://m4-model.invalid/v1", "apiKey": "local-transport", "timeout": 900000 if queued_model else 300000},
+            "models": {model_id: {"name": model_name, "limit": {"context": 16384, "output": output}}},
         } for name, sdk in protocols.items()
     }
     if fixture is not None:
         providers["m0fixture"] = fixture
     # The November runtime titles each turn via the global small_model, including
     # deterministic M3 tool calls. Only the explicit verification stack uses a local title model.
-    main = "m4local/qwen2.5-7b"
+    main = "m4local/" + model_id
     return dict(model=main, small_model="m0fixture/m0" if fixture is not None else main,
                 enabled_providers=list(providers), provider=providers)
 
 
-def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
+def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b", queued_model=False, cache_public=False,
+            fresh_session_list=False):
     image = json.loads((registry / "registry.json").read_text())["image"]
     reviewed_image(image)
     root.mkdir()
@@ -117,9 +182,26 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
         text=True,
     ).strip()
     try:
+        if cache_public:
+            public = root / "public-research.txt"
+            subprocess.run(["docker", "cp", cid + ":/app/backend/cli/src/agent/prompt/research.txt", str(public)],
+                           check=True)
+            if hashlib.sha256(public.read_bytes()).hexdigest() != "b205871ffcda34bff41a932aa4958dd386a52d93e294b3615d279829a71d2ec6":
+                raise ValueError("Unexpected immutable workspace research prompt")
         sources = dict(SOURCES)
+        if fresh_session_list:
+            sources.update(SESSION_LIST_SOURCES)
+            sources["message-v2"] = ACTION_MESSAGE
+            patch_action_trace = runpy.run_path(str(HERE / "action_trace.py"))["patch_source"]
+            shutil.copyfile(HERE / "action-trace.mjs", root / "action-trace.mjs")
         if m4:
+            if queued_model and model_id == "deepseek-v4-flash-agent":
+                sources["summary"] = MESSAGE_SUMMARY
             sources.update(
+                processor=(
+                    "session/processor.ts",
+                    "6d8b8a69ec43f3d2ba296588efe42cd2c45d3dd98af7400fecc40000f7f5a0ea",
+                ),
                 llm=(
                     "session/llm.ts",
                     "0c6478cbf5e4efbc87dade8c75105de339955f25a01a0023593ee8af8b2e8a62",
@@ -138,7 +220,11 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
             if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
                 raise ValueError("Unrecognized M1 " + name)
             source = file.read_text()
-            if name == "server":
+            if name in SESSION_LIST_SOURCES:
+                source = wire_session_list(name, source)
+            elif name == "summary":
+                source = wire_message_title(source)
+            elif name == "server":
                 source = wire_activity(source)
                 source = 'import { withToolTurn } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
@@ -160,11 +246,20 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
                         raise ValueError("Unexpected November draft history hooks")
                     source = source.replace(get_messages, "getMessages: draftMessages")
                     source = source.replace(latest_user, "const user = await latestUser(sessionID)")
+            elif name == "processor":
+                source = anchor(source, "    busyStatus?:", """    recoverPredictionError?: (message: MessageV2.Assistant, error: ReturnType<typeof MessageV2.fromError>) => Promise<boolean>
+    busyStatus?:""")
+                source = anchor(source, "    let needsCompaction = false", "    let predictionRecovered = false\n    let needsCompaction = false")
+                source = anchor(source, "            if (!overflow) {", """            if (!overflow && !input.abort.aborted && input.recoverPredictionError)
+              predictionRecovered = await input.recoverPredictionError(input.assistantMessage, error)
+            if (!overflow && !predictionRecovered) {""")
+                source = anchor(source, '          if (blocked) return "stop"', '          if (blocked || predictionRecovered) return "stop"')
             elif name == "llm":
+                background = ", input.small === true" if queued_model else ""
                 source = 'import { modelHeaders } from "/m3-code/instance.mjs"\n' + anchor(
                     source,
                     "        ...input.model.headers,\n        ...headers,",
-                    '        ...input.model.headers,\n        ...headers,\n        ...(["m4local", "m4local-responses"].includes(input.model.providerID) ? modelHeaders(input.sessionID, input.user.id) : {}),',
+                    '        ...input.model.headers,\n        ...headers,\n        ...(["m4local", "m4local-responses"].includes(input.model.providerID) ? modelHeaders(input.sessionID, input.user.id' + background + ') : {}),',
                 )
             elif name == "provider":
                 source = 'import { modelFetch } from "/m3-code/instance.mjs"\n' + anchor(
@@ -172,17 +267,18 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
                     '      const customFetch = options["fetch"]',
                     '      const customFetch = ["m4local", "m4local-responses"].includes(model.providerID) ? modelFetch : options["fetch"]',
                 )
-            else:
+            elif name == "prompt":
                 source = 'import { rememberTurn, toolsForTurn } from "/m3-code/instance.mjs"\n' + source
                 source = anchor(
                     source,
                     "    await Session.touch(input.sessionID)\n\n    // this is backwards",
                     "    rememberTurn(input.sessionID, message.info.id)\n    await Session.touch(input.sessionID)\n\n    // this is backwards",
                 )
+                prediction_card = ", true" if m4 and queued_model and model_id == "deepseek-v4-flash-agent" else ""
                 source = anchor(
                     source,
                     "const mcp = await MCP.tools(input.session.id)",
-                    "const mcp = { ...await MCP.tools(input.session.id), ...await toolsForTurn(input, jsonSchema) }",
+                    "const mcp = { ...await MCP.tools(input.session.id), ...await toolsForTurn(input, jsonSchema" + prediction_card + ") }",
                 )
                 source = anchor(
                     source,
@@ -192,6 +288,19 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
           permission: "mcp",
           metadata: approval ? { operation_id: approval.operation_id, arguments: args } : {},""",
                 )
+                if m4:
+                    source = 'import { createPredictionRecovery } from "/m3-code/instance.mjs"\n' + source
+                    source = anchor(source, "    let step = 0", "    const recoverPrediction = createPredictionRecovery()\n    let step = 0")
+                    source = anchor(source, "      const processor = SessionProcessor.create({", """      const processor = SessionProcessor.create({
+        recoverPredictionError: (message, error) => recoverPrediction.onError(message, lastAssistant?.id, error, abort,
+          MessageV2.parts, Session.updatePart, () => Identifier.ascending("part")),""")
+                    source = anchor(source, '      if (result === "stop") break\n      if (result === "overflow") {', """      if (result === "continue" && !abort.aborted) {
+        await recoverPrediction(processor, lastAssistant?.id, MessageV2.parts, Session.updatePart, Session.updateMessage)
+      }
+      if (result === "stop") break
+      if (result === "overflow") {""")
+            if fresh_session_list:
+                source = patch_action_trace(name, source)
             file.write_text(source)
         if adapters:
             bridge = root / "capability-form-bridge.mjs"
@@ -263,7 +372,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False):
                 "import asyncio, runpy\nasyncio.run(runpy.run_path('/m2-loopback.py')['main']())\n"
             )
         fixture = config["provider"]["m0fixture"] if verify_retries else None
-        config.update(model_settings(fixture))
+        config.update(model_settings(fixture, model_id, queued_model))
         for tool in [
             "knowledge_service_kb_search",
             "knowledge_service_kb_read_citation",

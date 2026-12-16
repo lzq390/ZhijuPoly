@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HighThroughputWorkflowDemoPage } from "../HighThroughputWorkflowDemoPage";
 import { highThroughputDemoScenario as scenario, type HighThroughputTargetKey } from "../../constants/highThroughputDemoScenario";
-import { fallbackCandidateSmiles } from "./prior-hotspot-model";
+import { CandidateStructureDetails } from "./RecommendationValidation";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -29,7 +29,7 @@ function enterS2(configure?: () => void) {
 
 function next() { return screen.getByRole<HTMLButtonElement>("button", { name: "进入 S3" }); }
 function confirm() { fireEvent.click(screen.getByRole("button", { name: "确认本批 8 项验证值" })); }
-function input(id = "PI-1973", target = "Tg") { return screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${target} 演示验证值` }); }
+function input(id = "PI-1973", target = "Tg") { return screen.getByRole<HTMLInputElement>("spinbutton", { name: `${id} ${target} 验证值` }); }
 function backToPrior() { fireEvent.click(screen.getByRole("button", { name: "返回 S1 先验导入" })); }
 function returnToS2() {
   fireEvent.click(screen.getByRole("button", { name: "确认先验，进入 S2" }));
@@ -57,15 +57,15 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
     });
   });
 
-  it("继承工作台框架、唯一滚动区和演示说明，默认收起四个 Agent", () => {
+  it("继承工作台框架、唯一滚动区，默认收起四个 Agent", () => {
     const view = enterS2();
-    expect(screen.getByRole("heading", { level: 1, name: "高通量优化演示" })).not.toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "高通量实验优化" })).not.toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "先验热点与推荐验证" }));
     expect(view.container.querySelector(".ht-s2-board.np-sw-accented-surface")).not.toBeNull();
     expect(view.container.querySelectorAll(".ht-scroll-region")).toHaveLength(1);
     expect(view.container.querySelectorAll(".ht-flow-step")).toHaveLength(7);
     expect(view.container.querySelectorAll(".ht-agent-orbit, .ht-prior-workflow-grid, .ht-next-step-control")).toHaveLength(0);
-    expect(screen.getByText(/不重训模型或改变预设搜索路径/)).not.toBeNull();
+    expect(view.container.textContent).not.toContain("演示");
     expect(screen.getByRole("button", { name: "重置 S2 验证值" })).not.toBeNull();
     for (const target of scenario.targets) {
       expect(screen.getByRole("button", { name: `展开 ${target.shortLabel} Agent` }).getAttribute("aria-expanded")).toBe("false");
@@ -78,13 +78,23 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
     expect(view.container.querySelectorAll(".ht-recommended-sample-node")).toHaveLength(2);
   });
 
+  it("结构详情逐项显示来源行的 SMILES，缺少字段时显示暂无数据", () => {
+    const row = scenario.doeCsvFiles.tg.rows[0];
+    const candidate = scenario.candidates.find((item) => item.id === row.candidateId)!;
+    const view = render(<CandidateStructureDetails candidate={{ ...candidate, monomerASmiles: undefined }}
+      sourceLabel="Tg DOE" disabled={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "展开结构详情" }));
+    const values = Array.from(view.container.querySelectorAll("dd"), (field) => field.textContent);
+    expect(values).toEqual([row.polymerSmiles, "暂无数据", row.monomerBSmiles]);
+  });
+
   it("每个目标只有两个可编辑验证值，预填不代表确认；结构默认收起", () => {
     const view = enterS2();
     expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
     expect(input().value).not.toBe("");
     expect(next().disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "确认本批 8 项验证值" }).disabled).toBe(false);
-    expect(screen.getByText(/已预填示例值，可修改/)).not.toBeNull();
+    expect(screen.getByText(/初值取自候选的性质预测值/)).not.toBeNull();
     expect(view.container.querySelector(".ht-s2-structure-fields")?.hasAttribute("hidden")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "展开结构详情" }));
     expect(view.container.querySelector(".ht-s2-structure-fields")?.hasAttribute("hidden")).toBe(false);
@@ -105,20 +115,19 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
 
     function expectExpandedCandidate(candidateId: string) {
       const candidate = scenario.candidates.find((item) => item.id === candidateId)!;
-      const smiles = fallbackCandidateSmiles(candidate);
       expect(view.container.querySelector(".ht-s2-structure-fields")).toBe(fields);
       expect(fields.hidden).toBe(false);
       expect(screen.getByRole("button", { name: "收起结构详情" }).getAttribute("aria-controls")).toBe(controlsId);
       expect(screen.getByRole("button", { name: "收起结构详情" }).getAttribute("aria-expanded")).toBe("true");
       expect(screen.getByRole("region", { name: `${candidateId} 候选详情` })).not.toBeNull();
       expect(Array.from(fields.querySelectorAll("code"), (element) => element.textContent)).toEqual([
-        smiles.polymerSmiles, smiles.monomerASmiles, smiles.monomerBSmiles,
+        candidate.polymerSmiles ?? "暂无数据", candidate.monomerASmiles ?? "暂无数据", candidate.monomerBSmiles ?? "暂无数据",
       ]);
     }
 
     fireEvent.click(screen.getByRole("button", { name: "查看 PI-699 推荐详情" }));
     expectExpandedCandidate("PI-699");
-    fireEvent.keyDown(screen.getByRole("button", { name: "查看 PI-1973 推荐点并编辑 Tg 演示验证值" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "查看 PI-1973 推荐点并编辑 Tg 验证值" }), { key: "Enter" });
     expectExpandedCandidate("PI-1973");
     act(() => input("PI-699").focus());
     expectExpandedCandidate("PI-699");
@@ -165,7 +174,7 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue({ top: 900, bottom: 1080 } as DOMRect);
     vi.spyOn(view.container.querySelector(".ht-s2-footer")!, "getBoundingClientRect").mockReturnValue({ top: 620 } as DOMRect);
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
-    const mapPoint = screen.getByRole("button", { name: "查看 PI-699 推荐点并编辑 Tg 演示验证值" });
+    const mapPoint = screen.getByRole("button", { name: "查看 PI-699 推荐点并编辑 Tg 验证值" });
     fireEvent.keyDown(mapPoint, { key: "Enter" });
     expect(mapPoint.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "查看 PI-699 推荐详情" }).getAttribute("aria-pressed")).toBe("true");
@@ -240,7 +249,7 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
     confirm();
     backToPrior();
     if (action === "reset") {
-      fireEvent.click(screen.getByRole("button", { name: "重置 S1 上传数据" }));
+      fireEvent.click(screen.getByRole("button", { name: "重置 S1 先验数据" }));
       scenario.targets.forEach((target) => loadPrior(target.key));
     } else {
       loadPrior("tg", action === "invalid" ? "wrong.csv" : undefined);
@@ -300,9 +309,9 @@ describe("S2 先验热点与推荐验证", { timeout: 30000 }, () => {
     const cancel = vi.spyOn(window, "clearTimeout");
     fireEvent.click(next());
     const transitionTimer = schedule.mock.results[schedule.mock.calls.findIndex((call) => call[1] === 1400)].value;
-    expect(screen.getByText(/正在演示验证回流/)).not.toBeNull();
+    expect(screen.getByText(/正在回流验证记录/)).not.toBeNull();
     expect(input().disabled).toBe(true);
-    for (const name of ["返回 S1 先验导入", "重置 S2 验证值", "本批已确认", "演示回流中", "展开 CTE Agent"]) {
+    for (const name of ["返回 S1 先验导入", "重置 S2 验证值", "本批已确认", "回流中", "展开 CTE Agent"]) {
       expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
     }
     expect(screen.getAllByRole<HTMLButtonElement>("tab").every((tab) => tab.disabled)).toBe(true);

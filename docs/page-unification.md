@@ -48,7 +48,7 @@ git diff --check
 - `PAGE_ARTIFACT_DIR`：JSON坐标报告和截图目录，默认`/tmp/nexpoly-page-consistency`。
 - `PAGE_CHROMIUM_PATH`、`PAGE_PLAYWRIGHT_MODULE`：使用已有Chromium和Playwright安装。
 - `PAGE_VIEWPORT`：按视口宽度筛选，例如390或`1920,1512,1440,1024`；1512同时覆盖850与982两种高度，2560同时覆盖1440与1119两种高度。可分组运行以缩短单个进程时长。
-- `PAGE_PATH`：仅检查指定模块，例如`/high-throughput-workflow-demo`；多个路径用逗号分隔。
+- `PAGE_PATH`：仅检查指定模块，例如`/high-throughput-experiment-optimization`；多个路径用逗号分隔。
 - `PAGE_STAGES=false`：跳过高通量完整阶段推进，用于断点定位复测。
 
 默认检查15页×16档视口，包括899／900／901px及2K宽高边界；新增1512×850、1512×982和1728×1000，覆盖14寸笔记本常见逻辑视口及更宽窗口。验证首屏、真实可滚动区域、字号与主题、主工作面圆角及阴影、外层溢出、主要标签、数据库五类子页面、单次／批量聚合和S0–S6。每项坐标误差不得超过1px。滚动探针逐个检查模块根节点、祖先和正文容器，并在检查后恢复位置；14页不允许标题移动，单体正向聚合必须实际发生整页滚动且标题位移等于负滚动距离。报告记录各容器的实际滚动量和标题位移，不能将无可滚动内容当作滚动成功样例。

@@ -4,8 +4,10 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkColourAnswer, plainReply } from "./openscience_plain_answer.mjs";
 import { developmentBrowser, enrolledMembers, retainedBindings } from "./openscience_dev_browser.mjs";
 
 const { values } = parseArgs({ options: {
@@ -14,9 +16,12 @@ const { values } = parseArgs({ options: {
 const state = resolve(values.state);
 const output = resolve(values.output);
 const stack = JSON.parse(await readFile(resolve(state, "running.json"), "utf8"));
+const modelID = stack.model_id ?? "qwen2.5-7b";
+assert.ok(["qwen2.5-7b", "qwen2.5-7b-instruct", "deepseek-v4-flash-agent"].includes(modelID), "Unknown candidate model");
 assert.equal(stack.m4, true, "Start the dedicated M4 development stack");
 assert.match(stack.model_image, /^sha256:[0-9a-f]{64}$/);
-assert.match(stack.model_manifest_sha256, /^[0-9a-f]{64}$/);
+const modelPin = modelID === "deepseek-v4-flash-agent" ? "model_route_sha256" : "model_manifest_sha256";
+assert.match(stack[modelPin], /^[0-9a-f]{64}$/);
 const registry = JSON.parse(await readFile(resolve(stack.registry, "registry.json"), "utf8"));
 const bindings = retainedBindings(stack, registry);
 const members = enrolledMembers(stack);
@@ -25,7 +30,8 @@ const report = {
   environment: stack.environment ?? "dev-m1",
   workspace_image: registry.image,
   model_image: stack.model_image,
-  model_manifest_sha256: stack.model_manifest_sha256,
+  model_id: modelID,
+  [modelPin]: stack[modelPin],
   workspace_bindings: bindings,
   browser: browser.version(),
   start: new Date().toISOString(),
@@ -56,6 +62,9 @@ async function client(tag) {
   const identity = await login(page, name, tag);
   assert.equal(identity.user_id, member.user_id);
   profiles.push({ page, name });
+  if (stack.capacity_twenty) {
+    await page.locator(".np-sidebar-desktop").getByRole("button", { name: "智能助手", exact: true }).click();
+  }
   const frame = await workbench(page);
   const marker = "lab" + randomUUID().replaceAll("-", "");
   const content = ["Private notebook.", "Experiment " + common + ".", "Specimen " + marker + ".", ""].join(
@@ -407,9 +416,10 @@ async function infer(user) {
     user.tag === "a"
       ? "What colour is snow? Give a short answer."
       : "What colour is typical of healthy grass growing in sunlight? Give a short answer in English.";
+  await user.frame.getByRole("tab", { name: "M4 private notebook " + run, exact: true }).click();
   const path = "/session/" + user.conversation + "/message";
   const response = await workspace(user, path, {
-    model: { providerID: provider, modelID: "qwen2.5-7b" },
+    model: { providerID: provider, modelID },
     parts: [{ type: "text", text: prompt }],
   });
   assert.equal(response.status, 200);
@@ -422,38 +432,40 @@ async function infer(user) {
   const assistants = history.value.filter(
     (m) => m.info.role === "assistant" && m.info.parentID === sent[0].info.id,
   );
-  assert.ok(assistants.length > 0, "Expected the local provider's persisted reply");
-  assert.ok(
-    assistants.every((m) => !m.info.error),
-    "Local model returned an assistant error: " +
-      JSON.stringify(assistants.map((m) => m.info.error)).slice(0, 500),
-  );
-  assert.ok(assistants.every((m) => m.info.providerID === provider && m.info.modelID === "qwen2.5-7b"));
-  const answer = assistants
-    .flatMap((m) => m.parts.filter((p) => p.type === "text" && !p.synthetic).map((p) => p.text))
-    .join("")
-    .trim();
-  assert.ok(answer.length > 0, "Local CPU inference returned no answer");
+  const answer = plainReply(assistants, user.tag, provider, modelID);
   user.turn = sent[0].info.id;
+  const rendered = user.frame.locator('[data-message-id="' + user.turn + '"] [data-slot="session-turn-markdown"]').last();
+  await rendered.waitFor({ state: "visible", timeout: 20000 });
+  const visible = await rendered.innerText();
+  checkColourAnswer(visible, user.tag);
   return {
-    model: "qwen2.5-7b",
+    model: modelID,
     provider,
     protocol: user.tag === "a" ? "chat.completions" : "responses",
     workspace_session: user.conversation,
     turn_id: user.turn,
+    finish_reason: assistants.at(-1).info.finish,
+    rendered_colour: user.tag === "a" ? "white" : "green",
+    rendered_sha256: digest(visible),
+    tool_parts: 0,
     answer_sha256: digest(answer),
     answer_characters: [...answer].length,
   };
 }
 async function usage(user, other) {
-  const result = await request(user, "/openscience-api/m4/model/usage");
-  assert.equal(result.status, 200);
-  const { records } = result.value;
-  assert.ok(records.every((row) => row.owner_id === user.user_id));
-  assert.ok(!records.some((row) => row.workspace_session === other.conversation));
-  const own = records.filter(
-    (row) => row.workspace_session === user.conversation && row.turn_id === user.turn,
-  );
+  let own;
+  const deadline = Date.now() + 285000;
+  // The UI can show the final answer while the model is still generating its session title.
+  do {
+    const result = await request(user, "/openscience-api/m4/model/usage");
+    assert.equal(result.status, 200);
+    const { records } = result.value;
+    assert.ok(records.every((row) => row.owner_id === user.user_id));
+    assert.ok(!records.some((row) => row.workspace_session === other.conversation));
+    own = records.filter(row => row.workspace_session === user.conversation && row.turn_id === user.turn);
+    if (!own.some(row => row.state === "reserved")) break;
+    await sleep(1000);
+  } while (Date.now() < deadline);
   const workspace = bindings[user.workspaceUser].workspace_id;
   const credential = await readFile(resolve(stack.registry, workspace, "secret/token"));
   const generationFingerprint = digest(digest(credential));
@@ -467,7 +479,7 @@ async function usage(user, other) {
         row.login_id === user.session_id &&
         row.workspace_generation_fingerprint === generationFingerprint &&
         row.state === "actual" &&
-        row.model === "qwen2.5-7b" &&
+        row.model === modelID &&
         Number.isInteger(row.input_tokens) &&
         row.input_tokens > 0 &&
         Number.isInteger(row.output_tokens) &&
@@ -532,6 +544,7 @@ async function reopened() {
   const prior = JSON.parse(bytes);
   assert.equal(stack.environment, "deploy-m6");
   assert.equal(prior.status, "passed");
+  assert.equal(prior.model_id ?? "qwen2.5-7b", modelID);
   assert.equal(prior.site_deployment, stack.deployment);
   assert.deepEqual(prior.workspace_bindings, bindings);
   const projects = prior.same_name_projects;

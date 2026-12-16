@@ -5,7 +5,7 @@ import type { RecommendationValidationValues } from "./types";
 export const ITERATION_ROUNDS = [
   { label: "R1", title: "首轮回流", description: "S2 结果已回流 · 验证新推荐 8 项" },
   { label: "R2", title: "边界验证", description: "R1 结果已回流 · 验证最终 4 项" },
-  { label: "收敛", title: "收敛对照", description: "最终批次已回流 · 查看预设输出" },
+  { label: "收敛", title: "收敛对照", description: "最终批次已回流 · 查看输出" },
 ] as const;
 
 const RETURN_SOURCES = ["S2 验证回流", "R1 验证回流", "R2 验证回流"] as const;

@@ -191,6 +191,7 @@ OPENSCIENCE_AUTHORITY_STEP = (
 OPENSCIENCE_AUTHORITY_SCRIPT_MARKERS = (
     "OPENSCIENCE_M2_INTEGRATION=1",
     "OPENSCIENCE_M3_AUTH_TEST=1",
+    "OPENSCIENCE_M6_DISPOSABLE_GATE_TEST=1",
     "test_one_time_ticket_and_device_specific_revocation",
     "test_real_login_delegation_scope_replay_expiration_and_logout",
     'for outcome in ("skipped", "failure", "error"):',

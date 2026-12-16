@@ -1,0 +1,77 @@
+"""Property aliases shared by prediction requests and the model gateway."""
+
+THERMAL_PROPERTY_GROUP = (
+    "Glass transition temperature",
+    "Melting temperature",
+    "Thermal decomposition temperature",
+    "Thermal decomposition weight loss",
+)
+MECHANICAL_PROPERTY_GROUP = (
+    "Elongation at break",
+    "Tensile stress strength at break",
+)
+PERMEABILITY_PROPERTY_GROUP = (
+    "O2 Permeability Barrer",
+    "Co2 Permeability Barrer",
+    "H2 Permeability Barrer",
+)
+
+PROPERTY_GROUP_ALIASES: dict[str, tuple[str, ...]] = {
+    "热学性质": THERMAL_PROPERTY_GROUP,
+    "热学性能": THERMAL_PROPERTY_GROUP,
+    "热性质": THERMAL_PROPERTY_GROUP,
+    "热性能": THERMAL_PROPERTY_GROUP,
+    "热相关性质": THERMAL_PROPERTY_GROUP,
+    "thermal": THERMAL_PROPERTY_GROUP,
+    "thermal property": THERMAL_PROPERTY_GROUP,
+    "thermal properties": THERMAL_PROPERTY_GROUP,
+    "thermal performance": THERMAL_PROPERTY_GROUP,
+    "力学性质": MECHANICAL_PROPERTY_GROUP,
+    "力学性能": MECHANICAL_PROPERTY_GROUP,
+    "机械性质": MECHANICAL_PROPERTY_GROUP,
+    "机械性能": MECHANICAL_PROPERTY_GROUP,
+    "mechanical": MECHANICAL_PROPERTY_GROUP,
+    "mechanical property": MECHANICAL_PROPERTY_GROUP,
+    "mechanical properties": MECHANICAL_PROPERTY_GROUP,
+    "渗透性": PERMEABILITY_PROPERTY_GROUP,
+    "气体渗透性": PERMEABILITY_PROPERTY_GROUP,
+    "气体透过性": PERMEABILITY_PROPERTY_GROUP,
+    "permeability": PERMEABILITY_PROPERTY_GROUP,
+    "gas permeability": PERMEABILITY_PROPERTY_GROUP,
+}
+
+PROPERTY_ALIASES: dict[str, str] = {
+    "tg": "Glass transition temperature",
+    "玻璃化转变温度": "Glass transition temperature",
+    "玻璃化温度": "Glass transition temperature",
+    "glass transition": "Glass transition temperature",
+    "glass transition temperature": "Glass transition temperature",
+    "tm": "Melting temperature",
+    "熔融温度": "Melting temperature",
+    "熔点": "Melting temperature",
+    "melting temperature": "Melting temperature",
+    "td": "Thermal decomposition temperature",
+    "td5": "Thermal decomposition temperature",
+    "热分解温度": "Thermal decomposition temperature",
+    "thermal decomposition temperature": "Thermal decomposition temperature",
+    "热分解失重率": "Thermal decomposition weight loss",
+    "热失重": "Thermal decomposition weight loss",
+    "thermal decomposition weight loss": "Thermal decomposition weight loss",
+    "weight loss": "Thermal decomposition weight loss",
+    "断裂伸长率": "Elongation at break",
+    "elongation": "Elongation at break",
+    "elongation at break": "Elongation at break",
+    "断裂拉伸强度": "Tensile stress strength at break",
+    "拉伸强度": "Tensile stress strength at break",
+    "tensile strength": "Tensile stress strength at break",
+    "tensile stress strength at break": "Tensile stress strength at break",
+    "o2": "O2 Permeability Barrer",
+    "o2 permeability": "O2 Permeability Barrer",
+    "氧气渗透性": "O2 Permeability Barrer",
+    "co2": "Co2 Permeability Barrer",
+    "co2 permeability": "Co2 Permeability Barrer",
+    "二氧化碳渗透性": "Co2 Permeability Barrer",
+    "h2": "H2 Permeability Barrer",
+    "h2 permeability": "H2 Permeability Barrer",
+    "氢气渗透性": "H2 Permeability Barrer",
+}

@@ -16,6 +16,156 @@ import openscience_m2_dev as stack
 import openscience_per_user_dev as manager
 
 
+class PostgresCapacityTrialTest(TestCase):
+    def test_rf_pool_is_opt_in_and_limited_to_the_twenty_owner_gateway(self):
+        with patch.dict(stack.os.environ, {}, clear=True):
+            self.assertIsNone(stack.capacity_rf_slots("deploy-m6", True, "gateway"))
+            for raw in ("", "1", "9", "8.0", " 8", "08", "-1"):
+                stack.os.environ["OPENSCIENCE_M6_RF_SLOTS"] = raw
+                with self.assertRaises(ValueError):
+                    stack.capacity_rf_slots("deploy-m6", True, "gateway")
+            for slots in range(2, 9):
+                stack.os.environ["OPENSCIENCE_M6_RF_SLOTS"] = str(slots)
+                self.assertEqual(stack.capacity_rf_slots("deploy-m6", True, "gateway"), slots)
+            for args in (("dev", True, "gateway"), ("deploy-m6", False, "gateway"),
+                         ("deploy-m6", True, None)):
+                with self.assertRaises(ValueError):
+                    stack.capacity_rf_slots(*args)
+
+    def test_authority_pool_is_pinned_and_scoped_to_the_deepseek_station(self):
+        with TemporaryDirectory() as tmp:
+            wheel = Path(tmp).resolve() / "pool.whl"
+            wheel.write_bytes(b"package")
+            with patch.dict(stack.os.environ, {"OPENSCIENCE_M6_AUTH_POOL_WHEEL": str(wheel)}):
+                for site, size in ((None, 160), (True, None)):
+                    with self.assertRaisesRegex(ValueError, "DeepSeek station"):
+                        stack.authority_pool_wheel(site, size)
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    stack.authority_pool_wheel(True, 160)
+                with patch.object(stack, "AUTH_POOL_SHA256", hashlib.sha256(b"package").hexdigest()):
+                    self.assertEqual(stack.authority_pool_wheel(True, 160), b"package")
+            with patch.dict(stack.os.environ, {"OPENSCIENCE_M6_AUTH_POOL_WHEEL": ""}):
+                self.assertIsNone(stack.authority_pool_wheel(None, None))
+
+    def test_assistant_rf_shares_only_the_dedicated_station_chemistry_limit(self):
+        with TemporaryDirectory() as tmp:
+            platform = Path(tmp)
+            file = platform / "policy.json"
+            policy = stack.m3_entitlement_policy()
+            policy["version"] = "capacity20-test-v1"
+            pools = policy["tiers"]["member"]["pools"]
+            self.assertEqual(pools["chemistry_small"], 50)
+            pools["chemistry_small"] = 200
+            file.write_text(json.dumps(policy))
+            file.chmod(0o600)
+            self.assertEqual(stack.m3_entitlement_policy(platform), policy)
+            self.assertEqual(stack.m3_entitlement_policy()["tiers"]["member"]["pools"]["chemistry_small"], 50)
+            for change in ({"chemistry_small": 201}, {"chemistry_small": 200, "generation": 200}):
+                pools.update(change)
+                file.write_text(json.dumps(policy))
+                with self.assertRaises(ValueError):
+                    stack.m3_entitlement_policy(platform)
+
+    def test_rf_top_up_accepts_only_the_pinned_station_limits(self):
+        with TemporaryDirectory() as tmp:
+            platform = Path(tmp)
+            path = platform / "policy.json"
+            policy = stack.m3_entitlement_policy()
+            policy["version"] = "capacity20-deepseek-direct-1215-rf-v2"
+            policy["tiers"]["member"]["pools"]["chemistry_small"] = 256
+            policy["operation_max_rows"] = 320
+            path.write_text(json.dumps(policy))
+            path.chmod(0o600)
+            self.assertEqual(stack.m3_entitlement_policy(platform), policy)
+            for change in ({"operation_max_rows": 321}, {"operation_max_rows": 320.0},
+                           {"version": "unrelated-v2"}, {"active_operations_per_owner": 999}):
+                path.write_text(json.dumps({**policy, **change}))
+                with self.assertRaises(ValueError):
+                    stack.m3_entitlement_policy(platform)
+            policy["tiers"]["member"]["pools"]["chemistry_small"] = 257
+            path.write_text(json.dumps(policy))
+            with self.assertRaises(ValueError):
+                stack.m3_entitlement_policy(platform)
+
+    def test_connection_limit_is_opt_in_and_scoped_to_the_complete_twenty_owner_station(self):
+        site = Path("/test/platform")
+        for value in ("", "0", "1"):
+            with self.subTest(value=value), patch.dict(stack.os.environ, {"OPENSCIENCE_M6_PG_CAPACITY_TRIAL": value}):
+                self.assertEqual(stack.capacity_trial_pg_connections("deploy-m6", True, site),
+                                 160 if value == "1" else None)
+                for environment, twenty, platform in (("deploy-m6", True, None), ("deploy-m6", False, site),
+                                                       ("local", True, site)):
+                    if value == "1":
+                        with self.assertRaisesRegex(ValueError, "complete twenty-workspace"):
+                            stack.capacity_trial_pg_connections(environment, twenty, platform)
+                    else:
+                        self.assertIsNone(stack.capacity_trial_pg_connections(environment, twenty, platform))
+
+
+class DeepSeekCapacityTrialTest(TestCase):
+    def test_capacity_and_budget_require_an_explicit_remote_twenty_owner_site(self):
+        self.assertIsNone(stack.deepseek_capacity(SimpleNamespace()))
+        with self.assertRaisesRegex(ValueError, "budget requires"):
+            stack.deepseek_capacity(SimpleNamespace(m4_deepseek_daily_budget=262144))
+        with TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            valid = dict(m4_deepseek_capacity_dir=directory, m4_deepseek_daily_budget=262144,
+                         environment="deploy-m6", capacity_twenty=True, platform_dir=directory,
+                         m4=True, m4_deepseek_config=directory / "credential", verify_retries=False)
+            path = directory / "streams"
+            path.write_text("20\n")
+            path.chmod(0o600)
+            self.assertEqual(stack.deepseek_capacity(SimpleNamespace(**valid)), path)
+            for key, value in (("capacity_twenty", False), ("platform_dir", None), ("m4", False),
+                               ("m4_deepseek_config", None), ("environment", "dev-m1"), ("verify_retries", True)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "twenty-workspace"):
+                    stack.deepseek_capacity(SimpleNamespace(**{**valid, key:value}))
+            directory.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "0700"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
+            directory.chmod(0o700)
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "0600"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
+            path.chmod(0o600)
+            path.write_text("31")
+            with self.assertRaisesRegex(ValueError, "streams"):
+                stack.deepseek_capacity(SimpleNamespace(**valid))
+
+
+class LocalInstructTrialTest(TestCase):
+    def test_only_the_pinned_release_and_one_explicit_gpu_can_join_the_local_queue(self):
+        gpu = "GPU-12345678-1234-1234-1234-123456789abc"
+        with TemporaryDirectory() as tmp:
+            weights = Path(tmp)
+            manifest = weights / "asset_manifest.json"
+            manifest.write_bytes((stack.ROOT / "ops/openscience-m4-dev/qwen2.5-7b-instruct.manifest.json").read_bytes())
+            placement = {"cpus": "0", "numa": 0, "threads": 1}
+            args = stack.instruct_gpu_options(gpu, placement, weights)
+            self.assertEqual(args[0:2], ["--gpus", "device=" + gpu])
+            for setting in ("NVIDIA_VISIBLE_DEVICES=" + gpu, "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+                            "CUDA_VISIBLE_DEVICES=0", "M4_LOCAL_MODEL=qwen2.5-7b-instruct"):
+                self.assertIn(setting, args)
+            for device, cpus in (("all", placement), (gpu + "," + gpu, placement), (gpu, None)):
+                with self.subTest(device=device, cpus=cpus), self.assertRaisesRegex(ValueError, "one full NVIDIA"):
+                    stack.instruct_gpu_options(device, cpus, weights)
+            manifest.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "pinned local release"):
+                stack.instruct_gpu_options(gpu, placement, weights)
+
+    def test_workspace_selects_the_same_instruct_release_for_chat_responses_and_titles(self):
+        model_id = stack.INSTRUCT_MODEL
+        settings = stack.runpy.run_path(str(stack.ROOT / "ops/openscience-m3-dev/workspace.py"))["model_settings"]
+        config = settings(model_id=model_id, queued_model=True)
+        self.assertEqual(config["model"], "m4local/" + model_id)
+        self.assertEqual(config["small_model"], config["model"])
+        for name in ("m4local", "m4local-responses"):
+            models = config["provider"][name]["models"]
+            self.assertEqual(list(models), [model_id])
+            self.assertEqual(models[model_id]["limit"], {"context": 16384, "output": 256})
+        self.assertEqual(settings()["model"], "m4local/qwen2.5-7b")
+
+
 class WorkspaceShutdownTest(TestCase):
     def test_temporary_busy_user_does_not_block_other_users(self):
         attempts = []
@@ -214,6 +364,34 @@ class CandidateSiteRestartTest(TestCase):
                 self.a.state()
             self.assertEqual(self.b.state()["quota"]["uid"], self.b.row["uid"])
             remove.assert_not_called()
+
+    def test_ten_site_can_start_supervisor_before_watermark_registration(self):
+        roles = "abcdefghijk"
+        members = [dict(user_id=user, workspace_user_id=user, username="capacity-ten-" + role)
+                   for role, user in zip(roles, (str(uuid4()) for _ in roles))]
+        members_file = self.root / "members.json"
+        members_file.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+        keys = {"deploy-m6/" + m["user_id"] for m in members}
+        media = {key: {"device": "259:0"} for key in keys}
+        data = dict(max_active=10, candidate_owners=dict.fromkeys(roles), capacity=manager.TEN_CAPACITY,
+                    host_media=media, nfs_endpoints=dict.fromkeys(keys))
+        args = SimpleNamespace(environment="deploy-m6", capacity_ten=True, candidate_members=members_file,
+                               registry=self.root, verify_retries=False, verify=None)
+        with (patch.object(stack, "local_engine"), patch.object(stack.shutil, "which", return_value="node"),
+              patch.object(stack, "run", return_value="22.12.0"),
+              patch.object(stack.pilot_module("quota_nfs"), "host_free_mib", return_value=60000) as pin,
+              patch.object(stack, "check_ten_host_headroom", side_effect=RuntimeError("host preflight reached"))):
+            for fmt in (4, 5):
+                with self.subTest(fmt=fmt):
+                    self.registry.file.write_text(json.dumps(dict(data, format=fmt)))
+                    with self.assertRaisesRegex(RuntimeError, "host preflight reached"):
+                        stack.run_stack(args, None)
+            self.assertEqual(pin.call_count, 22)
+            for invalid in (dict(data, format=6), dict(data, format=4, nfs_endpoints={})):
+                self.registry.file.write_text(json.dumps(invalid))
+                with self.assertRaisesRegex(ValueError, "registered quota NFS media"):
+                    stack.run_stack(args, None)
+            self.assertEqual(pin.call_count, 22)
 
     def test_first_setup_and_verify_remain_strict_after_identity_check(self):
         site = self.root / "site"

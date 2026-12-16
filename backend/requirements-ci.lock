@@ -737,6 +737,11 @@ psycopg-binary==3.3.4 \
     # via
     #   -c backend/requirements.lock
     #   psycopg
+psycopg-pool==3.3.0 \
+    --hash=sha256:2e44329155c410b5e8666372db44276a8b1ebd8c90f1c3026ebba40d4bc81063
+    # via
+    #   -c backend/requirements.lock
+    #   -r backend/requirements-monomer-md-ci.txt
 pycparser==3.0 \
     --hash=sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29 \
     --hash=sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992
@@ -1175,6 +1180,7 @@ typing-extensions==4.16.0 \
     #   minio
     #   openai
     #   psycopg
+    #   psycopg-pool
     #   pydantic
     #   pydantic-core
 tzdata==2026.2 \

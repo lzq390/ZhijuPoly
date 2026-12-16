@@ -52,8 +52,9 @@ def initialize(root):
     owners = registry["candidate_owners"]
     claim = registry["native_claim"]
     if (
-        registry["format"] != 5
-        or set(owners) != {"a", "b"}
+        registry["format"] not in (5, 7)
+        or (registry["format"] == 7 and (len(owners) != 21 or len(registry.get("direct_storage", {})) != 21))
+        or not (2 <= len(owners) <= 11 or len(owners) == 21) or sorted(owners) != list("abcdefghijklmnopqrstu"[:len(owners)])
         or any(row["environment"] != "deploy-m6" for row in owners.values())
         or claim["phase"] != "src"
         or claim["deployment"] != deploy
@@ -192,7 +193,8 @@ class Inbox(BaseHTTPRequestHandler):
         pass  # New committed receipts are logged once by receive().
 
 
-def serve(root):
+def serve(root, socket_path=None):
+    socket_path = SOCKET if socket_path is None else socket_path
     if (
         os.environ.get("LISTEN_PID") != str(os.getpid())
         or os.environ.get("LISTEN_FDS") != "1"
@@ -201,7 +203,7 @@ def serve(root):
     with socket.socket(fileno=3) as listener:
         if (
             listener.family != socket.AF_UNIX
-            or listener.getsockname() != SOCKET
+            or listener.getsockname() != socket_path
             or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
         ):
             raise ValueError("Unexpected oncall listener")
@@ -215,7 +217,7 @@ def serve(root):
                 raise ValueError("Initialize receiver identity before accepting alerts")
             # systemd owns the socket name across service restarts.
             with socketserver.UnixStreamServer(
-                SOCKET, Inbox, bind_and_activate=False
+                socket_path, Inbox, bind_and_activate=False
             ) as server:
                 server.socket.close()
                 server.socket = listener
@@ -224,10 +226,10 @@ def serve(root):
                 server.serve_forever()
 
 
-def lookup(event_id):
+def lookup(event_id, socket_path=None):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(5)
-        sock.connect(SOCKET)
+        sock.connect(SOCKET if socket_path is None else socket_path)
         conn = http.client.HTTPConnection("localhost")
         conn.sock = sock
         try:
@@ -248,6 +250,8 @@ def lookup(event_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=CANDIDATE, help="Private candidate workspace root")
+    parser.add_argument("--socket", default=SOCKET, help="Unix listener for this candidate")
     tasks = parser.add_subparsers(dest="action", required=True)
     for name in ("init", "serve", "latest"):
         tasks.add_parser(name)
@@ -255,12 +259,12 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == "serve":
-        serve(CANDIDATE)
+        serve(args.root, args.socket)
     else:
         value = (
-            initialize(CANDIDATE)
+            initialize(args.root)
             if args.action == "init"
-            else lookup(getattr(args, "event_id", None))
+            else lookup(getattr(args, "event_id", None), args.socket)
         )
         print(json.dumps(value))
 

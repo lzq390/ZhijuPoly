@@ -194,6 +194,7 @@ jobs:
               ! -name 'test_polymer_md_acceptance_registry_cli.py' -print | sort
           )
           python3 -m unittest -v "${unittest_files[@]}"
+          python3 ops/openscience-per-user-dev/capacity20/test_station.py -v
 
   lightweight-backend-tests:
     name: Lightweight backend pytest tests
@@ -613,6 +614,10 @@ jobs:
       - name: Install browser for editor gates
         working-directory: frontend
         run: npx playwright install --with-deps chromium
+      - name: Verify OpenScience workspace UI, model queue and browser timing
+        run: >-
+          node --test ops/openscience-m4-dev/*-ui.test.mjs
+          ops/openscience-m4-dev/model-queue.test.mjs scripts/tests/openscience_*.test.mjs
       - name: Verify native SDK and both editor engines in Chromium
         working-directory: frontend
         run: npm run test:structure-engines

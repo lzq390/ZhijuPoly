@@ -251,7 +251,8 @@ run_suite m2 backend/tests/test_openscience_m2_authority.py \
 require_cases "$WORK/m2.xml" test_one_time_ticket_and_device_specific_revocation
 
 run_suite m3 backend/tests/test_openscience_m3_delegation.py \
-  env OPENSCIENCE_M3_AUTH_TEST=1 OPENSCIENCE_M3_GATEWAY_TOKEN_FILE="$WORK/cred/gateway"
+  env OPENSCIENCE_M3_AUTH_TEST=1 OPENSCIENCE_M6_DISPOSABLE_GATE_TEST=1 \
+  OPENSCIENCE_M3_GATEWAY_TOKEN_FILE="$WORK/cred/gateway"
 require_cases "$WORK/m3.xml" test_real_login_delegation_scope_replay_expiration_and_logout
 
 echo "openscience-m2m3: M2 ticket authority and M3 delegation integration passed"

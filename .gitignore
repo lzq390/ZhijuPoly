@@ -81,6 +81,10 @@ nexpoly-release-*.tar.gz
 /scripts/prepare_pi_reverse_design_demo_data.py
 /scripts/prepare_pi_reverse_design_test_data.py
 /backend/tests/*
+!/backend/tests/test_capacity20_catalog.py
+!/backend/tests/test_capacity20_catalog_postgres.py
+!/backend/tests/test_member_overview.py
+!/backend/tests/test_postgres_runtime_pool.py
 !/backend/tests/test_polymer_md_analysis_client.py
 !/backend/tests/test_polymer_md_logs.py
 !/backend/tests/test_usage*.py
@@ -94,9 +98,15 @@ nexpoly-release-*.tar.gz
 !/backend/tests/test_online_knowledge_extraction_validation.py
 !/backend/tests/test_online_knowledge_temperature.py
 !/backend/tests/test_openscience_m2_authority.py
+!/backend/tests/test_openscience_authority_timing.py
+!/backend/tests/test_openscience_ticket_connections.py
 !/backend/tests/test_openscience_m3_delegation.py
 !/backend/tests/test_openscience_m4_knowledge.py
 !/backend/tests/test_openscience_m4_model.py
+!/backend/tests/test_openscience_m4_deepseek_stream.py
+!/backend/tests/test_openscience_m4_tg_prompt.py
+!/backend/tests/test_openscience_m4_instruct_provider.py
+!/backend/tests/test_openscience_m4_public_prefix.py
 !/backend/tests/test_multiuser_contract.py
 !/backend/tests/test_multiuser_support.py
 !/backend/tests/test_multiuser_restore.py

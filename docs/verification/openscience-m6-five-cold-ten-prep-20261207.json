@@ -1,0 +1,825 @@
+{
+  "revision_five": "167dc62327cc3aa205c41f2d58f3bfbd28241cd8",
+  "profile": "independent five-user cold and file test",
+  "rounds": [
+    {
+      "round": 1,
+      "started_utc": "2026-12-07T07:56:50.492Z",
+      "finished_utc": "2026-12-07T07:57:42.278Z",
+      "browser_status": "cold_files_passed",
+      "p95_ms": 28964,
+      "group_first_ticket_to_last_healthy_ms": 29074,
+      "over_30s": 0,
+      "zero_residents_at_start": true,
+      "overflow": "workspace_capacity",
+      "residents_unchanged_after_overflow": 5,
+      "simultaneous_private_files_matched": 5,
+      "accounts": {
+        "A": {
+          "cold_ms": 18825,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 3317.496,
+            "other": 1367.374,
+            "supervisor_slots_or_owner_worker": 0.031,
+            "lifecycle_blocking_flock": 129.214,
+            "owner_quota_status": 5037.52,
+            "owner_nfs_verification": 1568.929,
+            "water_other_inclusive_remainder": 9.126,
+            "water_monitor_blocking_flock": 0.01,
+            "capacity_admission_including_driver_probe": 753.392,
+            "create_fixture": 361.853,
+            "create_backend": 597.218,
+            "backend_ready": 4750.85,
+            "ensured_state_readback": 406.811,
+            "end_dispatch_to_healthy_web": 525.178
+          },
+          "water_checks": 1,
+          "reused_water_confirmations": 1,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 9.136
+        },
+        "B": {
+          "cold_ms": 28803,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 3527.409,
+            "other": 931.215,
+            "supervisor_slots_or_owner_worker": 0.026,
+            "lifecycle_blocking_flock": 3740.989,
+            "owner_quota_status": 5886.135,
+            "owner_nfs_verification": 1497.915,
+            "water_other_inclusive_remainder": 21.046,
+            "water_monitor_blocking_flock": 4492.127,
+            "capacity_admission_including_driver_probe": 652.394,
+            "create_fixture": 379.52,
+            "create_backend": 673.864,
+            "backend_ready": 6272.224,
+            "ensured_state_readback": 293.419,
+            "end_dispatch_to_healthy_web": 434.716
+          },
+          "water_checks": 4,
+          "reused_water_confirmations": 4,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 4513.174
+        },
+        "C": {
+          "cold_ms": 28964,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 3570.747,
+            "other": 1116.253,
+            "supervisor_slots_or_owner_worker": 0.028,
+            "lifecycle_blocking_flock": 2725.845,
+            "owner_quota_status": 5518.959,
+            "owner_nfs_verification": 1596.424,
+            "water_other_inclusive_remainder": 23.904,
+            "water_monitor_blocking_flock": 4707.499,
+            "capacity_admission_including_driver_probe": 663.71,
+            "create_fixture": 363.832,
+            "create_backend": 525.172,
+            "backend_ready": 7639.356,
+            "ensured_state_readback": 305.141,
+            "end_dispatch_to_healthy_web": 207.131
+          },
+          "water_checks": 4,
+          "reused_water_confirmations": 4,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 4731.403
+        },
+        "D": {
+          "cold_ms": 24872,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 3461.594,
+            "other": 1046.268,
+            "supervisor_slots_or_owner_worker": 0.025,
+            "lifecycle_blocking_flock": 1843.943,
+            "owner_quota_status": 6347.005,
+            "owner_nfs_verification": 1360.89,
+            "water_other_inclusive_remainder": 15.944,
+            "water_monitor_blocking_flock": 2289.286,
+            "capacity_admission_including_driver_probe": 673.451,
+            "create_fixture": 354.018,
+            "create_backend": 622.689,
+            "backend_ready": 5967.874,
+            "ensured_state_readback": 322.966,
+            "end_dispatch_to_healthy_web": 567.047
+          },
+          "water_checks": 3,
+          "reused_water_confirmations": 3,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2305.23
+        },
+        "E": {
+          "cold_ms": 24694,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 3381.492,
+            "other": 1303.479,
+            "supervisor_slots_or_owner_worker": 0.035,
+            "lifecycle_blocking_flock": 1052.02,
+            "owner_quota_status": 6809.488,
+            "owner_nfs_verification": 1292.631,
+            "water_other_inclusive_remainder": 12.343,
+            "water_monitor_blocking_flock": 2284.27,
+            "capacity_admission_including_driver_probe": 613.817,
+            "create_fixture": 352.893,
+            "create_backend": 650.936,
+            "backend_ready": 6102.122,
+            "ensured_state_readback": 368.275,
+            "end_dispatch_to_healthy_web": 470.198
+          },
+          "water_checks": 2,
+          "reused_water_confirmations": 2,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2296.613
+        }
+      },
+      "idle_reclaim_seconds": 215.383,
+      "remaining_containers": 0,
+      "ledger_after_recycle": {
+        "model": 0,
+        "quota": 0,
+        "native": 0,
+        "settles": 0,
+        "qualified": 0,
+        "quota_events": 0,
+        "worker": 0,
+        "supplier": 0,
+        "distinct_upstream": 0
+      },
+      "resources": {
+        "seconds_covered": 267.45997190475464,
+        "samples": 268,
+        "first": "2026-12-07T07:56:50.744970+00:00",
+        "last": "2026-12-07T08:01:17.823038+00:00",
+        "max_gap_seconds": 1.0,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1375539200,
+        "peak_simultaneous_workspace_and_controls_bytes": 1774034944,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 52542230528,
+          "target": 301949366272,
+          "archive_host": 52542230528
+        },
+        "guest_backup_samples": 16,
+        "min_guest_backup_available_bytes": 16712921088,
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          0
+        ]
+      },
+      "evidence_sha256": {
+        "browser": "758c0e1f2c5b1a0bf5649acf51b1f4931d2c2b587e01c2468e7c2b9e24e9da06",
+        "trace": "8f6d16432371f278e0d3bd18bd19416fcecdd18c82a0dc230da9a33a81b8486b",
+        "resource_report": "e33d43a179d4d44975521ed62f4ce891ff56ae0cc1f6d6d2859099ffb05cddea"
+      }
+    },
+    {
+      "round": 2,
+      "started_utc": "2026-12-07T08:01:18.761Z",
+      "finished_utc": "2026-12-07T08:02:06.632Z",
+      "browser_status": "cold_files_passed",
+      "p95_ms": 26944,
+      "group_first_ticket_to_last_healthy_ms": 27463,
+      "over_30s": 0,
+      "zero_residents_at_start": true,
+      "overflow": "workspace_capacity",
+      "residents_unchanged_after_overflow": 5,
+      "simultaneous_private_files_matched": 5,
+      "accounts": {
+        "A": {
+          "cold_ms": 21360,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1443.966,
+            "other": 1047.022,
+            "supervisor_slots_or_owner_worker": 0.027,
+            "lifecycle_blocking_flock": 1790.372,
+            "owner_quota_status": 5639.377,
+            "owner_nfs_verification": 1507.791,
+            "water_other_inclusive_remainder": 17.789,
+            "water_monitor_blocking_flock": 2334.292,
+            "capacity_admission_including_driver_probe": 672.226,
+            "create_fixture": 336.84,
+            "create_backend": 602.425,
+            "backend_ready": 5272.752,
+            "ensured_state_readback": 277.73,
+            "end_dispatch_to_healthy_web": 417.391
+          },
+          "water_checks": 3,
+          "reused_water_confirmations": 3,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2352.081
+        },
+        "B": {
+          "cold_ms": 16334,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1413.419,
+            "other": 1282.686,
+            "supervisor_slots_or_owner_worker": 0.025,
+            "lifecycle_blocking_flock": 188.579,
+            "owner_quota_status": 5359.708,
+            "owner_nfs_verification": 1360.999,
+            "water_other_inclusive_remainder": 6.298,
+            "water_monitor_blocking_flock": 0.008,
+            "capacity_admission_including_driver_probe": 894.891,
+            "create_fixture": 390.549,
+            "create_backend": 484.552,
+            "backend_ready": 4466.992,
+            "ensured_state_readback": 309.482,
+            "end_dispatch_to_healthy_web": 176.813
+          },
+          "water_checks": 1,
+          "reused_water_confirmations": 1,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 6.306
+        },
+        "C": {
+          "cold_ms": 26944,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1406.991,
+            "other": 1089.291,
+            "supervisor_slots_or_owner_worker": 0.027,
+            "lifecycle_blocking_flock": 3417.797,
+            "owner_quota_status": 6046.109,
+            "owner_nfs_verification": 1213.233,
+            "water_other_inclusive_remainder": 20.975,
+            "water_monitor_blocking_flock": 5874.793,
+            "capacity_admission_including_driver_probe": 647.946,
+            "create_fixture": 325.491,
+            "create_backend": 812.141,
+            "backend_ready": 5325.92,
+            "ensured_state_readback": 269.419,
+            "end_dispatch_to_healthy_web": 493.868
+          },
+          "water_checks": 4,
+          "reused_water_confirmations": 4,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 5895.768
+        },
+        "D": {
+          "cold_ms": 23412,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1271.544,
+            "other": 1185.53,
+            "supervisor_slots_or_owner_worker": 0.059,
+            "lifecycle_blocking_flock": 2814.157,
+            "owner_quota_status": 6052.861,
+            "owner_nfs_verification": 1175.051,
+            "water_other_inclusive_remainder": 19.131,
+            "water_monitor_blocking_flock": 2344.273,
+            "capacity_admission_including_driver_probe": 668.245,
+            "create_fixture": 292.571,
+            "create_backend": 914.774,
+            "backend_ready": 5846.073,
+            "ensured_state_readback": 299.073,
+            "end_dispatch_to_healthy_web": 528.658
+          },
+          "water_checks": 4,
+          "reused_water_confirmations": 4,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2363.404
+        },
+        "E": {
+          "cold_ms": 18132,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1329.85,
+            "other": 1373.216,
+            "supervisor_slots_or_owner_worker": 0.024,
+            "lifecycle_blocking_flock": 1574.873,
+            "owner_quota_status": 4804.499,
+            "owner_nfs_verification": 1321.445,
+            "water_other_inclusive_remainder": 7.936,
+            "water_monitor_blocking_flock": 0.008,
+            "capacity_admission_including_driver_probe": 617.292,
+            "create_fixture": 384.414,
+            "create_backend": 488.352,
+            "backend_ready": 5311.217,
+            "ensured_state_readback": 351.356,
+            "end_dispatch_to_healthy_web": 567.518
+          },
+          "water_checks": 2,
+          "reused_water_confirmations": 2,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 7.945
+        }
+      },
+      "idle_reclaim_seconds": 213.317,
+      "remaining_containers": 0,
+      "ledger_after_recycle": {
+        "model": 0,
+        "quota": 0,
+        "native": 0,
+        "settles": 0,
+        "qualified": 0,
+        "quota_events": 0,
+        "worker": 0,
+        "supplier": 0,
+        "distinct_upstream": 0
+      },
+      "resources": {
+        "seconds_covered": 261.5422623157501,
+        "samples": 262,
+        "first": "2026-12-07T08:01:18.823334+00:00",
+        "last": "2026-12-07T08:05:39.893770+00:00",
+        "max_gap_seconds": 1.0,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1319763968,
+        "peak_simultaneous_workspace_and_controls_bytes": 1737613312,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 52534743040,
+          "target": 311488057344,
+          "archive_host": 52534743040
+        },
+        "guest_backup_samples": 16,
+        "min_guest_backup_available_bytes": 16712921088,
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          0
+        ]
+      },
+      "evidence_sha256": {
+        "browser": "38474975188449ba59f478b600ba57158cab6ff6a61ac03af2412bc81383469f",
+        "trace": "6ba8d3967ca818d7033be2b322b499815e77e0ab830777a802fdd916ef2ed62b",
+        "resource_report": "f1829a807043c73fad3b9308e014591bfcb08a3b1331b5dd1a3a5612107ab9c0"
+      }
+    },
+    {
+      "round": 3,
+      "started_utc": "2026-12-07T08:05:41.257Z",
+      "finished_utc": "2026-12-07T08:06:26.308Z",
+      "browser_status": "cold_files_passed",
+      "p95_ms": 25262,
+      "group_first_ticket_to_last_healthy_ms": 26450,
+      "over_30s": 0,
+      "zero_residents_at_start": true,
+      "overflow": "workspace_capacity",
+      "residents_unchanged_after_overflow": 5,
+      "simultaneous_private_files_matched": 5,
+      "accounts": {
+        "A": {
+          "cold_ms": 18807,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1606.346,
+            "other": 1181.244,
+            "supervisor_slots_or_owner_worker": 0.028,
+            "lifecycle_blocking_flock": 1030.475,
+            "owner_quota_status": 6374.301,
+            "owner_nfs_verification": 1227.301,
+            "water_other_inclusive_remainder": 10.305,
+            "water_monitor_blocking_flock": 0.01,
+            "capacity_admission_including_driver_probe": 686.187,
+            "create_fixture": 340.905,
+            "create_backend": 551.208,
+            "backend_ready": 5003.75,
+            "ensured_state_readback": 303.05,
+            "end_dispatch_to_healthy_web": 492.89
+          },
+          "water_checks": 2,
+          "reused_water_confirmations": 2,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 10.315
+        },
+        "B": {
+          "cold_ms": 22249,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1414.569,
+            "other": 967.316,
+            "supervisor_slots_or_owner_worker": 0.014,
+            "lifecycle_blocking_flock": 2805.113,
+            "owner_quota_status": 5531.346,
+            "owner_nfs_verification": 1572.72,
+            "water_other_inclusive_remainder": 21.894,
+            "water_monitor_blocking_flock": 2363.283,
+            "capacity_admission_including_driver_probe": 672.397,
+            "create_fixture": 320.505,
+            "create_backend": 626.007,
+            "backend_ready": 5417.762,
+            "ensured_state_readback": 336.605,
+            "end_dispatch_to_healthy_web": 199.47
+          },
+          "water_checks": 4,
+          "reused_water_confirmations": 4,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2385.177
+        },
+        "C": {
+          "cold_ms": 21436,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1463.066,
+            "other": 939.67,
+            "supervisor_slots_or_owner_worker": 0.026,
+            "lifecycle_blocking_flock": 1625.082,
+            "owner_quota_status": 5374.601,
+            "owner_nfs_verification": 1492.104,
+            "water_other_inclusive_remainder": 14.926,
+            "water_monitor_blocking_flock": 2356.078,
+            "capacity_admission_including_driver_probe": 685.386,
+            "create_fixture": 343.543,
+            "create_backend": 548.078,
+            "backend_ready": 5853.63,
+            "ensured_state_readback": 300.887,
+            "end_dispatch_to_healthy_web": 439.925
+          },
+          "water_checks": 3,
+          "reused_water_confirmations": 3,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 2371.004
+        },
+        "D": {
+          "cold_ms": 25262,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1396.574,
+            "other": 1249.397,
+            "supervisor_slots_or_owner_worker": 0.02,
+            "lifecycle_blocking_flock": 3534.912,
+            "owner_quota_status": 5786.915,
+            "owner_nfs_verification": 1268.558,
+            "water_other_inclusive_remainder": 23.373,
+            "water_monitor_blocking_flock": 5150.073,
+            "capacity_admission_including_driver_probe": 640.923,
+            "create_fixture": 361.234,
+            "create_backend": 705.171,
+            "backend_ready": 4431.776,
+            "ensured_state_readback": 304.296,
+            "end_dispatch_to_healthy_web": 408.781
+          },
+          "water_checks": 5,
+          "reused_water_confirmations": 5,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 5173.445
+        },
+        "E": {
+          "cold_ms": 18099,
+          "file_put_status": 200,
+          "private_readback_and_health": "passed",
+          "exclusive_stages_ms": {
+            "ticket_to_supervisor": 1486.793,
+            "other": 1215.891,
+            "supervisor_slots_or_owner_worker": 0.036,
+            "lifecycle_blocking_flock": 0.014,
+            "owner_quota_status": 6624.783,
+            "owner_nfs_verification": 1337.646,
+            "water_other_inclusive_remainder": 3.445,
+            "water_monitor_blocking_flock": 20.12,
+            "capacity_admission_including_driver_probe": 846.357,
+            "create_fixture": 370.031,
+            "create_backend": 614.026,
+            "backend_ready": 4809.931,
+            "ensured_state_readback": 337.471,
+            "end_dispatch_to_healthy_web": 431.456
+          },
+          "water_checks": 1,
+          "reused_water_confirmations": 1,
+          "water_guest_probes": 0,
+          "water_check_inclusive_ms": 23.564
+        }
+      },
+      "idle_reclaim_seconds": 215.41,
+      "remaining_containers": 0,
+      "ledger_after_recycle": {
+        "model": 0,
+        "quota": 0,
+        "native": 0,
+        "settles": 0,
+        "qualified": 0,
+        "quota_events": 0,
+        "worker": 0,
+        "supplier": 0,
+        "distinct_upstream": 0
+      },
+      "resources": {
+        "seconds_covered": 260.83354139328003,
+        "samples": 261,
+        "first": "2026-12-07T08:05:41.894318+00:00",
+        "last": "2026-12-07T08:10:01.966176+00:00",
+        "max_gap_seconds": 1.0,
+        "max_active": 5,
+        "peak_simultaneous_workspace_bytes": 1322491904,
+        "peak_simultaneous_workspace_and_controls_bytes": 1735270400,
+        "host_oom_change": 0,
+        "min_disk_available_bytes": {
+          "docker": 52527058944,
+          "target": 313228611584,
+          "archive_host": 52527058944
+        },
+        "guest_backup_samples": 16,
+        "min_guest_backup_available_bytes": 16712921088,
+        "water_states": [
+          "normal"
+        ],
+        "water_transition_sequences": [
+          0
+        ]
+      },
+      "evidence_sha256": {
+        "browser": "2a2110bcf39b3ff56726fef3e6f739fee79eb024928b5c9e02995d4ca54558a1",
+        "trace": "f4c88ea60e37972e6524c748df67c16402484c03428728a142f5d82ead50a717",
+        "resource_report": "130a7fa0c6664b519103015b469c5398b7e8a65cdd833205aa56fdc460f50aa0"
+      }
+    }
+  ],
+  "supplemental": {
+    "samples": 15,
+    "p95_ms": 28964,
+    "over_30000_ms": 0,
+    "p50_ms": 22249
+  },
+  "previous_full_rounds": {
+    "samples": 10,
+    "p95_ms": 30502,
+    "over_30000_ms": 1
+  },
+  "instrumentation": {
+    "scope": "monotonic private per-process hooks; included in the measured browser intervals; application and browser verifier frozen",
+    "wrapper_per_call_ns": 779.572854291417,
+    "import_setup_median_ns": 5863629.5,
+    "round_definition": "Water/capacity totals include nested work. partition_ms alone is exclusive per browser request, not additive across owners. Wait is real elapsed time inside blocking flock (includes syscall scheduling); ownership counts successful acquire through the start of unlock and excludes implicit close on teardown. Docker checkpoints and both volume-check creates must independently fall within the traced owner method. Dependency attribution for interleaved owners uses overlap, not proof of counterfactual latency.",
+    "all_start_calls": {
+      "water_decisions": 43,
+      "shared_water_confirmations": 43,
+      "full_water_observations": 0,
+      "guest_rpc": 0,
+      "handoff_not_acquired": 28,
+      "lifecycle_blocking_acquires": 58
+    },
+    "inclusive_stage_distributions_ms": {
+      "lifecycle_blocking_wait": {
+        "n": 15,
+        "min": 0.014,
+        "p50": 1790.372,
+        "p95_nearest_rank": 3740.989,
+        "max": 3740.989
+      },
+      "pre_admission_lifecycle_wait": {
+        "n": 15,
+        "min": 0.004,
+        "p50": 1790.362,
+        "p95_nearest_rank": 3740.981,
+        "max": 3740.981
+      },
+      "lifecycle_successful_hold": {
+        "n": 15,
+        "min": 1220.368,
+        "p50": 1303.393,
+        "p95_nearest_rank": 1573.46,
+        "max": 1573.46
+      },
+      "water_decision_inclusive": {
+        "n": 15,
+        "min": 6.306,
+        "p50": 2352.081,
+        "p95_nearest_rank": 5895.768,
+        "max": 5895.768
+      },
+      "monitor_flock_wait": {
+        "n": 15,
+        "min": 0.008,
+        "p50": 2334.292,
+        "p95_nearest_rank": 5874.793,
+        "max": 5874.793
+      },
+      "water_guest_rpc": {
+        "n": 15,
+        "min": 0.0,
+        "p50": 0.0,
+        "p95_nearest_rank": 0.0,
+        "max": 0.0
+      },
+      "water_host_space": {
+        "n": 15,
+        "min": 1.745,
+        "p50": 11.264,
+        "p95_nearest_rank": 16.995,
+        "max": 16.995
+      },
+      "capacity_with_driver": {
+        "n": 15,
+        "min": 613.817,
+        "p50": 672.226,
+        "p95_nearest_rank": 894.891,
+        "max": 894.891
+      },
+      "driver_free_probe": {
+        "n": 15,
+        "min": 569.377,
+        "p50": 623.753,
+        "p95_nearest_rank": 845.97,
+        "max": 845.97
+      },
+      "resident_census": {
+        "n": 15,
+        "min": 32.493,
+        "p50": 47.173,
+        "p95_nearest_rank": 49.749,
+        "max": 49.749
+      },
+      "owner_quota": {
+        "n": 15,
+        "min": 4804.499,
+        "p50": 5786.915,
+        "p95_nearest_rank": 6809.488,
+        "max": 6809.488
+      },
+      "owner_nfs_client_probe": {
+        "n": 15,
+        "min": 1175.051,
+        "p50": 1360.89,
+        "p95_nearest_rank": 1596.424,
+        "max": 1596.424
+      },
+      "readiness": {
+        "n": 15,
+        "min": 4431.776,
+        "p50": 5325.92,
+        "p95_nearest_rank": 7639.356,
+        "max": 7639.356
+      },
+      "web_after_dispatch": {
+        "n": 15,
+        "min": 176.813,
+        "p50": 439.925,
+        "p95_nearest_rank": 567.518,
+        "max": 567.518
+      },
+      "supervisor_worker_wait": {
+        "n": 15,
+        "min": 0.014,
+        "p50": 0.027,
+        "p95_nearest_rank": 0.059,
+        "max": 0.059
+      }
+    },
+    "trace_and_reducer_sha256": {
+      "aggregate.py": "1169904a52fa5c6ec00e2488c709e3f87731c783d6e7339d51c8e8698e73d03a",
+      "cold_timing.py": "c59a924568d67491f26ec82e555910b5f65b205fc38fa1a6d51102795f0048c7",
+      "service_timing.py": "c678daca52dfb98545d04016aa9133e2c6102fa3f791c9cdb4e47943d5a8454c",
+      "sitecustomize.py": "b053e3f4c1754bfa08c20bcf52a8f862521a3ebe701a3ba57e3d009c12e95e78",
+      "summarize.py": "449af2fa2ac5615d2cbc1ea85b24d7ba1184ce47f4b8f33334b64cf69ef16ea8",
+      "verify_probe.py": "073cdf53c78083e9351116bf492f548d85d5d7a0aacb83d59189efcb934a831f"
+    },
+    "overflow_before_container_create": true
+  },
+  "media": {
+    "src_and_dst_quota_verified": 6,
+    "different_filesystems": 12,
+    "new_disk_layout": "src and all new restored copies on primary NVMe; dedicated backup on second NVMe",
+    "two_physical_disks": true
+  },
+  "accounting": {
+    "model": 0,
+    "quota": 0,
+    "native": 0,
+    "settles": 0,
+    "qualified": 0,
+    "quota_events": 0,
+    "worker": 0,
+    "supplier": 0,
+    "distinct_upstream": 0
+  },
+  "closure": {
+    "guest_powered_off": true,
+    "relay_down": true,
+    "oncall_down": true,
+    "closed_ports": {
+      "19060": true,
+      "19061": true,
+      "19062": true,
+      "19063": true,
+      "37533": true,
+      "58563": true
+    }
+  },
+  "protected_deploy": {
+    "original_source_and_restores_stat_match": true,
+    "source_disks": 2,
+    "restore_disks": 2,
+    "backup_disk": 1,
+    "production_candidate_gate": true,
+    "roster": {
+      "a": true,
+      "b": true
+    },
+    "max_slots": 2,
+    "budget_mib": {
+      "host_memory_floor_mib": 16384,
+      "volume_free_floor_mib": 32768,
+      "workspace_memory_mib": 4288
+    },
+    "short_path_removed": true
+  },
+  "ten": {
+    "runtime_revision": "8ba48a6932ecdd12104eb9dc88d8bdf49796ea3b",
+    "browser_smoke": {
+      "node": "v22.23.2",
+      "vite": "7.3.6",
+      "playwright": "1.63.0",
+      "chromium": "153.0.8010.12"
+    },
+    "installed_packages_matching_lock": 561,
+    "frontend_lock_sha256": "59e2f571c0b4aa71213fdaa9c8742f0f66eddb7099498d327dbbcaac9e5acbe0",
+    "source_and_overflow_identities": 11,
+    "volumes_created": 0,
+    "actual_cold_runs": 0,
+    "preflight": {
+      "at_utc": "2026-12-07T08:12:01.056600+00:00",
+      "mode": "provision",
+      "layout": "local-destinations",
+      "docker_root": "/var/lib/docker",
+      "physical_media_distinct": true,
+      "source_slots": 2,
+      "candidate_slots": 10,
+      "roles": "abcdefghijk",
+      "archive_image_bytes": 34359738368,
+      "candidate_capacity": {
+        "workspace_memory_mib": 21440,
+        "host_memory_floor_mib": 20672,
+        "volume_free_floor_mib": 36864
+      },
+      "host_memory_mib": {
+        "available": 174566,
+        "required": 42112
+      },
+      "disks": {
+        "docker": {
+          "available_bytes": 52759588864,
+          "required_bytes": 60129542144,
+          "shortfall_bytes": 7369953280
+        },
+        "target": {
+          "available_bytes": 313409490944,
+          "required_bytes": 60129542144,
+          "shortfall_bytes": 0
+        },
+        "target_build": {
+          "available_bytes": 313409490944,
+          "required_bytes": 126701535232,
+          "shortfall_bytes": 0
+        },
+        "backup_build": {
+          "available_bytes": 52759588864,
+          "required_bytes": 51539607552,
+          "shortfall_bytes": 0
+        }
+      },
+      "blockers": [
+        "docker"
+      ],
+      "ready": false
+    },
+    "offline_tests": {
+      "manager_storage_supervisor_passed": 156,
+      "authority_passed": 15,
+      "authority_skipped_integration": 1,
+      "router_node_passed": 12,
+      "ten_preflight_and_gate_passed": 5,
+      "gate_sql_exercised_in_ephemeral_postgres_18": true
+    }
+  },
+  "observation": {
+    "active_peak": 5,
+    "samples": 1195,
+    "host_oom_delta": 0,
+    "docker_oom_events": {
+      "m1": 0,
+      "m2": 0
+    },
+    "source_oncall_increment": 0,
+    "collection_errors": 0,
+    "cgroup_max_oom": 0,
+    "cgroup_max_oom_kill": 0,
+    "target_last_water_state": "normal",
+    "target_water_transition_count": 0
+  },
+  "archive_manifest_sha256": "16f7007f5b93e5f4f3a5e6edc47742a9447e8bc32a68f30fa6e915b8e6e555d8"
+}

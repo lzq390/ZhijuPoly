@@ -44,7 +44,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
       process.env.DEV_MCP_PROXY_ALLOWED_HOSTS ?? mcpEnv.DEV_MCP_PROXY_ALLOWED_HOSTS
     )
     : undefined;
-  const candidateFonts: Plugin | undefined = command === "serve" && mode === "m2" && process.env.OPENSCIENCE_M6_LOCAL_FONTS === "1"
+  const candidateFonts: Plugin | undefined = mode === "m2" && process.env.OPENSCIENCE_M6_LOCAL_FONTS === "1"
     ? {
         name: "openscience-operator-local-fonts",
         enforce: "pre",

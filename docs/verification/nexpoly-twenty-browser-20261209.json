@@ -1,0 +1,2240 @@
+{
+  "date": "2026-12-09",
+  "measurement": "Chromium on same host. Each synthetic account uses its own browser context. Stage up to four login forms before the shared login-submit barrier. After all users are authorized and their hidden workspace is ready, synchronize real sidebar clicks. End when verified private history is visible, own session list confirmed and editor received input. Nearest rank over planned clicks.",
+  "data_dir": "/data/lzq/nexpoly-m6-twenty-local-20261209",
+  "clean_one": {
+    "per_round": [
+      {
+        "file": "browsers-formal/round-1-1.json",
+        "sha256": "7f2cb55001c4d6e9cdc8da725f2efc9247bd0340734efad70aa34bfb994b6835",
+        "started": "2026-12-09T07:31:35.175Z",
+        "ended": "2026-12-09T07:31:43.754Z",
+        "phases": {
+          "first": {
+            "spread_ms": null,
+            "p95_all_ms": 1772.6
+          },
+          "return": {
+            "spread_ms": null,
+            "p95_all_ms": 1657.3
+          }
+        },
+        "owners": {
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 1718.099853515625,
+            "auth_ms": 358.39990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1772.6,
+              "animation_end_ms": 1219.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1657.3,
+              "animation_end_ms": 1185.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      },
+      {
+        "file": "browsers-formal/round-2-1.json",
+        "sha256": "cc8da9229f30fc8b12167a0830366786aefbb2ff174e716aa4609ad4656aeaf1",
+        "started": "2026-12-09T07:32:43.207Z",
+        "ended": "2026-12-09T07:32:51.395Z",
+        "phases": {
+          "first": {
+            "spread_ms": null,
+            "p95_all_ms": 1303.4
+          },
+          "return": {
+            "spread_ms": null,
+            "p95_all_ms": 1688.7
+          }
+        },
+        "owners": {
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 1773.699951171875,
+            "auth_ms": 338.599853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1303.4,
+              "animation_end_ms": 1243,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1688.7,
+              "animation_end_ms": 1197.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      },
+      {
+        "file": "browsers-formal/round-3-1.json",
+        "sha256": "98fca74bdd28df40fe979d2b59515a5abab03bd2016800605b51eda6ee788826",
+        "started": "2026-12-09T07:32:51.833Z",
+        "ended": "2026-12-09T07:32:59.959Z",
+        "phases": {
+          "first": {
+            "spread_ms": null,
+            "p95_all_ms": 1286.1
+          },
+          "return": {
+            "spread_ms": null,
+            "p95_all_ms": 1674.6
+          }
+        },
+        "owners": {
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 1777.300048828125,
+            "auth_ms": 357.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1286.1,
+              "animation_end_ms": 1218.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1674.6,
+              "animation_end_ms": 1183.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      }
+    ],
+    "login_ready_p95_ms": 1777.300048828125,
+    "first": {
+      "planned": 3,
+      "successes": 3,
+      "within_2000ms": 3,
+      "p95_all_ms": 1772.6,
+      "max_success_ms": 1772.6,
+      "editor_hit_at_animation_end": 3
+    },
+    "return": {
+      "planned": 3,
+      "successes": 3,
+      "within_2000ms": 3,
+      "p95_all_ms": 1688.7,
+      "max_success_ms": 1688.7,
+      "editor_hit_at_animation_end": 3
+    }
+  },
+  "clean_twenty": {
+    "per_round": [
+      {
+        "file": "browsers-formal/round-1-20.json",
+        "sha256": "21554a213606e8bb8891c535fb210b890f47e254bc52e0a113845290d2891505",
+        "started": "2026-12-09T07:31:44.219Z",
+        "ended": "2026-12-09T07:32:12.198Z",
+        "phases": {
+          "first": {
+            "spread_ms": 12.3,
+            "p95_all_ms": 1921.4
+          },
+          "return": {
+            "spread_ms": 24.7,
+            "p95_all_ms": 1736
+          }
+        },
+        "owners": {
+          "h": {
+            "setup": true,
+            "ready_from_login_ms": 3049.699951171875,
+            "auth_ms": 364,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1690.4,
+              "animation_end_ms": 1558.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1710,
+              "animation_end_ms": 1515.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 3141.800048828125,
+            "auth_ms": 374.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1835,
+              "animation_end_ms": 1430.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1512.4,
+              "animation_end_ms": 1445,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "m": {
+            "setup": true,
+            "ready_from_login_ms": 3156.60009765625,
+            "auth_ms": 490.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1686.2,
+              "animation_end_ms": 1559.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1613.6,
+              "animation_end_ms": 1349,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "g": {
+            "setup": true,
+            "ready_from_login_ms": 3397.400146484375,
+            "auth_ms": 622.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1666.8,
+              "animation_end_ms": 1539.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1612.2,
+              "animation_end_ms": 1517.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "n": {
+            "setup": true,
+            "ready_from_login_ms": 4123.60009765625,
+            "auth_ms": 1039.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1813.3,
+              "animation_end_ms": 1609.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1730.9,
+              "animation_end_ms": 1555.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "p": {
+            "setup": true,
+            "ready_from_login_ms": 4217.599853515625,
+            "auth_ms": 992.099853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1896.7,
+              "animation_end_ms": 1636.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1617.7,
+              "animation_end_ms": 1367.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "o": {
+            "setup": true,
+            "ready_from_login_ms": 4436.800048828125,
+            "auth_ms": 1274.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1506.1,
+              "animation_end_ms": 1430,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1672.6,
+              "animation_end_ms": 1590.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "r": {
+            "setup": true,
+            "ready_from_login_ms": 4480.300048828125,
+            "auth_ms": 1188.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1793.6,
+              "animation_end_ms": 1379.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1454.8,
+              "animation_end_ms": 1401.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "e": {
+            "setup": true,
+            "ready_from_login_ms": 4399.199951171875,
+            "auth_ms": 1334.199951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1672.7,
+              "animation_end_ms": 1547.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1584.3,
+              "animation_end_ms": 1491.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "f": {
+            "setup": true,
+            "ready_from_login_ms": 4647,
+            "auth_ms": 1466.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1838.4,
+              "animation_end_ms": 1514.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1700.9,
+              "animation_end_ms": 1503.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "j": {
+            "setup": true,
+            "ready_from_login_ms": 4569.400146484375,
+            "auth_ms": 1340.400146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1927.9,
+              "animation_end_ms": 1606.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1403.4,
+              "animation_end_ms": 1368.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "k": {
+            "setup": true,
+            "ready_from_login_ms": 4683.89990234375,
+            "auth_ms": 1506.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1759.6,
+              "animation_end_ms": 1599.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1617.4,
+              "animation_end_ms": 1541.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "l": {
+            "setup": true,
+            "ready_from_login_ms": 4644.39990234375,
+            "auth_ms": 1424.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1800.4,
+              "animation_end_ms": 1623,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1736,
+              "animation_end_ms": 1367.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "i": {
+            "setup": true,
+            "ready_from_login_ms": 4651.7998046875,
+            "auth_ms": 1554.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1921.4,
+              "animation_end_ms": 1725.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1720.9,
+              "animation_end_ms": 1543.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "b": {
+            "setup": true,
+            "ready_from_login_ms": 4449.89990234375,
+            "auth_ms": 1557.2998046875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1832,
+              "animation_end_ms": 1431.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1771.4,
+              "animation_end_ms": 1618.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "c": {
+            "setup": true,
+            "ready_from_login_ms": 4591.89990234375,
+            "auth_ms": 1513.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1525.8,
+              "animation_end_ms": 1414.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1679.5,
+              "animation_end_ms": 1454.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "d": {
+            "setup": true,
+            "ready_from_login_ms": 4904,
+            "auth_ms": 1597.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1601.3,
+              "animation_end_ms": 1525,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1717.4,
+              "animation_end_ms": 1635.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "q": {
+            "setup": true,
+            "ready_from_login_ms": 4764.10009765625,
+            "auth_ms": 1617,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1781.4,
+              "animation_end_ms": 1422.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1616.2,
+              "animation_end_ms": 1360.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "s": {
+            "setup": true,
+            "ready_from_login_ms": 5161.699951171875,
+            "auth_ms": 1661.400146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1819.2,
+              "animation_end_ms": 1427.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1485.6,
+              "animation_end_ms": 1411.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "t": {
+            "setup": true,
+            "ready_from_login_ms": 5316,
+            "auth_ms": 1644.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1470.5,
+              "animation_end_ms": 1422.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1467.6,
+              "animation_end_ms": 1411,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      },
+      {
+        "file": "browsers-formal/round-2-20.json",
+        "sha256": "d862489fab3ac4f4d9f2bee3f684bb957ba31d5896a12573a25f659a7bfb8a04",
+        "started": "2026-12-09T07:32:12.681Z",
+        "ended": "2026-12-09T07:32:42.719Z",
+        "phases": {
+          "first": {
+            "spread_ms": 5.2,
+            "p95_all_ms": 1786.9
+          },
+          "return": {
+            "spread_ms": 26.7,
+            "p95_all_ms": 1731.6
+          }
+        },
+        "owners": {
+          "h": {
+            "setup": true,
+            "ready_from_login_ms": 3326.5,
+            "auth_ms": 422.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1638.6,
+              "animation_end_ms": 1558.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1501.3,
+              "animation_end_ms": 1370.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "d": {
+            "setup": true,
+            "ready_from_login_ms": 3467,
+            "auth_ms": 493.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1400.3,
+              "animation_end_ms": 1336.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1615.8,
+              "animation_end_ms": 1322.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 3477.199951171875,
+            "auth_ms": 544.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1376.3,
+              "animation_end_ms": 1306.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1676.6,
+              "animation_end_ms": 1357.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "c": {
+            "setup": true,
+            "ready_from_login_ms": 3532.60009765625,
+            "auth_ms": 804.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1588.9,
+              "animation_end_ms": 1517.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1694.9,
+              "animation_end_ms": 1423.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "i": {
+            "setup": true,
+            "ready_from_login_ms": 4452.300048828125,
+            "auth_ms": 1175.599853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1750.5,
+              "animation_end_ms": 1677.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1739.2,
+              "animation_end_ms": 1381.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "b": {
+            "setup": true,
+            "ready_from_login_ms": 4533.7998046875,
+            "auth_ms": 1125.2998046875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1751.2,
+              "animation_end_ms": 1499.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1434.6,
+              "animation_end_ms": 1281.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "l": {
+            "setup": true,
+            "ready_from_login_ms": 5173,
+            "auth_ms": 1239.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1640.9,
+              "animation_end_ms": 1389.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1332.5,
+              "animation_end_ms": 1281,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "j": {
+            "setup": true,
+            "ready_from_login_ms": 5992.89990234375,
+            "auth_ms": 1347.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1790.3,
+              "animation_end_ms": 1587.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1553.5,
+              "animation_end_ms": 1486.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "k": {
+            "setup": true,
+            "ready_from_login_ms": 6118.10009765625,
+            "auth_ms": 1312.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1647.8,
+              "animation_end_ms": 1359.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1701.7,
+              "animation_end_ms": 1385,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "p": {
+            "setup": true,
+            "ready_from_login_ms": 6130.599853515625,
+            "auth_ms": 1406,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1534.6,
+              "animation_end_ms": 1441.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1694.3,
+              "animation_end_ms": 1389.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "t": {
+            "setup": true,
+            "ready_from_login_ms": 5245,
+            "auth_ms": 1753.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1550.1,
+              "animation_end_ms": 1464,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1715.8,
+              "animation_end_ms": 1434.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "s": {
+            "setup": true,
+            "ready_from_login_ms": 5812.300048828125,
+            "auth_ms": 1662.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1704.5,
+              "animation_end_ms": 1430.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1727.8,
+              "animation_end_ms": 1361.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "o": {
+            "setup": true,
+            "ready_from_login_ms": 6429.300048828125,
+            "auth_ms": 1576.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1666.8,
+              "animation_end_ms": 1597.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1632.5,
+              "animation_end_ms": 1518.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "g": {
+            "setup": true,
+            "ready_from_login_ms": 6563.300048828125,
+            "auth_ms": 1540.099853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1781.3,
+              "animation_end_ms": 1552.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1448.2,
+              "animation_end_ms": 1373.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "m": {
+            "setup": true,
+            "ready_from_login_ms": 6620.89990234375,
+            "auth_ms": 1535.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1514.2,
+              "animation_end_ms": 1428,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1574.4,
+              "animation_end_ms": 1310,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "r": {
+            "setup": true,
+            "ready_from_login_ms": 5617.199951171875,
+            "auth_ms": 1760.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1558.4,
+              "animation_end_ms": 1463.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1701.5,
+              "animation_end_ms": 1400.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "q": {
+            "setup": true,
+            "ready_from_login_ms": 5660.2001953125,
+            "auth_ms": 1769.2001953125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1560.5,
+              "animation_end_ms": 1475.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1727.8,
+              "animation_end_ms": 1433.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "e": {
+            "setup": true,
+            "ready_from_login_ms": 6266.5,
+            "auth_ms": 1590.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1779.8,
+              "animation_end_ms": 1545.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1439.5,
+              "animation_end_ms": 1370.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "n": {
+            "setup": true,
+            "ready_from_login_ms": 6228.800048828125,
+            "auth_ms": 1587,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1463.4,
+              "animation_end_ms": 1395.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1731.6,
+              "animation_end_ms": 1403.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "f": {
+            "setup": true,
+            "ready_from_login_ms": 6052.699951171875,
+            "auth_ms": 1612.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1786.9,
+              "animation_end_ms": 1554.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1424.7,
+              "animation_end_ms": 1342.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      },
+      {
+        "file": "browsers-formal/round-3-20.json",
+        "sha256": "6daecc09d1c3a7a36ab1ceea05d5e8d112188b027799e30a39c5949ab5acba21",
+        "started": "2026-12-09T07:33:00.426Z",
+        "ended": "2026-12-09T07:33:26.835Z",
+        "phases": {
+          "first": {
+            "spread_ms": 23.9,
+            "p95_all_ms": 1786
+          },
+          "return": {
+            "spread_ms": 15.9,
+            "p95_all_ms": 1797.8
+          }
+        },
+        "owners": {
+          "o": {
+            "setup": true,
+            "ready_from_login_ms": 2731.199951171875,
+            "auth_ms": 426.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1496.3,
+              "animation_end_ms": 1414.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1754.9,
+              "animation_end_ms": 1460.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "m": {
+            "setup": true,
+            "ready_from_login_ms": 2713.7998046875,
+            "auth_ms": 417.199951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1647.8,
+              "animation_end_ms": 1495.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1670.4,
+              "animation_end_ms": 1425,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "e": {
+            "setup": true,
+            "ready_from_login_ms": 2684,
+            "auth_ms": 447.39990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1413.7,
+              "animation_end_ms": 1334.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1711,
+              "animation_end_ms": 1568.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "i": {
+            "setup": true,
+            "ready_from_login_ms": 2900.39990234375,
+            "auth_ms": 454.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1653.6,
+              "animation_end_ms": 1594.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1791.7,
+              "animation_end_ms": 1471.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "k": {
+            "setup": true,
+            "ready_from_login_ms": 2914.699951171875,
+            "auth_ms": 497.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1646.1,
+              "animation_end_ms": 1555.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1602.2,
+              "animation_end_ms": 1542.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "l": {
+            "setup": true,
+            "ready_from_login_ms": 2960.900146484375,
+            "auth_ms": 485.10009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1817.8,
+              "animation_end_ms": 1631.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1768.6,
+              "animation_end_ms": 1453.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "j": {
+            "setup": true,
+            "ready_from_login_ms": 3392.7998046875,
+            "auth_ms": 552.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1485.7,
+              "animation_end_ms": 1385.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1661.4,
+              "animation_end_ms": 1414.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "s": {
+            "setup": true,
+            "ready_from_login_ms": 3882.900146484375,
+            "auth_ms": 821.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1717.3,
+              "animation_end_ms": 1467.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1717.3,
+              "animation_end_ms": 1333.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "q": {
+            "setup": true,
+            "ready_from_login_ms": 4030.699951171875,
+            "auth_ms": 1482.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1520.7,
+              "animation_end_ms": 1446,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1473.8,
+              "animation_end_ms": 1363.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "h": {
+            "setup": true,
+            "ready_from_login_ms": 4212.60009765625,
+            "auth_ms": 1470,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1786,
+              "animation_end_ms": 1557.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1411.1,
+              "animation_end_ms": 1332.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 4445.400146484375,
+            "auth_ms": 1496.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1585.5,
+              "animation_end_ms": 1512,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1774.3,
+              "animation_end_ms": 1488.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "c": {
+            "setup": true,
+            "ready_from_login_ms": 4466.699951171875,
+            "auth_ms": 1550.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1755.8,
+              "animation_end_ms": 1472.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1797.8,
+              "animation_end_ms": 1473.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "d": {
+            "setup": true,
+            "ready_from_login_ms": 4436.39990234375,
+            "auth_ms": 1461.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1772.5,
+              "animation_end_ms": 1479.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1835.2,
+              "animation_end_ms": 1729.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "f": {
+            "setup": true,
+            "ready_from_login_ms": 4411.80029296875,
+            "auth_ms": 1458.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1782.6,
+              "animation_end_ms": 1476.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1449.9,
+              "animation_end_ms": 1295.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "p": {
+            "setup": true,
+            "ready_from_login_ms": 4926.099853515625,
+            "auth_ms": 1875.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1508.6,
+              "animation_end_ms": 1392,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1768.7,
+              "animation_end_ms": 1474.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "g": {
+            "setup": true,
+            "ready_from_login_ms": 4460.599853515625,
+            "auth_ms": 1490.599853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1783.6,
+              "animation_end_ms": 1556.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1434.8,
+              "animation_end_ms": 1308.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "b": {
+            "setup": true,
+            "ready_from_login_ms": 4433.39990234375,
+            "auth_ms": 1442.099853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1589.7,
+              "animation_end_ms": 1523.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1439.7,
+              "animation_end_ms": 1357.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "n": {
+            "setup": true,
+            "ready_from_login_ms": 4970,
+            "auth_ms": 1920,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1494.6,
+              "animation_end_ms": 1403.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1443.8,
+              "animation_end_ms": 1357.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "t": {
+            "setup": true,
+            "ready_from_login_ms": 4599.89990234375,
+            "auth_ms": 1479.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1723.2,
+              "animation_end_ms": 1466.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1594,
+              "animation_end_ms": 1320.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "r": {
+            "setup": true,
+            "ready_from_login_ms": 4770.60009765625,
+            "auth_ms": 1557.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1719.8,
+              "animation_end_ms": 1408,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1470.2,
+              "animation_end_ms": 1338.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      }
+    ],
+    "login_ready_p95_ms": 6266.5,
+    "first": {
+      "planned": 60,
+      "successes": 60,
+      "within_2000ms": 60,
+      "p95_all_ms": 1838.4,
+      "max_success_ms": 1927.9,
+      "editor_hit_at_animation_end": 60
+    },
+    "return": {
+      "planned": 60,
+      "successes": 60,
+      "within_2000ms": 60,
+      "p95_all_ms": 1774.3,
+      "max_success_ms": 1835.2,
+      "editor_hit_at_animation_end": 60
+    }
+  },
+  "clean_enrollment_closed": true,
+  "clean_activity_before": {
+    "model": 0,
+    "usage": 0,
+    "native": 0,
+    "settlements": 0,
+    "worker_receipts": 0,
+    "provider_receipts": 0
+  },
+  "clean_activity_after": {
+    "model": 0,
+    "usage": 0,
+    "native": 0,
+    "settlements": 0,
+    "worker_receipts": 0,
+    "provider_receipts": 0
+  },
+  "initial_station_prepare_s": 170.15,
+  "initial_calibration": {
+    "simultaneous_form_setup": 20,
+    "failed_guest_menu": 2,
+    "login_barrier_timed_out": 18,
+    "measured_clicks": 0
+  },
+  "second_prepare_overlapped_idle_reclamation_s": 458.055,
+  "mixed_twenty": {
+    "per_round": [
+      {
+        "file": "mixed-control/output/mixed-1.json",
+        "sha256": "8679315fd2a609ee6ff221f4db2b4ade4e657d6287dcc54845fd1eb4d6fb755d",
+        "started": "2026-12-09T07:35:27.489Z",
+        "ended": "2026-12-09T07:35:57.189Z",
+        "phases": {
+          "first": {
+            "spread_ms": 14.4,
+            "p95_all_ms": 1804
+          },
+          "return": {
+            "spread_ms": 55.9,
+            "p95_all_ms": 1746.1
+          }
+        },
+        "owners": {
+          "m": {
+            "setup": true,
+            "ready_from_login_ms": 2526.099853515625,
+            "auth_ms": 365.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1773.4,
+              "animation_end_ms": 1460.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1595.3,
+              "animation_end_ms": 1362.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "h": {
+            "setup": true,
+            "ready_from_login_ms": 3260.599853515625,
+            "auth_ms": 364.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1562,
+              "animation_end_ms": 1502.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1552.7,
+              "animation_end_ms": 1481.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "e": {
+            "setup": true,
+            "ready_from_login_ms": 3431,
+            "auth_ms": 395.300048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1557.8,
+              "animation_end_ms": 1487.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1557.2,
+              "animation_end_ms": 1481.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "n": {
+            "setup": true,
+            "ready_from_login_ms": 4614.2998046875,
+            "auth_ms": 1463.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1413.7,
+              "animation_end_ms": 1368.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1736.7,
+              "animation_end_ms": 1595,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "o": {
+            "setup": true,
+            "ready_from_login_ms": 4660.199951171875,
+            "auth_ms": 1463.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1758.5,
+              "animation_end_ms": 1588.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1614.3,
+              "animation_end_ms": 1375.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "q": {
+            "setup": true,
+            "ready_from_login_ms": 4834,
+            "auth_ms": 1654.7998046875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1746.5,
+              "animation_end_ms": 1412.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1758.4,
+              "animation_end_ms": 1482.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "p": {
+            "setup": true,
+            "ready_from_login_ms": 5488.699951171875,
+            "auth_ms": 1546.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1737.7,
+              "animation_end_ms": 1573.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1429,
+              "animation_end_ms": 1362.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "s": {
+            "setup": true,
+            "ready_from_login_ms": 5504.5,
+            "auth_ms": 1774.7998046875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1744,
+              "animation_end_ms": 1582.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1620.6,
+              "animation_end_ms": 1387.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "t": {
+            "setup": true,
+            "ready_from_login_ms": 5590.2001953125,
+            "auth_ms": 1742,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1491.6,
+              "animation_end_ms": 1442.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1463.4,
+              "animation_end_ms": 1384.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "g": {
+            "setup": true,
+            "ready_from_login_ms": 5968.5,
+            "auth_ms": 1648.10009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1801.5,
+              "animation_end_ms": 1504.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1393,
+              "animation_end_ms": 1327.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "f": {
+            "setup": true,
+            "ready_from_login_ms": 6157.900146484375,
+            "auth_ms": 1631.199951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1804,
+              "animation_end_ms": 1529.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1746.1,
+              "animation_end_ms": 1658,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 6412,
+            "auth_ms": 1683.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1853,
+              "animation_end_ms": 1617.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1667.3,
+              "animation_end_ms": 1458,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "d": {
+            "setup": true,
+            "ready_from_login_ms": 6006.900146484375,
+            "auth_ms": 1652.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1799,
+              "animation_end_ms": 1489.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1686,
+              "animation_end_ms": 1544.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "r": {
+            "setup": true,
+            "ready_from_login_ms": 6431.5,
+            "auth_ms": 1734.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1767.5,
+              "animation_end_ms": 1622.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1497,
+              "animation_end_ms": 1400.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "l": {
+            "setup": true,
+            "ready_from_login_ms": 6623.199951171875,
+            "auth_ms": 1738.10009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1737.6,
+              "animation_end_ms": 1562.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1398.3,
+              "animation_end_ms": 1335,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "k": {
+            "setup": true,
+            "ready_from_login_ms": 6806.900146484375,
+            "auth_ms": 1727.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1677.2,
+              "animation_end_ms": 1559.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1394.9,
+              "animation_end_ms": 1337.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "i": {
+            "setup": true,
+            "ready_from_login_ms": 6822.300048828125,
+            "auth_ms": 1683.7001953125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1673.5,
+              "animation_end_ms": 1547.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1678.1,
+              "animation_end_ms": 1492.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "b": {
+            "setup": true,
+            "ready_from_login_ms": 6629.60009765625,
+            "auth_ms": 1640.10009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1777.5,
+              "animation_end_ms": 1461.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1554.3,
+              "animation_end_ms": 1477.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "c": {
+            "setup": true,
+            "ready_from_login_ms": 6715.800048828125,
+            "auth_ms": 1776.699951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1558.9,
+              "animation_end_ms": 1490.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1634.4,
+              "animation_end_ms": 1439.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "j": {
+            "setup": true,
+            "ready_from_login_ms": 6684,
+            "auth_ms": 1799.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1670.9,
+              "animation_end_ms": 1551.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1481.4,
+              "animation_end_ms": 1389.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      },
+      {
+        "file": "mixed-control/output/mixed-2.json",
+        "sha256": "cf2a86484f99eb43152a0c603f1209f727a16c26afe12a9add60246d0863e363",
+        "started": "2026-12-09T07:35:57.672Z",
+        "ended": "2026-12-09T07:36:24.448Z",
+        "phases": {
+          "first": {
+            "spread_ms": 15.8,
+            "p95_all_ms": 1791.2
+          },
+          "return": {
+            "spread_ms": 33.6,
+            "p95_all_ms": 1870.4
+          }
+        },
+        "owners": {
+          "p": {
+            "setup": true,
+            "ready_from_login_ms": 2525.5,
+            "auth_ms": 381.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1593.9,
+              "animation_end_ms": 1494.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1459.1,
+              "animation_end_ms": 1382,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "o": {
+            "setup": true,
+            "ready_from_login_ms": 3334.599853515625,
+            "auth_ms": 385.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1611.2,
+              "animation_end_ms": 1342.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1573.6,
+              "animation_end_ms": 1332.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "i": {
+            "setup": true,
+            "ready_from_login_ms": 3294.10009765625,
+            "auth_ms": 409,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1678.6,
+              "animation_end_ms": 1427,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1834.4,
+              "animation_end_ms": 1483.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "j": {
+            "setup": true,
+            "ready_from_login_ms": 3343.599853515625,
+            "auth_ms": 400,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1770.6,
+              "animation_end_ms": 1605,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1613.1,
+              "animation_end_ms": 1382.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "h": {
+            "setup": true,
+            "ready_from_login_ms": 4468.199951171875,
+            "auth_ms": 1072.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1666.2,
+              "animation_end_ms": 1412.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1795.6,
+              "animation_end_ms": 1492.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "e": {
+            "setup": true,
+            "ready_from_login_ms": 4440.2001953125,
+            "auth_ms": 1140.900146484375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1643.2,
+              "animation_end_ms": 1389.2,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1721.8,
+              "animation_end_ms": 1455.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "n": {
+            "setup": true,
+            "ready_from_login_ms": 4674.39990234375,
+            "auth_ms": 1374.7998046875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1687,
+              "animation_end_ms": 1467.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1868.6,
+              "animation_end_ms": 1391.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "g": {
+            "setup": true,
+            "ready_from_login_ms": 4673.699951171875,
+            "auth_ms": 1382.10009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1657.5,
+              "animation_end_ms": 1408.4,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1809.5,
+              "animation_end_ms": 1524.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "f": {
+            "setup": true,
+            "ready_from_login_ms": 4816.60009765625,
+            "auth_ms": 1502,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1473.8,
+              "animation_end_ms": 1390.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1773.1,
+              "animation_end_ms": 1521.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "d": {
+            "setup": true,
+            "ready_from_login_ms": 4579.699951171875,
+            "auth_ms": 1655,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1460.5,
+              "animation_end_ms": 1372.1,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1718.5,
+              "animation_end_ms": 1432.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "a": {
+            "setup": true,
+            "ready_from_login_ms": 4800.099853515625,
+            "auth_ms": 1786.599853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1831.2,
+              "animation_end_ms": 1677.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1865.5,
+              "animation_end_ms": 1493,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "r": {
+            "setup": true,
+            "ready_from_login_ms": 5088.5,
+            "auth_ms": 1912.5,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1702.9,
+              "animation_end_ms": 1633.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1473.5,
+              "animation_end_ms": 1422.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "k": {
+            "setup": true,
+            "ready_from_login_ms": 5016.699951171875,
+            "auth_ms": 1934,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1764.8,
+              "animation_end_ms": 1612.5,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1502.9,
+              "animation_end_ms": 1378.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "c": {
+            "setup": true,
+            "ready_from_login_ms": 4928.300048828125,
+            "auth_ms": 1909.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1410.9,
+              "animation_end_ms": 1355.3,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1693.7,
+              "animation_end_ms": 1472.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "t": {
+            "setup": true,
+            "ready_from_login_ms": 4994.199951171875,
+            "auth_ms": 1820.89990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1719.7,
+              "animation_end_ms": 1529,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1872.1,
+              "animation_end_ms": 1460,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "l": {
+            "setup": true,
+            "ready_from_login_ms": 5055.400146484375,
+            "auth_ms": 1794.800048828125,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1776.7,
+              "animation_end_ms": 1618.9,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1645.2,
+              "animation_end_ms": 1546.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "m": {
+            "setup": true,
+            "ready_from_login_ms": 5074.599853515625,
+            "auth_ms": 1938.099853515625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1560.8,
+              "animation_end_ms": 1467.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1836.5,
+              "animation_end_ms": 1516,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "q": {
+            "setup": true,
+            "ready_from_login_ms": 4997.300048828125,
+            "auth_ms": 1809.60009765625,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1791.2,
+              "animation_end_ms": 1482,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1870.4,
+              "animation_end_ms": 1552.6,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "b": {
+            "setup": true,
+            "ready_from_login_ms": 4532,
+            "auth_ms": 1695.199951171875,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1460.1,
+              "animation_end_ms": 1367.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1692.7,
+              "animation_end_ms": 1466,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          },
+          "s": {
+            "setup": true,
+            "ready_from_login_ms": 5148.5,
+            "auth_ms": 1937.39990234375,
+            "first": {
+              "ok": true,
+              "interactive_ms": 1591.8,
+              "animation_end_ms": 1508.8,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            },
+            "return": {
+              "ok": true,
+              "interactive_ms": 1686.4,
+              "animation_end_ms": 1394.7,
+              "editor_hit_at_animation_end": true,
+              "same_document": true
+            }
+          }
+        }
+      }
+    ],
+    "login_ready_p95_ms": 6715.800048828125,
+    "first": {
+      "planned": 40,
+      "successes": 40,
+      "within_2000ms": 40,
+      "p95_all_ms": 1804,
+      "max_success_ms": 1853,
+      "editor_hit_at_animation_end": 40
+    },
+    "return": {
+      "planned": 40,
+      "successes": 40,
+      "within_2000ms": 40,
+      "p95_all_ms": 1868.6,
+      "max_success_ms": 1872.1,
+      "editor_hit_at_animation_end": 40
+    }
+  },
+  "overflow": {
+    "portal_authenticated": true,
+    "observed_reason": "workspace_capacity",
+    "original_backend_ids_retained": 20,
+    "overflow_created": false
+  },
+  "mixed_enrollment_closed": true,
+  "mixed_activity_before": {
+    "model": 0,
+    "usage": 0,
+    "native": 0,
+    "settlements": 0,
+    "worker_receipts": 0,
+    "provider_receipts": 0
+  },
+  "mixed_activity_after": {
+    "model": 0,
+    "usage": 0,
+    "native": 0,
+    "settlements": 0,
+    "worker_receipts": 0,
+    "provider_receipts": 0
+  },
+  "closure": {
+    "gate_closed": true,
+    "initial_workspace_containers": 40,
+    "final_workspace_containers": 0,
+    "final_control_containers": 0,
+    "initial_usage_counts": {
+      "model": 0,
+      "usage": 0,
+      "native": 0,
+      "settlements": 0,
+      "worker_receipts": 0,
+      "provider_receipts": 0
+    },
+    "final_usage_counts": {
+      "model": 0,
+      "usage": 0,
+      "native": 0,
+      "settlements": 0,
+      "worker_receipts": 0,
+      "provider_receipts": 0
+    },
+    "local_evidence": "/home/devuser/.local/state/nexpoly-m6-twenty-local-20261209/evidence/closure.json"
+  }
+}

@@ -10,16 +10,17 @@ from uuid import uuid4
 import pytest
 
 
+@pytest.mark.parametrize("roles", ["ab", "abcdefghijk"])
 @pytest.mark.parametrize("damage", [None, "lost environment", "lost member", "changed mapping", "changed credentials"])
-def test_resume_requires_the_original_authority_without_reenabling_accounts(monkeypatch, tmp_path, damage):
+def test_resume_requires_the_original_authority_without_reenabling_accounts(monkeypatch, tmp_path, roles, damage):
     from app.auth import openscience_seed
 
     environment = "deploy-m6"
-    ids = [uuid4(), uuid4()]
+    ids = [uuid4() for _ in roles]
     members = [dict(user_id=str(owner), username="owner-" + role, workspace_user_id=str(owner))
-               for role, owner in zip("ab", ids)]
+               for role, owner in zip(roles, ids)]
     users, bindings = [], []
-    for role, owner, member in zip("ab", ids, members):
+    for role, owner, member in zip(roles, ids, members):
         key = tmp_path / role
         key.write_text("secret-" + role)
         monkeypatch.setenv(f"OPENSCIENCE_M2_PASSWORD_{role.upper()}_FILE", str(key))
@@ -31,9 +32,9 @@ def test_resume_requires_the_original_authority_without_reenabling_accounts(monk
     elif damage == "lost member":
         bindings.pop()
     elif damage == "changed mapping":
-        bindings[1] = (environment, ids[1], str(ids[0]), False)
+        bindings[-1] = (environment, ids[-1], str(ids[0]), False)
     elif damage == "changed credentials":
-        users[0] = (ids[0], members[0]["username"], "other")
+        users[-1] = (ids[-1], members[-1]["username"], "other")
     monkeypatch.setattr(openscience_seed, "verify_password", lambda digest, password: digest == "hash-" + password)
     conn = Mock()
     conn.execute.side_effect = [None, Mock(fetchone=lambda: ("nexpoly_deploy_m6",)),
@@ -90,6 +91,33 @@ def test_local_deployment_requires_registered_members_and_a_scoped_database(monk
             validate_candidate_dsn("deploy-m6", dsn, "auth")
 
 
+@pytest.mark.parametrize(("flag", "slots"), [("FIVE", "abcdef"), ("TEN", "abcdefghijk"), ("TWENTY", "abcdefghijklmnopqrstu")])
+def test_capacity_enrollment_requires_all_distinct_owners_and_a_private_browser_profile(monkeypatch, tmp_path, flag, slots):
+    from app.auth.openscience_candidate import candidate_members, candidate_profile
+
+    members = [
+        {"user_id": str(uuid4()), "username": "capacity-" + flag.lower() + "-" + slot, "workspace_user_id": "workspace-" + slot}
+        for slot in slots
+    ]
+    path = tmp_path / "members.json"
+    path.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+    with pytest.raises(ValueError, match="owner bindings"):
+        candidate_members("deploy-m6", path, capacity_five=False)
+    monkeypatch.setenv(f"OPENSCIENCE_M6_CAPACITY_{flag}", "1")
+    assert candidate_members("deploy-m6", path) == members
+    assert candidate_profile("deploy-m6")["parent"] != candidate_profile("deploy-m6", False, False, False)["parent"]
+    with pytest.raises(ValueError, match="requires a deployment candidate"):
+        candidate_profile("dev-m6")
+    members[-1]["user_id"] = members[0]["user_id"]
+    path.write_text(json.dumps({"environment": "deploy-m6", "members": members}))
+    with pytest.raises(ValueError, match="distinct"):
+        candidate_members("deploy-m6", path)
+    monkeypatch.setenv("OPENSCIENCE_M6_CAPACITY_FIVE", "1")
+    monkeypatch.setenv("OPENSCIENCE_M6_CAPACITY_TEN", "1")
+    with pytest.raises(ValueError, match="only one"):
+        candidate_profile("deploy-m6")
+
+
 def test_candidates_cannot_use_each_others_browser_origins(monkeypatch, tmp_path):
     for key in ("APP_POSTGRES_DSN", "AUTH_POSTGRES_DSN", "APP_SERVICE_POSTGRES_DSN"):
         monkeypatch.setenv(key, "dbname=nexpoly_m2_dev")
@@ -102,11 +130,13 @@ def test_candidates_cannot_use_each_others_browser_origins(monkeypatch, tmp_path
     from app.auth.openscience_candidate import PROFILES
     from app.auth.openscience_dev import create_app
 
-    for env, other in (("dev-m1", "dev-m6"), ("dev-m6", "dev-m1")):
+    for env, other in (("dev-m1", PROFILES["dev-m6"]), ("dev-m6", PROFILES["dev-m1"]),
+                       ("dev-m1", PROFILES["deploy-m6"]["capacity_ten"]),
+                       ("dev-m1", PROFILES["deploy-m6"]["capacity_twenty"])):
         monkeypatch.setenv("OPENSCIENCE_M2_ENVIRONMENT", env)
         create_app()
         for key, origin in (("OPENSCIENCE_M2_PARENT_ORIGIN", "parent"), ("OPENSCIENCE_M2_AGENT_ORIGIN", "agent")):
-            monkeypatch.setenv(key, PROFILES[other][origin])
+            monkeypatch.setenv(key, other[origin])
             with pytest.raises(ValueError, match="different authority"):
                 create_app()
             monkeypatch.delenv(key)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { predictSmiles } from "../services/api";
+import { cancelQueuedPrediction, predictionQueueStatus, predictSmiles } from "../services/api";
+import { randomId } from "../auth/randomId";
 import type { PredictRequest, PredictResponse } from "../types";
 
 type PredictState = {
@@ -29,6 +30,10 @@ export function usePredict() {
   });
   const abortRef = useRef<AbortController | null>(null);
   const requestRevisionRef = useRef(0);
+  const currentId = useRef("");
+  const [position, setPosition] = useState<number | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -44,6 +49,23 @@ export function usePredict() {
     const revision = requestRevisionRef.current + 1;
     requestRevisionRef.current = revision;
     abortRef.current = controller;
+    const requestId = currentId.current = randomId();
+    setCancelled(false);
+    setPosition(null);
+    setCancelError(null);
+    const live = () => abortRef.current === controller && !controller.signal.aborted;
+    const poll = async () => {
+      try {
+        const status = await predictionQueueStatus(requestId, controller.signal);
+        if (!live()) return;
+        setPosition(status.state === "queued" ? status.position : null);
+        if (status.state === "disabled" || status.state === "running") return;
+      } catch {
+        if (!live()) return;
+      }
+      timer = window.setTimeout(poll, 750);
+    };
+    let timer = window.setTimeout(poll, 500);
 
     setState({
       isLoading: true,
@@ -52,7 +74,7 @@ export function usePredict() {
     });
 
     try {
-      const data = await predictSmiles(request, controller.signal);
+      const data = await predictSmiles(request, controller.signal, requestId);
       if (controller.signal.aborted || requestRevisionRef.current !== revision) {
         return data;
       }
@@ -73,14 +95,33 @@ export function usePredict() {
       });
       throw error;
     } finally {
+      window.clearTimeout(timer);
       if (abortRef.current === controller) {
+        setPosition(null);
+        setCancelError(null);
         abortRef.current = null;
       }
     }
   }, []);
 
+  const cancelWaiting = useCallback(async () => {
+    const controller = abortRef.current;
+    if (!controller) return;
+    const revision = requestRevisionRef.current;
+    try {
+      await cancelQueuedPrediction(currentId.current, controller.signal);
+      if (requestRevisionRef.current === revision) setCancelled(true);
+    } catch (error) {
+      if (abortRef.current === controller) setCancelError(localPredictionError(error));
+    }
+  }, []);
+
   return {
     ...state,
+    position,
+    cancelled,
+    cancelWaiting,
+    cancelError,
     submit
   };
 }

@@ -13,8 +13,11 @@ def property_similarity_search_postgres(
     model_dir: Path | None = None,
     similarity_threshold: float = 0.7,
     top_k: int = 10,
+    *,
+    target_value: float | None = None,
 ) -> tuple[float, str | None, list[tuple[Any, float]]]:
-    target_value = predict(smiles, [property_name], model_dir=model_dir)[property_name]
+    if target_value is None:
+        target_value = predict(smiles, [property_name], model_dir=model_dir)[property_name]
     scale = max(abs(target_value), 1.0)
     distance_filter = ""
     params: list[object] = [target_value, property_name]

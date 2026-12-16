@@ -44,6 +44,9 @@ export const LEGACY_POLYTAO_ROUTE = "/conditional-generation/polytao";
 export const DATABASE_FILTER_ROUTE = "/database-filter";
 export const LEGACY_DATABASE_FILTER_ROUTE = "/database/property-filter";
 
+export const HIGH_THROUGHPUT_ROUTE = "/high-throughput-experiment-optimization";
+const LEGACY_HIGH_THROUGHPUT_ROUTE = "/high-throughput-workflow-demo";
+
 const datasetPathByKey: Record<DatasetKey, string> = {
   process: "/database/process",
   property: "/database/property",
@@ -137,7 +140,7 @@ export function routeFromPath(pathname: string): AppRoute {
     return { module: "experimentWorkflowDemo", datasetKey: null };
   }
 
-  if (path === "/high-throughput-workflow-demo") {
+  if (path === HIGH_THROUGHPUT_ROUTE || path === LEGACY_HIGH_THROUGHPUT_ROUTE) {
     return { module: "highThroughputWorkflowDemo", datasetKey: null };
   }
 
@@ -229,7 +232,7 @@ export function pathFromRoute(route: AppRoute) {
   }
 
   if (route.module === "highThroughputWorkflowDemo") {
-    return "/high-throughput-workflow-demo";
+    return HIGH_THROUGHPUT_ROUTE;
   }
 
   if (route.module === "labData") {
@@ -243,11 +246,19 @@ export function pathFromRoute(route: AppRoute) {
   return "/";
 }
 
+export function replaceLegacyHighThroughputUrl() {
+  const { pathname, search, hash } = window.location;
+  if (normalizePath(pathname) === LEGACY_HIGH_THROUGHPUT_ROUTE) {
+    window.history.replaceState(window.history.state, "", HIGH_THROUGHPUT_ROUTE + search + hash);
+  }
+}
+
 export function getInitialRoute() {
   if (typeof window === "undefined") {
     return { module: "home", datasetKey: null } satisfies AppRoute;
   }
 
+  replaceLegacyHighThroughputUrl();
   const route = routeFromPath(window.location.pathname);
   if (!isSubscriptionEnabled() && normalizePath(window.location.pathname) === "/account/subscription") {
     window.history.replaceState(route, "", "/");

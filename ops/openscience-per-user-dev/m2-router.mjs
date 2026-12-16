@@ -9,6 +9,7 @@ import { dirname, extname, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { once } from "node:events"
 import { patchUiAsset } from "./m2-ui.mjs"
+import { readDurations, addDuration, timeOperation, sendTimings } from "./request-timing.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const id = () => randomBytes(24).toString("base64url")
@@ -46,6 +47,7 @@ class Refusal extends Error {
 }
 function reply(res, status, data, type = "application/json") {
   if (res.destroyed || res.writableEnded) return
+  sendTimings(res)
   res.writeHead(status, {"Content-Type":type, "Cache-Control":"no-store"})
   res.end(type === "application/json" ? JSON.stringify(data) : data)
 }
@@ -75,7 +77,7 @@ function rpc(socketPath, data, timeoutMs = 35000) {
       try {
         const r = JSON.parse(result)
         if (!r.ok) {
-          if (data.operation === "ensure" && r.error === "workspace_capacity: global_disk (workspace_disk_low_watermark)")
+          if (["ensure", "attach"].includes(data.operation) && r.error === "workspace_capacity: global_disk (workspace_disk_low_watermark)")
             throw new Refusal(507, "workspace_disk_low_watermark")
           if (data.operation === "cleanup") {
             const status = {cleanup_invalid:400, cleanup_not_found:404, cleanup_changed:409,
@@ -91,6 +93,22 @@ function rpc(socketPath, data, timeoutMs = 35000) {
     })
     client.on("close", () => reject(new Error("workspace_unavailable")))
   })
+}
+
+export async function ensureWorkspace(socketPath, request, timeoutMs, retryBusy) {
+  const deadline = performance.now() + timeoutMs
+  while (true) {
+    const remaining = Math.ceil(deadline - performance.now())
+    if (remaining <= 0) throw new Refusal(503, "workspace_timeout")
+    try {
+      return await rpc(socketPath, request, remaining)
+    } catch (error) {
+      // A full AF_UNIX listen queue on older supervisors rejects connect before
+      // the RPC is sent. Never replay a request after writing to the socket.
+      if (!retryBusy || error.code !== "EAGAIN" || error.syscall !== "connect") throw error
+      await new Promise(done => setTimeout(done, Math.min(30, remaining)))
+    }
+  }
 }
 function expires(verified) {
   // Leave margin for transport delay and scheduling. Cache hits never extend this clock.
@@ -116,10 +134,12 @@ function staticPath(path) {
     if (directory === "/openscience/files/general" || directory.startsWith("/openscience/files/projects/")) return "/index.html"
   }
 }
-async function pinnedUi(uiRoot, parents) {
+async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry) {
   const boot = await readFile(resolve(HERE, "m2-browser.js"))
-  const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents)
-  const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>", '<head><script src="/_nexpoly/browser.js"></script>')
+  const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents, prioritizeSessions)
+  const entryAttribute = phasedEntry ? ' data-np-phased-entry="1"' : ""
+  const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>",
+    '<head><script src="/_nexpoly/browser.js"' + entryAttribute + '></script>')
   return {boot, index, patchedApp}
 }
 export async function startRouter(c, loadUi = pinnedUi) {
@@ -131,10 +151,23 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (origin.origin !== c.public_origin || origin.port !== String(c.listen_port) ||
       !Array.isArray(parents) || !parents.length || parents.some(p => new URL(p).origin !== p || p === origin.origin) ||
       !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname)) throw Error("Invalid isolated router configuration")
+  const capacityProfiles = ["capacity_five", "capacity_ten", "capacity_twenty"].filter(key => c[key] === true)
+  if (capacityProfiles.length > 1 || (capacityProfiles.length && c.environment !== "deploy-m6")) throw Error("Invalid capacity environment")
+  if (c.m4?.deepseek_capacity_file !== undefined &&
+      (c.capacity_twenty !== true || c.m4.stream_answers !== true || c.m4.local_queue_owners !== undefined))
+    throw Error("DeepSeek queuing requires the dedicated twenty-owner station")
+  if (c.independent_entry_check && !c.m4?.deepseek_capacity_file)
+    throw Error("Independent entry checks require the dedicated DeepSeek station")
+  if (c.rf_slots !== undefined && (c.capacity_twenty !== true || !c.m3?.gateway_socket))
+    throw Error("RF slots require the dedicated twenty-owner native gateway")
+  const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
+  let predictionOwners = 0
   if (c.environment !== "dev-m1") {
     const candidates = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url), "utf8"))
     if (!Object.hasOwn(candidates, c.environment)) throw Error("Invalid isolated router environment")
-    const site = candidates[c.environment]
+    const base = candidates[c.environment]
+    const site = capacityProfiles.length ? base[capacityProfiles[0]] : base
+    if (capacityProfiles.length) predictionOwners = site.member_count - 1
     if (c.public_origin !== site.agent || parents.length !== 1 || parents[0] !== site.parent ||
         c.authority_url !== "http://127.0.0.1:" + site.authority_port ||
         (c.environment === "dev-m6" && (c.m3 || c.m4 || c.quota_files)) ||
@@ -145,7 +178,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
   if (authorityKey.length < 32) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents)
+  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation,
+    c.capacity_twenty === true && c.phased_entry_check === true)
   const developmentAssets = new Map()
   let index = baseIndex
   if (c.m3?.adapters) {
@@ -156,7 +190,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m4) {
     const {knowledgeChunk, privateKnowledgeChunk} = await import("../openscience-m4-dev/workspace-ui.mjs")
-    developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot))
+    developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot, c.m4.stream_answers === true,
+      c.m4.deepseek_capacity_file !== undefined))
     developmentAssets.set("/assets/m4/knowledge-ui.mjs", await readFile(resolve(HERE,"../openscience-m4-dev/knowledge-ui.mjs")))
     index = index.replace("</head>", '<script type="module" src="/assets/m4/knowledge-ui.mjs"></script></head>')
   }
@@ -173,13 +208,20 @@ export async function startRouter(c, loadUi = pinnedUi) {
     for (const cancel of page.active) cancel.abort()
     page.active.clear()
   }
-  async function auth(path, data) {
+  async function auth(path, data, timing, entry = false) {
     let r
     try {
       r = await fetch(c.authority_url + "/internal/openscience/" + path, {method:"POST", redirect:"error",
-        headers:{"Authorization":"Bearer " + authorityKey, "Content-Type":"application/json"},
+        headers:{"Authorization":"Bearer " + authorityKey, "Content-Type":"application/json",
+          ...(entry ? {"X-Nexpoly-Entry-Check":"1"} : {}),
+          ...(timing ? {"X-Nexpoly-Timing-Id":timing.id} : {})},
         body:JSON.stringify({...data, agent_origin:c.public_origin}), signal:AbortSignal.timeout(2500)})
     } catch { throw new Refusal(503, "authority_unavailable") }
+    if (timing) {
+      const prefix = path === "tickets/redeem" ? "redeem_" : "validate_"
+      for (const [name, duration] of Object.entries(readDurations(r.headers.get("server-timing"), true)))
+        addDuration(timing, prefix + name, duration)
+    }
     if (!r.ok) throw new Refusal(r.status === 401 || r.status === 403 || r.status === 409 || r.status === 410 ? 401 : 503,
       r.status < 500 ? "session_expired" : "authority_unavailable")
     return r.json()
@@ -190,37 +232,56 @@ export async function startRouter(c, loadUi = pinnedUi) {
       throw new Refusal(401, "session_expired")
     }
   }
-  async function validate(page) {
-    gate(page, false)
-    if (Date.now() - page.checked < 2000 && Date.now() < page.until) return
-    if (!page.check) {
-      page.check = (async () => {
-        try {
-          const r = await auth("sessions/validate", {agent_session:page.grant})
-          gate(page, false)
-          if (r.user_id !== page.user || r.workspace_user_id !== page.owner || r.session_id !== page.login || r.environment !== c.environment)
-            throw new Refusal(401, "session_expired")
-          page.checked = Date.now()
-          page.until = expires(r)
-          gate(page)
-        } catch (e) {
-          if (e.status === 401) retire(page)
-          throw e
-        }
-      })().finally(() => { page.check = null })
+  async function checkGrant(page, timing, entry = false) {
+    const sequence = page.checkSequence = (page.checkSequence ?? 0) + 1
+    try {
+      const r = await timeOperation(timing, "validate_call",
+        () => auth("sessions/validate", {agent_session:page.grant}, timing, entry))
+      // Retired pages cannot be revived by a concurrent successful response.
+      gate(page, false)
+      if (r.user_id !== page.user || r.workspace_user_id !== page.owner || r.session_id !== page.login || r.environment !== c.environment)
+        throw new Refusal(401, "session_expired")
+      const until = expires(r)
+      if (until <= Date.now()) throw new Refusal(401, "session_expired")
+      if (sequence > (page.acceptedCheck ?? 0)) {
+        page.acceptedCheck = sequence
+        page.checked = Date.now()
+        page.until = until
+      }
+      gate(page)
+    } catch (e) {
+      if (e.status === 401) retire(page)
+      throw e
     }
-    return page.check
+  }
+  async function validate(page, timing, forceEntryCheck = false) {
+    gate(page, false)
+    // A login-prepared page must obtain a new authorization for this entry.
+    // A heartbeat or validation started before the click cannot acknowledge it.
+    if (forceEntryCheck && c.independent_entry_check)
+      return timeOperation(timing, "validate_wait", () => checkGrant(page, timing, true))
+    while (forceEntryCheck && page.check) await page.check
+    if (!forceEntryCheck && Date.now() - page.checked < 2000 && Date.now() < page.until) {
+      addDuration(timing, "validate_cached", 0)
+      return
+    }
+    if (page.check) addDuration(timing, "validate_join", 0)
+    if (!page.check) {
+      page.check = checkGrant(page, timing).finally(() => { page.check = null })
+    }
+    return timeOperation(timing, "validate_wait", () => page.check)
   }
   function workspace(owner) {
     if (!startups.has(owner)) {
-      startups.set(owner, rpc(c.supervisor_socket, {operation:"ensure",environment:c.environment,user_id:owner}, startupSeconds * 1000)
+      startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:preparedStation ? "attach" : "ensure",environment:c.environment,user_id:owner},
+        startupSeconds * 1000, preparedStation)
         .then(async r => {
           if (r.environment !== c.environment || r.user_id !== owner || r.state !== "running" || !/^[0-9a-f]{32}$/.test(r.workspace))
             throw new Refusal(503,"workspace_unavailable")
           const runtime = resolve(dirname(c.supervisor_socket), r.workspace)
           const socket = resolve(runtime, "transport/api")
           if (!(await stat(socket)).isSocket()) throw new Refusal(503,"workspace_transport_unavailable")
-          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume:r.storage_backend === "nfs-ext4-user-quota"}
+          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume:["nfs-ext4-user-quota","direct-ext4-user-quota"].includes(r.storage_backend)}
         }).finally(() => startups.delete(owner)))
     }
     return startups.get(owner)
@@ -258,7 +319,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
     const profileId = form.get("browser_id")
     if (!opaque(handoff) || !opaque(profileId) || !opaque(form.get("ticket"))) throw new Refusal(400, "invalid_handoff")
     try {
-      const r = await auth("tickets/redeem", {ticket:form.get("ticket"), handoff_id:handoff, parent_origin:parent})
+      const timing = res.workspaceTiming
+      const r = await timeOperation(timing, "redeem", () => auth("tickets/redeem",
+        {ticket:form.get("ticket"), handoff_id:handoff, parent_origin:parent}, timing))
       if (r.handoff_id !== handoff || r.environment !== c.environment || !r.workspace_user_id || !r.session_id ||
           !r.agent_session || !Number.isFinite(r.issued_at) || !Number.isFinite(r.login_issued_at)) throw new Refusal(403, "invalid_handoff")
       const profile = parent + "/" + profileId
@@ -273,7 +336,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
           for (const page of pages.values()) if (page.profile === profile && page.login !== r.session_id) retire(page)
       }
       const recheck = async () => {
-        const current = await auth("sessions/validate", {agent_session:r.agent_session})
+        const current = await timeOperation(timing, "final_recheck", () => auth("sessions/validate", {agent_session:r.agent_session}, timing))
         if (current.session_id !== r.session_id || current.user_id !== r.user_id || current.workspace_user_id !== r.workspace_user_id ||
             current.environment !== c.environment || profiles.get(profile)?.login !== r.session_id || !(expires(current) > Date.now()))
           throw new Refusal(401,"stale_handoff")
@@ -281,7 +344,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
       }
       // No page or cookie exists while waiting. A shared ensure can finish even
       // when one login expires. Recheck each waiting login on its own deadline.
-      const startup = workspace(r.workspace_user_id).catch(error => {
+      const startup = timeOperation(timing, "attach", () => workspace(r.workspace_user_id)).catch(error => {
         if (error instanceof Refusal && error.message === "workspace_disk_low_watermark") {
           if (c.quota_files === true) return {cleanupOnly:true}
           throw new Refusal(503,"workspace_capacity")
@@ -319,7 +382,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   if (c.m3 || m4) {
     const { toolRouter } = await import("../openscience-m3-dev/tool-router.mjs")
-    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4)
+    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {predictionOwners, predictionSlots:c.rf_slots})
     if (c.m3?.adapters) ({formAdapter} = await import("../openscience-m3-dev/adapter-router.mjs"))
   }
   async function forward(req, res, url, path, page) {
@@ -336,10 +399,11 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (writing && (req.headers.origin !== c.public_origin || req.headers["x-nexpoly-page"] !== page.key))
       throw new Refusal(403, "write_origin_denied")
     const payload = writing ? await body(req, 8 * 1024 * 1024) : null
-    await validate(page)
+    await validate(page, res.workspaceTiming)
     if (page.clientClosed) throw new Refusal(401, "session_expired")
     const headers = {host:"127.0.0.1:4096", connection:"close", "accept-encoding":"identity"}
     for (const k of ["accept","content-type","x-openscience-directory"]) if (typeof req.headers[k] === "string") headers[k] = req.headers[k]
+    if (res.workspaceTiming?.action) headers["x-nexpoly-native-action-id"] = res.workspaceTiming.id
     if (payload) headers["content-length"] = String(payload.length)
     url.searchParams.delete("np_page")
     const controller = new AbortController()
@@ -349,35 +413,42 @@ export async function startRouter(c, loadUi = pinnedUi) {
     async function connect(allowRecovery) {
       let submitted = false
       try {
+        const checkStarted = res.workspaceTiming ? performance.now() : 0
         const token = (await readFile(page.route.tokenFile,"utf8")).trim()
         if (!/^[a-f0-9]{64}$/.test(token)) throw new Refusal(503,"workspace_unavailable")
         if (!(await stat(page.route.socket)).isSocket()) throw new Refusal(503,"workspace_restarting")
+        if (res.workspaceTiming) addDuration(res.workspaceTiming, "transport_check", performance.now() - checkStarted)
         gate(page)
         controller.signal.throwIfAborted()
         if (needsSpace && (page.route.quotaVolume || c.quota_files === true)) {
           try {
-            const permit = await rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner})
+            const permit = await timeOperation(res.workspaceTiming?.action ? res.workspaceTiming : null, "write_admission", () =>
+              rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner}))
             if (permit?.write_allowed !== true) throw Error("Missing disk admission")
           } catch (error) {
             if (error instanceof Refusal && error.status === 507) throw error
             throw new Refusal(503, "workspace_disk_monitor_unavailable")
           }
           // Validation and transport recovery can outlive a page grant.
-          await validate(page)
+          await validate(page, res.workspaceTiming)
           gate(page)
           controller.signal.throwIfAborted()
         }
         if (form) Object.assign(headers, await tools.form(page, form, payload, token))
         if (permissionReply) await tools.confirm(page, path, url.search, payload)
         const prompt = toolRequest && /^\/session\/(ses_[a-zA-Z0-9_-]+)\/(?:message|prompt_async)$/.exec(path)
-        if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token)
+        if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token, res)
+        if (toolRequest && predictionOwners) {
+          const abort = /^\/session\/(ses_[a-zA-Z0-9_-]+)\/abort$/.exec(path)
+          if (abort) tools.cancelPredictions(page, abort[1])
+        }
         const up = http.request({socketPath:page.route.socket,path:path+url.search,method:req.method,
           headers:{...headers,authorization:"Bearer " + token},agent:false,signal:controller.signal})
         up.on("error", () => {})  // The response iterator handles errors after headers arrive.
         const ready = once(up,"response")
         submitted = true
         up.end(payload)
-        const [incoming] = await ready
+        const [incoming] = await timeOperation(res.workspaceTiming, "upstream_headers", () => ready)
         if (incoming.statusCode !== 401) return incoming
         incoming.destroy()
         throw new Refusal(503,"workspace_restarting")  // The token may have rotated with the instance.
@@ -388,7 +459,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
         gate(page)
         controller.signal.throwIfAborted()
         page.route = await workspace(page.owner)
-        await validate(page)
+        await validate(page, res.workspaceTiming)
         // A write may already have committed before the old transport closed.
         if (writing && submitted) throw new Refusal(503,"workspace_write_unconfirmed")
         return connect(false)
@@ -399,6 +470,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
       gate(page)
       if (incoming.statusCode >= 300 && incoming.statusCode < 400) {incoming.destroy(); throw new Refusal(502,"upstream_redirect_denied")}
       const out = {"Cache-Control":"no-store", "X-Accel-Buffering":"no", "Content-Type":incoming.headers["content-type"] || "application/octet-stream"}
+      sendTimings(res)
       res.writeHead(incoming.statusCode, out)
       res.flushHeaders()
       for await (const chunk of incoming) {
@@ -422,6 +494,13 @@ export async function startRouter(c, loadUi = pinnedUi) {
   async function handle(req, res) {
     if (req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//")) throw new Refusal(403,"origin_denied")
     const url = new URL(req.url, origin), path = url.pathname
+    const action = c.capacity_twenty === true && c.chat_action_timing === true &&
+      req.headers["x-nexpoly-action-timing"] === "1" && (
+        (req.method === "POST" && path === "/openscience-api/session") ||
+        (["GET","POST"].includes(req.method) && /^\/openscience-api\/session\/ses_[a-zA-Z0-9_-]+\/message$/.test(path))
+      )
+    if (preparedStation && (action || path === "/_nexpoly/auth/exchange" || path === "/_nexpoly/status" || path === "/openscience-api/session"))
+      res.workspaceTiming = {id: randomBytes(8).toString("hex"), start: performance.now(), durations: {}, action}
     res.setHeader("Referrer-Policy","no-referrer")
     res.setHeader("X-Content-Type-Options","nosniff")
     res.setHeader("Content-Security-Policy","frame-ancestors " + parents.join(" ") + "; connect-src 'self'; object-src 'none'; base-uri 'self'")
@@ -431,8 +510,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (path === "/_nexpoly/browser.js" && req.method === "GET") return reply(res,200,boot,MIME[".js"])
     if (path === "/_nexpoly/status" && req.method === "GET") {
       const page = scope(req,url)
-      await validate(page)
+      await validate(page, res.workspaceTiming, preparedStation && req.headers["x-nexpoly-entry-check"] === "1")
       gate(page)
+      if (page.clientClosed) throw new Refusal(401,"session_expired")
       return reply(res,200,{authorized:true,valid_until_ms:page.until})
     }
     if (c.quota_files === true && path === "/_nexpoly/cleanup.js" && req.method === "GET")

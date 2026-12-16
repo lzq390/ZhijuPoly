@@ -1,0 +1,1068 @@
+{
+  "date": "2026-12-09",
+  "method": {
+    "target": "full single-process FastAPI via Unix domain socket with dedicated PostgreSQL16; Docker --network none, database in tmpfs, real auth/RLS/billing/knowledge/structure methods; no workspace, browser, provider, GPU or simulation",
+    "fixture": "two thousand knowledge rows, one polymer, 50 synthetic member accounts, first 20 participate. Every member identity and business result checked, including personal structure marker.",
+    "schedule": "Each CPU comparison runs the same 20 owners individually once (200 reads), and 3 barrier-synchronized matrices of 20 different owners (600 reads), interleaved with a fixed shuffle. Every matrix includes one create/detail/delete and each owner visits ten read paths. Same app and database throughout. Quantile uses nearest rank. Simultaneous group has 30 reads per owner.",
+    "paced": "8/8 only, one request per owner each three seconds, evenly phased, ten distinct reads each. Scheduled completion includes dispatch lag. Owner P95 uses ten actions and therefore equals that owner’s maximum.",
+    "resources": "API 4 GiB and one Uvicorn worker, PG 2 GiB, cap swap=memory. PG16 default max_connections=100, three superuser-reserved, shared_buffers=128MiB and work_mem=4MiB. CPU numbers are cgroup quotas, not exclusive cores. CPU and new database session deltas aggregate single+20 bursts including probe. PG activity sampled every 200 ms, observing session excluded.",
+    "source": "scripts/ci/benchmark_platform_modules.py actors_for, wave and business-validation checks; raw measurements and executable replay material stored in the named local evidence directory."
+  },
+  "profiles": {
+    "api8_pg2": {
+      "1": {
+        "reads": {
+          "planned": 200,
+          "ok": 200,
+          "p95_ms": 233.01,
+          "max_ms": 241.69,
+          "p95_ms_by_owner": {
+            "0": 236.16,
+            "1": 233.79,
+            "2": 228.17,
+            "3": 233.01,
+            "4": 241.69,
+            "5": 236.45,
+            "6": 228.85,
+            "7": 234.49,
+            "8": 238.97,
+            "9": 233.85,
+            "10": 221.76,
+            "11": 238.84,
+            "12": 227.33,
+            "13": 227.46,
+            "14": 231.28,
+            "15": 217.49,
+            "16": 227.41,
+            "17": 230.03,
+            "18": 236.81,
+            "19": 229.46
+          },
+          "p95_ms_by_route": {
+            "allowances": 196.45,
+            "knowledge_search": 225.16,
+            "knowledge_sources": 151.04,
+            "library_list": 151.96,
+            "operations": 236.45,
+            "orders": 156.01,
+            "polymer_detail": 214.69,
+            "session": 238.84,
+            "subscription": 150.94,
+            "usage_records": 167.12
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 60,
+          "ok": 60,
+          "p95_ms": 158.82,
+          "max_ms": 162.75,
+          "p95_ms_by_owner": {
+            "0": 155.8,
+            "1": 158.74,
+            "2": 152.35,
+            "3": 153.01,
+            "4": 160.91,
+            "5": 146.12,
+            "6": 158.04,
+            "7": 162.75,
+            "8": 145.63,
+            "9": 148.97,
+            "10": 160.11,
+            "11": 150.15,
+            "12": 152.69,
+            "13": 154.12,
+            "14": 158.82,
+            "15": 151.56,
+            "16": 154.46,
+            "17": 156.93,
+            "18": 153.55,
+            "19": 154.63
+          },
+          "p95_ms_by_route": {
+            "library_create": 160.91,
+            "library_delete": 152.56,
+            "library_detail": 151.65
+          }
+        },
+        "pg_samples": {
+          "samples": 226,
+          "peak_clients": 2,
+          "peak_active": 2,
+          "peak_waiting_lock": 0
+        }
+      },
+      "20": {
+        "reads": {
+          "planned": 600,
+          "ok": 600,
+          "p95_ms": 1677.19,
+          "max_ms": 1807.25,
+          "p95_ms_by_owner": {
+            "0": 1704.87,
+            "1": 1701.09,
+            "2": 1679.93,
+            "3": 1590.38,
+            "4": 1598.18,
+            "5": 1775.3,
+            "6": 1656.03,
+            "7": 1613.0,
+            "8": 1677.81,
+            "9": 1685.08,
+            "10": 1690.37,
+            "11": 1684.72,
+            "12": 1675.55,
+            "13": 1593.72,
+            "14": 1664.24,
+            "15": 1717.88,
+            "16": 1656.67,
+            "17": 1712.05,
+            "18": 1683.95,
+            "19": 1690.42
+          },
+          "p95_ms_by_route": {
+            "allowances": 1572.79,
+            "knowledge_search": 1686.79,
+            "knowledge_sources": 1458.61,
+            "library_list": 1488.72,
+            "operations": 1717.88,
+            "orders": 1491.12,
+            "polymer_detail": 1712.05,
+            "session": 1701.09,
+            "subscription": 1460.81,
+            "usage_records": 1497.97
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 180,
+          "ok": 180,
+          "p95_ms": 1354.32,
+          "max_ms": 1389.45,
+          "p95_ms_by_owner": {
+            "0": 1363.42,
+            "1": 1354.13,
+            "2": 1349.05,
+            "3": 1373.72,
+            "4": 1324.43,
+            "5": 1364.46,
+            "6": 1298.86,
+            "7": 1334.05,
+            "8": 1325.28,
+            "9": 1337.9,
+            "10": 1330.94,
+            "11": 1354.32,
+            "12": 1339.5,
+            "13": 1360.17,
+            "14": 1364.36,
+            "15": 1389.45,
+            "16": 1374.6,
+            "17": 1356.35,
+            "18": 1375.64,
+            "19": 1283.63
+          },
+          "p95_ms_by_route": {
+            "library_create": 1341.33,
+            "library_delete": 1364.46,
+            "library_detail": 1238.2
+          }
+        },
+        "pg_samples": {
+          "samples": 306,
+          "peak_clients": 22,
+          "peak_active": 7,
+          "peak_waiting_lock": 0
+        }
+      },
+      "resources": {
+        "elapsed_s": 106.933,
+        "api": {
+          "average_vcpu": 2.096,
+          "throttled_period_percent": 13.4,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 1499.16
+        },
+        "pg": {
+          "average_vcpu": 1.298,
+          "throttled_period_percent": 35.83,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 162.67
+        },
+        "db_stat_delta": {
+          "sessions": 3841,
+          "commits": 8237,
+          "rollbacks": 0,
+          "temp_bytes": 0,
+          "deadlocks": 0
+        }
+      }
+    },
+    "api8_pg8": {
+      "1": {
+        "reads": {
+          "planned": 200,
+          "ok": 200,
+          "p95_ms": 232.5,
+          "max_ms": 256.78,
+          "p95_ms_by_owner": {
+            "0": 236.42,
+            "1": 238.11,
+            "2": 226.03,
+            "3": 229.0,
+            "4": 235.65,
+            "5": 227.36,
+            "6": 233.66,
+            "7": 233.04,
+            "8": 241.67,
+            "9": 226.92,
+            "10": 235.97,
+            "11": 231.23,
+            "12": 228.23,
+            "13": 225.57,
+            "14": 234.04,
+            "15": 230.36,
+            "16": 231.72,
+            "17": 256.78,
+            "18": 231.19,
+            "19": 234.87
+          },
+          "p95_ms_by_route": {
+            "allowances": 198.57,
+            "knowledge_search": 231.72,
+            "knowledge_sources": 156.24,
+            "library_list": 156.98,
+            "operations": 235.97,
+            "orders": 155.47,
+            "polymer_detail": 223.18,
+            "session": 241.67,
+            "subscription": 153.42,
+            "usage_records": 159.97
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 60,
+          "ok": 60,
+          "p95_ms": 156.58,
+          "max_ms": 563.05,
+          "p95_ms_by_owner": {
+            "0": 152.38,
+            "1": 150.56,
+            "2": 155.75,
+            "3": 154.72,
+            "4": 563.05,
+            "5": 156.03,
+            "6": 153.64,
+            "7": 157.18,
+            "8": 155.08,
+            "9": 156.03,
+            "10": 156.27,
+            "11": 152.54,
+            "12": 157.25,
+            "13": 153.35,
+            "14": 155.42,
+            "15": 155.15,
+            "16": 153.75,
+            "17": 156.58,
+            "18": 151.99,
+            "19": 154.53
+          },
+          "p95_ms_by_route": {
+            "library_create": 157.25,
+            "library_delete": 152.2,
+            "library_detail": 155.15
+          }
+        },
+        "pg_samples": {
+          "samples": 227,
+          "peak_clients": 2,
+          "peak_active": 2,
+          "peak_waiting_lock": 0
+        }
+      },
+      "20": {
+        "reads": {
+          "planned": 600,
+          "ok": 600,
+          "p95_ms": 1463.97,
+          "max_ms": 1589.06,
+          "p95_ms_by_owner": {
+            "0": 1437.49,
+            "1": 1427.91,
+            "2": 1546.24,
+            "3": 1516.89,
+            "4": 1436.93,
+            "5": 1436.31,
+            "6": 1537.74,
+            "7": 1468.24,
+            "8": 1470.71,
+            "9": 1423.78,
+            "10": 1433.96,
+            "11": 1500.13,
+            "12": 1538.08,
+            "13": 1492.64,
+            "14": 1425.24,
+            "15": 1434.31,
+            "16": 1446.12,
+            "17": 1485.72,
+            "18": 1482.99,
+            "19": 1428.99
+          },
+          "p95_ms_by_route": {
+            "allowances": 1392.21,
+            "knowledge_search": 1537.74,
+            "knowledge_sources": 1310.83,
+            "library_list": 1338.16,
+            "operations": 1542.11,
+            "orders": 1315.75,
+            "polymer_detail": 1472.41,
+            "session": 1530.17,
+            "subscription": 1318.08,
+            "usage_records": 1328.83
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 180,
+          "ok": 180,
+          "p95_ms": 1260.07,
+          "max_ms": 1316.19,
+          "p95_ms_by_owner": {
+            "0": 1316.19,
+            "1": 1227.58,
+            "2": 1295.32,
+            "3": 1189.31,
+            "4": 1199.24,
+            "5": 1179.3,
+            "6": 1290.31,
+            "7": 1236.91,
+            "8": 1232.17,
+            "9": 1196.4,
+            "10": 1260.07,
+            "11": 1267.18,
+            "12": 1203.81,
+            "13": 1274.91,
+            "14": 1313.83,
+            "15": 1298.67,
+            "16": 1253.06,
+            "17": 1299.27,
+            "18": 1174.03,
+            "19": 1270.91
+          },
+          "p95_ms_by_route": {
+            "library_create": 1298.67,
+            "library_delete": 1182.15,
+            "library_detail": 1163.51
+          }
+        },
+        "pg_samples": {
+          "samples": 272,
+          "peak_clients": 22,
+          "peak_active": 5,
+          "peak_waiting_lock": 0
+        }
+      },
+      "synchronized_login": {
+        "planned": 20,
+        "ok": 20,
+        "p95_ms": 2495.5,
+        "max_ms": 2505.89
+      },
+      "resources": {
+        "elapsed_s": 99.98,
+        "api": {
+          "average_vcpu": 2.239,
+          "throttled_period_percent": 14.14,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 1499.16
+        },
+        "pg": {
+          "average_vcpu": 1.391,
+          "throttled_period_percent": 0.0,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 161.46
+        },
+        "db_stat_delta": {
+          "sessions": 3845,
+          "commits": 8218,
+          "rollbacks": 0,
+          "temp_bytes": 0,
+          "deadlocks": 0
+        }
+      },
+      "paced_three_sec": {
+        "scheduled_completion": {
+          "planned": 200,
+          "ok": 200,
+          "p95_ms": 247.99,
+          "max_ms": 274.09,
+          "p95_ms_by_owner": {
+            "0": 242.45,
+            "1": 245.07,
+            "2": 239.67,
+            "3": 254.24,
+            "4": 252.87,
+            "5": 242.07,
+            "6": 252.1,
+            "7": 274.09,
+            "8": 242.88,
+            "9": 247.58,
+            "10": 241.62,
+            "11": 246.26,
+            "12": 246.3,
+            "13": 269.61,
+            "14": 235.9,
+            "15": 258.9,
+            "16": 244.73,
+            "17": 253.59,
+            "18": 238.6,
+            "19": 248.17
+          },
+          "p95_ms_by_route": {
+            "allowances": 206.65,
+            "knowledge_search": 240.76,
+            "knowledge_sources": 160.16,
+            "library_list": 159.87,
+            "operations": 254.24,
+            "orders": 160.63,
+            "polymer_detail": 232.89,
+            "session": 258.9,
+            "subscription": 168.22,
+            "usage_records": 171.81
+          }
+        },
+        "http": {
+          "planned": 200,
+          "ok": 200,
+          "p95_ms": 247.83,
+          "max_ms": 274.03
+        },
+        "elapsed_s": 30.01,
+        "pg_samples": {
+          "samples": 150,
+          "peak_clients": 2,
+          "peak_active": 2,
+          "peak_waiting_lock": 0
+        }
+      }
+    },
+    "api16_pg16": {
+      "1": {
+        "reads": {
+          "planned": 200,
+          "ok": 200,
+          "p95_ms": 231.14,
+          "max_ms": 250.62,
+          "p95_ms_by_owner": {
+            "0": 232.92,
+            "1": 229.26,
+            "2": 229.21,
+            "3": 250.62,
+            "4": 227.58,
+            "5": 231.17,
+            "6": 230.31,
+            "7": 230.67,
+            "8": 239.26,
+            "9": 232.03,
+            "10": 237.87,
+            "11": 227.44,
+            "12": 231.14,
+            "13": 239.81,
+            "14": 233.52,
+            "15": 235.74,
+            "16": 225.64,
+            "17": 226.69,
+            "18": 227.67,
+            "19": 231.57
+          },
+          "p95_ms_by_route": {
+            "allowances": 200.77,
+            "knowledge_search": 223.4,
+            "knowledge_sources": 153.37,
+            "library_list": 156.67,
+            "operations": 230.42,
+            "orders": 155.3,
+            "polymer_detail": 215.82,
+            "session": 239.26,
+            "subscription": 156.78,
+            "usage_records": 165.76
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 60,
+          "ok": 60,
+          "p95_ms": 163.09,
+          "max_ms": 171.22,
+          "p95_ms_by_owner": {
+            "0": 159.17,
+            "1": 162.68,
+            "2": 163.09,
+            "3": 163.48,
+            "4": 163.9,
+            "5": 157.08,
+            "6": 158.56,
+            "7": 147.93,
+            "8": 159.19,
+            "9": 155.23,
+            "10": 162.28,
+            "11": 160.04,
+            "12": 150.14,
+            "13": 157.35,
+            "14": 158.79,
+            "15": 157.51,
+            "16": 171.22,
+            "17": 156.54,
+            "18": 156.98,
+            "19": 157.12
+          },
+          "p95_ms_by_route": {
+            "library_create": 163.9,
+            "library_delete": 153.96,
+            "library_detail": 152.54
+          }
+        },
+        "pg_samples": {
+          "samples": 224,
+          "peak_clients": 3,
+          "peak_active": 2,
+          "peak_waiting_lock": 0
+        }
+      },
+      "20": {
+        "reads": {
+          "planned": 600,
+          "ok": 600,
+          "p95_ms": 1284.83,
+          "max_ms": 1486.34,
+          "p95_ms_by_owner": {
+            "0": 1308.57,
+            "1": 1314.4,
+            "2": 1258.01,
+            "3": 1284.83,
+            "4": 1316.51,
+            "5": 1414.09,
+            "6": 1282.29,
+            "7": 1290.37,
+            "8": 1295.85,
+            "9": 1351.43,
+            "10": 1279.79,
+            "11": 1332.14,
+            "12": 1184.25,
+            "13": 1212.41,
+            "14": 1315.73,
+            "15": 1390.98,
+            "16": 1205.53,
+            "17": 1310.88,
+            "18": 1227.67,
+            "19": 1244.51
+          },
+          "p95_ms_by_route": {
+            "allowances": 1211.18,
+            "knowledge_search": 1351.43,
+            "knowledge_sources": 1143.18,
+            "library_list": 1116.84,
+            "operations": 1334.31,
+            "orders": 1164.16,
+            "polymer_detail": 1282.29,
+            "session": 1390.79,
+            "subscription": 1132.89,
+            "usage_records": 1166.44
+          }
+        },
+        "record_create_read_delete": {
+          "planned": 180,
+          "ok": 180,
+          "p95_ms": 1089.54,
+          "max_ms": 1124.19,
+          "p95_ms_by_owner": {
+            "0": 1054.31,
+            "1": 1088.25,
+            "2": 1116.83,
+            "3": 1068.95,
+            "4": 1085.79,
+            "5": 1081.29,
+            "6": 1093.15,
+            "7": 1089.54,
+            "8": 1058.83,
+            "9": 1113.96,
+            "10": 1014.44,
+            "11": 1086.28,
+            "12": 1088.33,
+            "13": 1112.84,
+            "14": 1103.68,
+            "15": 1094.53,
+            "16": 1092.59,
+            "17": 1124.19,
+            "18": 1005.08,
+            "19": 1088.02
+          },
+          "p95_ms_by_route": {
+            "library_create": 1086.28,
+            "library_delete": 1112.84,
+            "library_detail": 979.07
+          }
+        },
+        "pg_samples": {
+          "samples": 234,
+          "peak_clients": 23,
+          "peak_active": 6,
+          "peak_waiting_lock": 0
+        }
+      },
+      "synchronized_login": {
+        "planned": 20,
+        "ok": 20,
+        "p95_ms": 1554.65,
+        "max_ms": 1555.36
+      },
+      "resources": {
+        "elapsed_s": 103.613,
+        "api": {
+          "average_vcpu": 2.061,
+          "throttled_period_percent": 3.39,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 1515.18
+        },
+        "pg": {
+          "average_vcpu": 1.416,
+          "throttled_period_percent": 0.0,
+          "oom_kills": 0,
+          "lifetime_peak_mib": 166.51
+        },
+        "db_stat_delta": {
+          "sessions": 3887,
+          "commits": 8843,
+          "rollbacks": 0,
+          "temp_bytes": 0,
+          "deadlocks": 0
+        }
+      }
+    }
+  },
+  "source_commit": "6a44f3348b4bc3aa505a52ede6618452ecb1673a",
+  "pg_version": "PostgreSQL 16.14 (Debian 16.14-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "connection_rls_probe": {
+    "setup": "20 concurrently running clients rotate owner identity every transaction. After obtaining an API-role DB connection, each transaction verifies prior identity is clear, sets transaction-local owner and scans protected structure rows. The only visible row must be the expected owner and record. Each client gets a new SCRAM connection for every transaction in fresh mode and a preconnected session in reuse mode. This isolates one DB path; no application pooling was enabled. Two counterbalanced runs per mode; 20 clients × 15 operations × 2 repeats. PG 8 vCPU; separate client 8 vCPU.",
+    "fresh": {
+      "checked": 600,
+      "p95_ms": 220.22,
+      "max_ms": 261.647
+    },
+    "reuse": {
+      "checked": 600,
+      "p95_ms": 22.18,
+      "max_ms": 26.327
+    }
+  },
+  "raw_local_evidence": {
+    "directory": "/data/lzq/np-db20-QHqOSBMK",
+    "sha256": {
+      "reading.json": "f5848f9dd1537236a55c08cc57f24d10b6258a94dbf756837e7adef200c550f7",
+      "pgwatch.tsv": "efd0ea73d8b205f64ae63f4b37fc834693deb46c792514b249e119deae28a8b2",
+      "additional.json": "fffcfd1c86373e9620e9d97f1e8b105e33529c01d1ccd5282c8531b6b8965ab4",
+      "pgwatch-extra.tsv": "24af4bd1113bcbbcf91dc35079482c318206ebcd43813c55dafff49b31f0fc62",
+      "conn-trials.json": "64314af0e14d618adaf1d4716dffa6a1f999c1c4c13cfa4454b5e93c19db6f06"
+    }
+  },
+  "cleanup": {
+    "before": {
+      "db": "nexpoly_m2_dev",
+      "test_owners": 50,
+      "record_count": 0,
+      "active_test_sessions": 0,
+      "owner_validation": 0
+    },
+    "after": {
+      "db": "nexpoly_m2_dev",
+      "test_owners": 50,
+      "record_count": 0,
+      "active_test_sessions": 0,
+      "owner_validation": 0
+    },
+    "containers_removed": 2,
+    "network": "none",
+    "pg_data": "tmpfs",
+    "private_credential_copies_removed": true
+  },
+  "mixed_station": {
+    "method": "NexPoly full read-only API 8 vCPU/4 GiB and authority/PG on the verified same 20-member test database. Additional session for each existing identity. Staggered every 3s per member, one in flight at a time cycling through eight authenticated routes. Phase assignment by actual request start. Baseline is 24s minus scheduler precision. Browser phases span first start to last user ready in each round; duration and N reported. Closed loop; slower responses can reduce achieved load. HTTP P95 includes business payload validation and excludes client rendering. All-member maximum/coverage can differ between short click windows. PG sampled once per second, observing admin connection omitted.",
+    "windows": {
+      "baseline": {
+        "durations_s": [
+          24.001
+        ],
+        "count": 160,
+        "ok": 160,
+        "covered_users": 20,
+        "rps": 6.67,
+        "p95_ms": 243.77,
+        "max_ms": 267.77,
+        "sampled_activity": {
+          "clients": 2,
+          "active": 2,
+          "lock_wait": 0,
+          "api_clients": 2,
+          "auth_clients": 1,
+          "service_clients": 1
+        },
+        "cpu": {
+          "api": {
+            "average_vcpu": 0.475,
+            "pct_throttled_periods": 0.0
+          },
+          "pg": {
+            "average_vcpu": 0.939,
+            "pct_throttled_periods": 0.0
+          },
+          "authority": {
+            "average_vcpu": 0.087,
+            "pct_throttled_periods": 0.0
+          }
+        },
+        "by_route": {
+          "allowances": {
+            "planned": 20,
+            "p95_ms": 215.57
+          },
+          "knowledge_sources": {
+            "planned": 20,
+            "p95_ms": 152.07
+          },
+          "library_list": {
+            "planned": 20,
+            "p95_ms": 158.74
+          },
+          "operations": {
+            "planned": 20,
+            "p95_ms": 266.26
+          },
+          "orders": {
+            "planned": 20,
+            "p95_ms": 161.76
+          },
+          "session": {
+            "planned": 20,
+            "p95_ms": 241.37
+          },
+          "subscription": {
+            "planned": 20,
+            "p95_ms": 167.66
+          },
+          "usage_records": {
+            "planned": 20,
+            "p95_ms": 169.53
+          }
+        },
+        "p95_ms_by_owner": {
+          "0": 235.31,
+          "1": 242.53,
+          "2": 241.37,
+          "3": 243.77,
+          "4": 236.05,
+          "5": 261.96,
+          "6": 266.03,
+          "7": 253.19,
+          "8": 239.29,
+          "9": 262.82,
+          "10": 239.61,
+          "11": 267.77,
+          "12": 243.19,
+          "13": 248.77,
+          "14": 233.4,
+          "15": 251.55,
+          "16": 231.28,
+          "17": 241.55,
+          "18": 243.34,
+          "19": 266.26
+        }
+      },
+      "login_to_ready": {
+        "durations_s": [
+          7.865,
+          6.403
+        ],
+        "count": 96,
+        "ok": 96,
+        "covered_users": 20,
+        "rps": 6.73,
+        "p95_ms": 279.26,
+        "max_ms": 306.34,
+        "sampled_activity": {
+          "clients": 54,
+          "active": 4,
+          "lock_wait": 0,
+          "api_clients": 35,
+          "auth_clients": 19,
+          "service_clients": 2
+        },
+        "cpu": {
+          "api": {
+            "average_vcpu": 0.528,
+            "pct_throttled_periods": 0.0
+          },
+          "pg": {
+            "average_vcpu": 2.695,
+            "pct_throttled_periods": 0.0
+          },
+          "authority": {
+            "average_vcpu": 3.053,
+            "pct_throttled_periods": 16.81
+          }
+        },
+        "by_route": {
+          "allowances": {
+            "planned": 10,
+            "p95_ms": 228.84
+          },
+          "knowledge_sources": {
+            "planned": 13,
+            "p95_ms": 180.1
+          },
+          "library_list": {
+            "planned": 11,
+            "p95_ms": 177.04
+          },
+          "operations": {
+            "planned": 10,
+            "p95_ms": 306.34
+          },
+          "orders": {
+            "planned": 13,
+            "p95_ms": 199.46
+          },
+          "session": {
+            "planned": 14,
+            "p95_ms": 279.26
+          },
+          "subscription": {
+            "planned": 15,
+            "p95_ms": 198.86
+          },
+          "usage_records": {
+            "planned": 10,
+            "p95_ms": 195.39
+          }
+        },
+        "p95_ms_by_owner": {
+          "0": 267.99,
+          "1": 276.16,
+          "2": 254.67,
+          "3": 224.31,
+          "4": 249.49,
+          "5": 298.78,
+          "6": 303.32,
+          "7": 244.95,
+          "8": 279.26,
+          "9": 276.63,
+          "10": 256.55,
+          "11": 251.29,
+          "12": 306.34,
+          "13": 281.29,
+          "14": 248.34,
+          "15": 258.49,
+          "16": 251.64,
+          "17": 260.8,
+          "18": 256.92,
+          "19": 240.18
+        }
+      },
+      "first": {
+        "durations_s": [
+          1.856,
+          1.832
+        ],
+        "count": 24,
+        "ok": 24,
+        "covered_users": 14,
+        "rps": 6.51,
+        "p95_ms": 272.61,
+        "max_ms": 285.1,
+        "sampled_activity": {
+          "clients": 2,
+          "active": 1,
+          "lock_wait": 0,
+          "api_clients": 1,
+          "auth_clients": 0,
+          "service_clients": 1
+        },
+        "cpu": {
+          "api": {
+            "average_vcpu": 0.525,
+            "pct_throttled_periods": 0.0
+          },
+          "pg": {
+            "average_vcpu": 1.787,
+            "pct_throttled_periods": 0.0
+          },
+          "authority": {
+            "average_vcpu": 2.113,
+            "pct_throttled_periods": 23.53
+          }
+        },
+        "by_route": {
+          "allowances": {
+            "planned": 3,
+            "p95_ms": 224.41
+          },
+          "knowledge_sources": {
+            "planned": 3,
+            "p95_ms": 176.82
+          },
+          "library_list": {
+            "planned": 3,
+            "p95_ms": 184.89
+          },
+          "operations": {
+            "planned": 3,
+            "p95_ms": 272.61
+          },
+          "orders": {
+            "planned": 3,
+            "p95_ms": 154.0
+          },
+          "session": {
+            "planned": 3,
+            "p95_ms": 285.1
+          },
+          "subscription": {
+            "planned": 2,
+            "p95_ms": 175.36
+          },
+          "usage_records": {
+            "planned": 4,
+            "p95_ms": 178.32
+          }
+        },
+        "p95_ms_by_owner": {
+          "2": 154.0,
+          "3": 202.0,
+          "4": 253.48,
+          "5": 169.6,
+          "6": 175.06,
+          "7": 260.89,
+          "8": 251.1,
+          "9": 155.04,
+          "10": 219.6,
+          "11": 272.61,
+          "12": 232.05,
+          "13": 184.89,
+          "14": 176.82,
+          "15": 285.1
+        }
+      },
+      "return": {
+        "durations_s": [
+          1.802,
+          1.895
+        ],
+        "count": 24,
+        "ok": 24,
+        "covered_users": 13,
+        "rps": 6.49,
+        "p95_ms": 295.65,
+        "max_ms": 300.68,
+        "sampled_activity": {
+          "clients": 2,
+          "active": 2,
+          "lock_wait": 0,
+          "api_clients": 2,
+          "auth_clients": 1,
+          "service_clients": 1
+        },
+        "cpu": {
+          "api": {
+            "average_vcpu": 0.527,
+            "pct_throttled_periods": 0.0
+          },
+          "pg": {
+            "average_vcpu": 1.91,
+            "pct_throttled_periods": 0.0
+          },
+          "authority": {
+            "average_vcpu": 2.24,
+            "pct_throttled_periods": 11.11
+          }
+        },
+        "by_route": {
+          "allowances": {
+            "planned": 5,
+            "p95_ms": 238.88
+          },
+          "knowledge_sources": {
+            "planned": 2,
+            "p95_ms": 173.64
+          },
+          "library_list": {
+            "planned": 2,
+            "p95_ms": 165.08
+          },
+          "operations": {
+            "planned": 4,
+            "p95_ms": 300.68
+          },
+          "orders": {
+            "planned": 3,
+            "p95_ms": 161.06
+          },
+          "session": {
+            "planned": 2,
+            "p95_ms": 282.44
+          },
+          "subscription": {
+            "planned": 3,
+            "p95_ms": 172.51
+          },
+          "usage_records": {
+            "planned": 3,
+            "p95_ms": 200.86
+          }
+        },
+        "p95_ms_by_owner": {
+          "0": 238.88,
+          "8": 162.69,
+          "9": 197.21,
+          "10": 267.56,
+          "11": 293.44,
+          "12": 190.92,
+          "13": 173.64,
+          "14": 282.44,
+          "15": 229.89,
+          "16": 161.06,
+          "17": 234.68,
+          "18": 300.68,
+          "19": 295.65
+        }
+      }
+    },
+    "continuous_traffic": {
+      "planned": 544,
+      "ok": 544,
+      "results": {
+        "200": 544
+      },
+      "p95_success_ms": 266.05,
+      "max_success_ms": 418.78
+    },
+    "traffic_login": {
+      "planned": 20,
+      "ok": 20,
+      "results": {
+        "200": 20
+      },
+      "p95_success_ms": 2562.58,
+      "max_success_ms": 2566.72
+    },
+    "logout": {
+      "planned": 20,
+      "ok": 20,
+      "results": {
+        "204": 20
+      },
+      "p95_success_ms": 1427.84,
+      "max_success_ms": 1431.1
+    },
+    "raw_local_evidence": {
+      "directory": "/data/lzq/np20-mixed-AXF8qALT",
+      "sha256": {
+        "mixed.json": "414710da4813c9250fe922c3cbe0222f1545b47a59173ead9f22f93276f68a00",
+        "census.jsonl": "39d4f418efdc7e40a352193bf7a20cc558cb91dc81e966c261157bbee7867603"
+      }
+    }
+  }
+}

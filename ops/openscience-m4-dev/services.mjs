@@ -1,9 +1,11 @@
 // Only the private router has the service credentials and original page handoff.
 import http from "node:http";
 import { once } from "node:events";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
+import { localModelQueue } from "./model-queue.mjs";
 
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const kb = "/kbs/" + uuid;
@@ -15,7 +17,28 @@ const webWrite = new RegExp("^(?:/kbs|" + kb + "/documents|/search|/mcp)$");
 const deny = (status, msg) => Object.assign(Error(msg), { status });
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
+function deepseekStreams(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (info.isFile() && info.uid === process.getuid() && (info.mode & 0o7777) === 0o600 && info.size <= 3) {
+      const data = Buffer.alloc(4);
+      const value = data.toString("utf8", 0, readSync(fd, data));
+      if (/^(3|5|10|20|30)\n?$/.test(value)) return Number(value);
+    }
+  } catch {
+    // Never substitute the previous limit for a missing or invalid control file.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  throw deny(503, "model_capacity_unavailable");
+}
+
 export async function services(config, validate) {
+  const remote = config.deepseek_capacity_file !== undefined;
+  const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2, {backgroundDelayMs:750})
+    : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
   const secrets = {};
   for (const audience of ["knowledge", "model"]) {
     secrets[audience] = (await readFile(config[audience + "_key_file"], "utf8")).trim();
@@ -41,12 +64,12 @@ export async function services(config, validate) {
     req.end(data);
     return (await response)[0];
   }
-  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders) {
+  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders, background = false) {
     const controller = new AbortController();
     const close = () => controller.abort();
     page.active.add(controller);
     res.once("close", close);
-    let timer;
+    let timer, release, trace;
     try {
       await validate(page);
       timer = setInterval(async () => {
@@ -57,6 +80,35 @@ export async function services(config, validate) {
           close();
         }
       }, 3000).unref();
+      if (queue && modelHeaders) {
+        const arriving = performance.now();
+        const id = modelHeaders["x-m4-request"];
+        trace = {request:digest(id).slice(0,16), owner:digest(page.user).slice(0,16), background};
+        if (remote) {
+          trace.session = digest(modelHeaders["x-m4-session"]).slice(0,16);
+          console.info(JSON.stringify({event:"local_model_queue_enter", ...trace, at_ms:Date.now()}));
+        }
+        try {
+          release = await queue(page.user, id, background, controller.signal, Number(modelHeaders["x-m4-turn-expires-ms"]));
+        } catch (error) {
+          if (error.status === 429 || (remote && error.status))
+            console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
+              ...(remote && {streams:queue.streams(), status:error.status}),
+              reason:error.message, owner_jobs:error.owner_jobs}));
+          throw error;
+        }
+        if (remote) trace.streams = queue.streams();
+        const granted = performance.now();
+        await validate(page);
+        if (digest((await readFile(page.route.tokenFile, "utf8")).trim()) !== generation)
+          throw deny(401, "workspace_generation_changed");
+        controller.signal.throwIfAborted();
+        if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
+        const dispatched = performance.now();
+        console.info(JSON.stringify({event:"local_model_dispatch", ...trace, at_ms:Date.now(),
+          wait_ms:Math.round(dispatched-arriving), queue_only_ms:Math.round(granted-arriving),
+          recheck_ms:Math.round(dispatched-granted)}));
+      }
       const source = await request(
         service,
         path,
@@ -68,6 +120,8 @@ export async function services(config, validate) {
         controller.signal,
         modelHeaders,
       );
+      if (remote && trace)
+        console.info(JSON.stringify({event:"local_model_response", ...trace, at_ms:Date.now(), status:source.statusCode}));
       await validate(page);
       if (source.statusCode >= 300 && source.statusCode < 400) {
         source.destroy();
@@ -81,12 +135,19 @@ export async function services(config, validate) {
       };
       for (const key of ["content-disposition", "retry-after"])
         if (source.headers[key]) headers[key] = source.headers[key];
+      const unconfirmed = source.headers["x-nexpoly-unconfirmed-model-request"];
+      if (service === "model" && source.statusCode === 422 && unconfirmed &&
+          unconfirmed === modelHeaders?.["x-m4-request"])
+        headers["x-nexpoly-unconfirmed-model-request"] = unconfirmed;
       res.writeHead(source.statusCode, headers);
       res.flushHeaders();
       await pipeline(source, res, { signal: controller.signal });
     } finally {
       clearInterval(timer);
       controller.abort();
+      release?.();
+      if (remote && trace)
+        console.info(JSON.stringify({event:"local_model_queue_leave", ...trace, streams:queue.streams(), at_ms:Date.now()}));
       page.active.delete(controller);
       res.removeListener("close", close);
     }
@@ -153,6 +214,7 @@ export async function services(config, validate) {
           "x-m4-request": id,
           "x-m4-turn-expires-ms": String(turn.until),
         },
+        req.headers["x-m4-background"] === "1",
       );
     },
     async knowledge(t, method, params) {

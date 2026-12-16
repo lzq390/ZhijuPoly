@@ -1,0 +1,397 @@
+{
+  "scope": "2026-12-10 local storage and shadow native HTTP, original test station retained; no model/RF workload or portal-click measurements in this comparison",
+  "station": {
+    "mode": "shared",
+    "registered_live_owners": 20,
+    "container_bindings_sha256": "8502806aeca3e80daef9a09ec257603db5dc28b4b25ef7a6c8ea47ca739b9730",
+    "portal_https": 200,
+    "services": [
+      "active",
+      "active",
+      "active",
+      "active"
+    ]
+  },
+  "files_and_owners": {
+    "owners": 20,
+    "snapshot_session_json": 212,
+    "selected_session_count": 208,
+    "old_messages": 40,
+    "old_parts": 80,
+    "official_old_body_sha256_verified_per_owner": 20
+  },
+  "native_ms": {
+    "list": {
+      "shared": {
+        "n": 120,
+        "p50_ms": 7278.493,
+        "p95_ms": 12329.256,
+        "max_ms": 12528.285,
+        "within_2s": 0
+      },
+      "peruser": {
+        "n": 120,
+        "p50_ms": 916.379,
+        "p95_ms": 1347.435,
+        "max_ms": 1504.265,
+        "within_2s": 120
+      },
+      "direct": {
+        "n": 120,
+        "p50_ms": 2.781,
+        "p95_ms": 11.208,
+        "max_ms": 12.998,
+        "within_2s": 120
+      }
+    },
+    "old": {
+      "shared": {
+        "n": 120,
+        "p50_ms": 14440.89,
+        "p95_ms": 16108.124,
+        "max_ms": 16254.309,
+        "within_2s": 0
+      },
+      "peruser": {
+        "n": 120,
+        "p50_ms": 1899.432,
+        "p95_ms": 2079.248,
+        "max_ms": 2155.996,
+        "within_2s": 89
+      },
+      "direct": {
+        "n": 120,
+        "p50_ms": 5.065,
+        "p95_ms": 22.262,
+        "max_ms": 25.608,
+        "within_2s": 120
+      }
+    }
+  },
+  "native_after_first_wave_per_arm_ms": {
+    "list": {
+      "shared": {
+        "n": 100,
+        "p50_ms": 6849.439,
+        "p95_ms": 10304.415,
+        "max_ms": 10422.522
+      },
+      "peruser": {
+        "n": 100,
+        "p50_ms": 862.407,
+        "p95_ms": 1090.594,
+        "max_ms": 1190.5
+      },
+      "direct": {
+        "n": 100,
+        "p50_ms": 2.667,
+        "p95_ms": 3.293,
+        "max_ms": 3.683
+      }
+    },
+    "old": {
+      "shared": {
+        "n": 100,
+        "p50_ms": 14338.839,
+        "p95_ms": 15991.015,
+        "max_ms": 16061.588
+      },
+      "peruser": {
+        "n": 100,
+        "p50_ms": 1844.148,
+        "p95_ms": 2080.817,
+        "max_ms": 2155.996
+      },
+      "direct": {
+        "n": 100,
+        "p50_ms": 4.92,
+        "p95_ms": 5.665,
+        "max_ms": 5.9
+      }
+    }
+  },
+  "native_content_matched_all_waves": true,
+  "native_max_dispatch_spread_ms": 9,
+  "http_ms": {
+    "list": {
+      "n": 60,
+      "p50_ms": 5.514,
+      "p95_ms": 12.362,
+      "max_ms": 16.652,
+      "within_2s": 60
+    },
+    "body": {
+      "n": 60,
+      "p50_ms": 7.979,
+      "p95_ms": 12.395,
+      "max_ms": 44.181,
+      "within_2s": 60
+    }
+  },
+  "http_owner_crud_verified": 20,
+  "http_credentials_checked": 20,
+  "http_negative_statuses": {
+    "missing_or_other_bearer": 401,
+    "foreign_session_metadata": 404,
+    "foreign_message_endpoint": 500
+  },
+  "host_and_quota_proofs": {
+    "scope": "Host storage mechanisms; bench station and its NFS volumes were not reconfigured.",
+    "host_data_mount": {
+      "mount": {
+        "source": "/dev/nvme0n1",
+        "target": "/data",
+        "fstype": "ext4",
+        "options": "rw,relatime"
+      },
+      "statvfs_available_bytes": 303890059264,
+      "get_format_quotactl_fd": {
+        "user": [
+          -1,
+          "ESRCH"
+        ],
+        "group": [
+          -1,
+          "ESRCH"
+        ],
+        "project": [
+          -1,
+          "ESRCH"
+        ]
+      },
+      "features": {
+        "ext4_magic": "0xef53",
+        "ro_compat": "0x46b",
+        "quota_feature": false,
+        "project_feature": false
+      }
+    },
+    "private_two_volume_trial": {
+      "kernel": "6.8.0-31-generic",
+      "mounts": {
+        "a": {
+          "major_minor": "7:29",
+          "host_kernel_ext4": true,
+          "options": "rw,quota,usrquota,grpquota,prjquota",
+          "bind_inode_device_match": true
+        },
+        "b": {
+          "major_minor": "7:30",
+          "host_kernel_ext4": true,
+          "options": "rw,quota,usrquota,grpquota,prjquota",
+          "bind_inode_device_match": true
+        }
+      },
+      "kernel_quota": {
+        "a": {
+          "hard_kib": 1953125,
+          "used_bytes": 4096
+        },
+        "b": {
+          "hard_kib": 1953125,
+          "used_bytes": 4096
+        },
+        "a_restored": {
+          "hard_kib": 1953125,
+          "used_bytes": 8192
+        }
+      },
+      "checks": {
+        "A_cannot_read_B": "EACCES",
+        "binary_boundary_A": "EDQUOT",
+        "uid_regular_writes_to_limit": {
+          "errno": "EDQUOT",
+          "fsynced_bytes": 126976
+        },
+        "neighbor_writable_while_A_full": true,
+        "A_delete_then_write_recovered": true,
+        "project_regular_writes_to_limit": {
+          "errno": "EDQUOT",
+          "fsynced_bytes": 126976
+        },
+        "project_inherited_by_file": true,
+        "project_used": {
+          "hard_kib": 128,
+          "used_bytes": 131072
+        },
+        "remount_persisted_file_and_user_project_limits": true
+      }
+    },
+    "published_shadow_volumes": {
+      "count": 20,
+      "distinct_uuids": 20,
+      "distinct_kernel_devices": 20,
+      "distinct_real_uids": 20,
+      "user_hard_kib_everywhere": [
+        1953125
+      ],
+      "publish_mount_scope": "Only the new empty trial mount roots on /data under existing shared propagation; real Docker daemon performs ordinary bind of only the tenant workspace from host to /openscience"
+    },
+    "normal_cap_dropped_docker": {
+      "write_read": {
+        "mode": "write",
+        "uid": 57530168,
+        "cap_effective": 0,
+        "no_loop_control": true,
+        "mountdev": "7:29",
+        "synced_write_read": true
+      },
+      "negative_uid_read": {
+        "wrong_uid_access": "EACCES",
+        "cap_effective": 0,
+        "uid": 4794007,
+        "mountdev": "7:29"
+      }
+    },
+    "whole_water_observations": {
+      "method": "One warm Python process; twenty actual host-mounted scratch ext4 filesystems in single pass, verify loop backing identity, held fs UUID, workspace UID, user and group hard limits and space on each inner and the outer backing volume. Excludes process startup, app requests, model, RPC, policy/lease publication and filesystem sync.",
+      "owners": 20,
+      "p50_ms": 0.9696,
+      "min_ms": 0.9199,
+      "sample_count": 20,
+      "durations_ms": [
+        1.3678,
+        1.0121,
+        0.9923,
+        0.9825,
+        0.9746,
+        0.9696,
+        0.9759,
+        0.9634,
+        0.9693,
+        0.9986,
+        1.0629,
+        0.986,
+        0.9666,
+        0.959,
+        0.935,
+        0.9257,
+        0.9248,
+        0.9199,
+        0.9223,
+        1.075
+      ],
+      "p95_ms": 1.075,
+      "max_ms": 1.3678,
+      "backing_fs_bavail_bytes": 303734112256
+    },
+    "kernel_allocation_bound": {
+      "configured_limit_bytes": 2000000000,
+      "attempted_bytes": 2000004096,
+      "over_limit_result": "EDQUOT",
+      "cap_effective": 0
+    },
+    "voluntary_group_gate": {
+      "gate-block": {
+        "role": "a",
+        "group_block_hard_kib": 1,
+        "group_inode_hard": 1,
+        "mode": "block"
+      },
+      "denied-new-allocation": {
+        "existing_read": true,
+        "new_allocation": "EDQUOT",
+        "existing_delete": true,
+        "cap_effective": 0
+      },
+      "neighbor": {
+        "mode": "write",
+        "uid": 4794007,
+        "cap_effective": 0,
+        "no_loop_control": true,
+        "mountdev": "7:30",
+        "synced_write_read": true
+      },
+      "gate-open": {
+        "role": "a",
+        "group_block_hard_kib": 0,
+        "group_inode_hard": 0,
+        "mode": "open"
+      },
+      "reopened-writable": {
+        "mode": "write",
+        "uid": 57530168,
+        "cap_effective": 0,
+        "no_loop_control": true,
+        "mountdev": "7:29",
+        "synced_write_read": true
+      },
+      "scope": "Kernel allocation controls on disposable shadow volumes with no other consumers, existing production VM was never touched."
+    },
+    "cleanup": {
+      "all_unmounted_anchors_checked_empty_on_original_outer_filesystem": true,
+      "missing_inner_volume_identity_rejected_by_all_20_pins": true,
+      "staged_volumes_removed": 20,
+      "remaining_scratch_loops": 0,
+      "remaining_scratch_mounts": 0,
+      "storage_helper_gone": true,
+      "test_images_removed": true
+    }
+  },
+  "original_click_constant_GET_budget_ms": {
+    "candidate": {
+      "first": {
+        "planned": 60,
+        "rank": 57,
+        "max_constant_browser_GET_ms_for_57_of_60": 854.7,
+        "zero_GET_interactive_p95_ms": 1822.4,
+        "zero_GET_within_2s": 60
+      },
+      "return": {
+        "planned": 60,
+        "rank": 57,
+        "max_constant_browser_GET_ms_for_57_of_60": 702,
+        "zero_GET_interactive_p95_ms": 1794.5,
+        "zero_GET_within_2s": 60
+      }
+    },
+    "candidate-early": {
+      "first": {
+        "planned": 60,
+        "rank": 57,
+        "max_constant_browser_GET_ms_for_57_of_60": 1144.3,
+        "zero_GET_interactive_p95_ms": 1801.6,
+        "zero_GET_within_2s": 60
+      },
+      "return": {
+        "planned": 60,
+        "rank": 57,
+        "max_constant_browser_GET_ms_for_57_of_60": 1165.1,
+        "zero_GET_interactive_p95_ms": 1962.4,
+        "zero_GET_within_2s": 59
+      }
+    }
+  },
+  "cleanup": {
+    "temporary_nfs_clients": {
+      "mode": "shared",
+      "remaining_temporary_mounts": 0,
+      "remaining_temporary_carriers": 0
+    },
+    "shadow_http_backends": true,
+    "host_mounts": {
+      "all_unmounted_anchors_checked_empty_on_original_outer_filesystem": true,
+      "missing_inner_volume_identity_rejected_by_all_20_pins": true,
+      "staged_volumes_removed": 20,
+      "remaining_scratch_loops": 0,
+      "remaining_scratch_mounts": 0,
+      "storage_helper_gone": true,
+      "test_images_removed": true
+    }
+  },
+  "inputs_sha256": {
+    "host-direct-ab-rCmsYW/protected-result.json": "82718381590ac38708969d17aa42eca677fa14d378053e4cb961809cf1d4b5db",
+    "direct-http-P8WaSe/result.json": "f1b6b9223b5dc812ac33ffd1e67f329224af4db50ed576c54c70d468d182309f",
+    "direct-kernel-4EHCDk/verified-summary.json": "3b33f63c8f5bfe107364396406d2e8357c25fcb39536ec76dde93226b8e9928b",
+    "direct-volume-review-UoDm5t/click-budget.json": "56f0f88d3bbc6c601cf1f1eb3b4eae9f1cd6b0393530cd902d392ce321e3952f"
+  },
+  "native_missing_body_response": {
+    "comparison_cases": 1,
+    "absent_status": 500,
+    "same_after_redacting_requested_id": true,
+    "container_code_path_in_error": true,
+    "host_path_in_error": false,
+    "workspace_path_in_error": false,
+    "message_record_in_error": false
+  }
+}

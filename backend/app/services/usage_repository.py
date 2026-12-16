@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from app.auth.context import current_owner_id
-from app.postgres_database import postgres_connection
+from app.postgres_database import runtime_postgres_connection as postgres_connection
 from task_usage.ledger import (METRICS, STATUSES, KINDS, SOURCES, TERMINAL_STATUSES,
                                UsageEventConflict, metering_enabled, record_event, _MODULE, _time)
 

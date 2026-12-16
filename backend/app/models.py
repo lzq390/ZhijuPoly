@@ -123,6 +123,19 @@ class PredictResponse(BaseModel):
 
     predictions: dict[str, float]
     query_time_ms: float = Field(ge=0.0)
+    queue_wait_ms: float | None = Field(default=None, ge=0.0)
+    execution_ms: float | None = Field(default=None, ge=0.0)
+    compute_slot_ms: float | None = Field(default=None, ge=0.0)
+    compute_queue_ms: float | None = Field(default=None, ge=0.0)
+    authorization_ms: float | None = Field(default=None, ge=0.0)
+    metering_ms: float | None = Field(default=None, ge=0.0)
+    dispatch_auth_ms: float | None = Field(default=None, ge=0.0)
+    start_auth_ms: float | None = Field(default=None, ge=0.0)
+    feature_slot_ms: float | None = Field(default=None, ge=0.0)
+    first_compute_queue_ms: float | None = Field(default=None, ge=0.0)
+    dispatch_hold_ms: float | None = Field(default=None, ge=0.0)
+    pre_compute_ms: float | None = Field(default=None, ge=0.0)
+    renew_count: int | None = Field(default=None, ge=0)
 
 
 class Structure2DRequest(BaseModel):

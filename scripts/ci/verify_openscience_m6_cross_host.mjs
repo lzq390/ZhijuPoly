@@ -128,7 +128,7 @@ async function attach(actor) {
     }
   }
   const reply = await api(actor, "/session/" + conversation.id + "/message", { method: "POST", body: {
-    model: stack.m4 ? { providerID: "m4local", modelID: "qwen2.5-7b" } : { providerID: "m0fixture", modelID: "m0" },
+    model: stack.m4 ? { providerID: "m4local", modelID: stack.model_id ?? "qwen2.5-7b" } : { providerID: "m0fixture", modelID: "m0" },
     parts: [{ type: "text", text: actor.prompt }, { type: "file", mime: "text/plain", filename: actor.filename,
       url: "file://" + directory + "/" + actor.filename }],
   } });

@@ -20,6 +20,7 @@ def _entries(module, mode, method, paths):
     return tuple(UsageRoute(method, path, module, mode) for path in paths)
 
 ROUTES = (
+    *_entries(None, "observe", "GET", ("/api/v1/overview",)),
     # Account purchases and payment reconciliation do not execute scientific work.
     *_entries(None, "observe", "GET", (
         "/api/v1/billing/plans", "/api/v1/billing/subscription",
@@ -36,6 +37,8 @@ ROUTES = (
         "/api/v1/knowledge/recordings/{recording_id}/summary",)),
     *_entries("knowledge", "sync", "POST", ("/api/v1/knowledge/search",)),
     *_entries("predict", "sync", "POST", ("/api/v1/predict",)),
+    *_entries(None, "observe", "GET", ("/api/v1/predict/queue/{request_id}",)),
+    *_entries(None, "observe", "DELETE", ("/api/v1/predict/queue/{request_id}",)),
     *_entries("query", "sync", "POST", ("/api/v1/query/smiles",)),
     *_entries("query", "sync", "GET", ("/api/v1/polymer/{polymer_id}",)),
     *_entries("structure", "sync", "POST", (

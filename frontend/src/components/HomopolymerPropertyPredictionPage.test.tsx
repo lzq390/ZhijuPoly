@@ -27,7 +27,9 @@ const mocks = vi.hoisted(() => ({
   cancelSmilesDraftSync: vi.fn(),
   adoptCanvasSmiles: vi.fn(),
   handleEditorLoad: vi.fn(),
-  predictSmiles: vi.fn()
+  predictSmiles: vi.fn(),
+  predictionQueueStatus: vi.fn(),
+  cancelQueuedPrediction: vi.fn()
 }));
 
 vi.mock("../hooks/useTgStructureCanvas", () => ({
@@ -67,7 +69,9 @@ vi.mock("../hooks/useTgStructureCanvas", () => ({
 }));
 
 vi.mock("../services/api", () => ({
-  predictSmiles: mocks.predictSmiles
+  predictSmiles: mocks.predictSmiles,
+  predictionQueueStatus: mocks.predictionQueueStatus,
+  cancelQueuedPrediction: mocks.cancelQueuedPrediction
 }));
 
 vi.mock("./StructurePreview3D", () => ({
@@ -102,6 +106,7 @@ function openParameters() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.predictionQueueStatus.mockResolvedValue({state:"disabled"});
   mocks.canvasState.isFlipped = false;
   mocks.loadStructure.mockResolvedValue(true);
   mocks.clearCanvas.mockResolvedValue(true);
@@ -152,8 +157,25 @@ describe("HomopolymerPropertyPredictionPage", () => {
     await waitFor(() => expect(mocks.predictSmiles).toHaveBeenCalledOnce());
     expect(mocks.predictSmiles).toHaveBeenCalledWith(
       { smiles: "*CC*", properties: [...PREDICTABLE_PROPERTIES] },
-      expect.any(AbortSignal)
+      expect.any(AbortSignal), expect.stringMatching(/^[a-f0-9-]{36}$/)
     );
+  });
+
+  it("displays the current queue position and cancels only the pending prediction", async () => {
+    let stop!: (error: Error) => void;
+    mocks.predictSmiles.mockImplementation(() => new Promise((_resolve,reject) => { stop=reject; }));
+    mocks.predictionQueueStatus.mockResolvedValue({state:"queued", position:3});
+    mocks.cancelQueuedPrediction.mockImplementation(async () => {
+      stop(new Error("已取消排队中的性质预测。"));
+      return {state:"cancelled"};
+    });
+    render(<HomopolymerPropertyPredictionPage structure={makeStructure()} />);
+    fireEvent.click(within(openParameters()).getByRole("button", {name:"运行预测"}));
+    expect(await screen.findByText("性质预测排队中，第 3 位")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name:"取消排队"}));
+    expect(await screen.findByText("已取消排队中的性质预测")).toBeTruthy();
+    const [,signal,id]=mocks.predictSmiles.mock.calls[0];
+    expect(mocks.cancelQueuedPrediction).toHaveBeenCalledExactlyOnceWith(id,signal);
   });
 
   it.each(["CCO", "*CC*"])("兼容结构 %s 且将缺失性质明确标记为未返回", async (smiles) => {
@@ -167,7 +189,7 @@ describe("HomopolymerPropertyPredictionPage", () => {
     expect(screen.getByText("12.3 ms")).toBeTruthy();
     expect(mocks.predictSmiles).toHaveBeenCalledWith(
       expect.objectContaining({ smiles }),
-      expect.any(AbortSignal)
+      expect.any(AbortSignal), expect.stringMatching(/^[a-f0-9-]{36}$/)
     );
   });
 
