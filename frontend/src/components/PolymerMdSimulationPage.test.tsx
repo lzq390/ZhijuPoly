@@ -5,22 +5,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSession, installSession, retireSession } from "../auth/session";
 import { POLYMER_MD_PENDING_KEY, POLYMER_MD_PENDING_MAX_AGE_MS, createPolymerMdPending } from "../services/polymerMdPending";
 import { PolymerMdApiError } from "../services/polymerMdApi";
-import type { StructureWorkspaceContext } from "../types";
+import { fetchMdDemoDefaults } from "../services/api";
+import type { MdDemoDefaultsResponse, StructureWorkspaceContext } from "../types";
 import type { PolymerMdCapabilities, PolymerMdJob } from "../types/polymerMd";
 import { PolymerMdSimulationPage } from "./PolymerMdSimulationPage";
+import { MD_DEMO_FALLBACK_REQUEST } from "./md-simulation/config";
 import { MODEL_LABELS } from "./polymer-md/PolymerMdModelFields";
 import { POLYMER_MD_DEFAULTS, POLYMER_MD_DRAFT_KEY, savePolymerMdDraft } from "./polymer-md/config";
 import { defaultPolymerMdUserConfiguration, mapPolymerMdUserConfiguration, polymerMdUserConfigurationSpec, POLYMER_MD_USER_CONFIGURATION_KEY, readPolymerMdUserConfiguration, savePolymerMdUserConfiguration } from "./polymer-md/userConfiguration";
 import { POLYMER_MD_BASE_PROPERTIES, POLYMER_MD_SINGLE_POINT_PROPERTIES } from "./polymer-md/propertyGroups";
 const mocks = vi.hoisted(() => ({ capabilities: vi.fn(), status: vi.fn(), jobs: vi.fn(), job: vi.fn(), create: vi.fn(), cancel: vi.fn(), clear: vi.fn(), remove: vi.fn(), trajectory: vi.fn(), distance: vi.fn(), download: vi.fn(), logs: vi.fn() }));
 vi.mock("../services/polymerMdApi", async importOriginal => ({ ...await importOriginal<typeof import("../services/polymerMdApi")>(), fetchPolymerMdCapabilities: mocks.capabilities, fetchPolymerMdStatus: mocks.status, fetchPolymerMdJobs: mocks.jobs, fetchPolymerMdJob: mocks.job, createPolymerMdJob: mocks.create, cancelPolymerMdJob: mocks.cancel, clearPolymerMdArtifacts: mocks.clear, deletePolymerMdJob: mocks.remove, fetchPolymerMdTrajectory: mocks.trajectory, calculatePolymerMdDistance: mocks.distance, downloadPolymerMdArtifact: mocks.download, fetchPolymerMdStageLogs: mocks.logs }));
-vi.mock("./MdSimulationDemoPage", () => ({ MdSimulationDemoPage: () => <p>固定示例演示内容</p> }));
+vi.mock("../services/api", async importOriginal => ({
+  ...await importOriginal<typeof import("../services/api")>(),
+  fetchMdDemoDefaults: vi.fn(),
+}));
 vi.mock("./md-simulation/MdStructureInput", () => ({ MdStructureInput: ({ value, onChange, error }: { value: string; onChange: (s: string) => void; error: string | null }) => <label>重复单元 SMILES<textarea value={value} onChange={e => onChange(e.target.value)} />{error}</label> }));
 vi.mock("./md-simulation/MdTrajectoryExplorer", () => ({ MdTrajectoryExplorer: ({ points, stageLabel, frameLabel, distanceUsePbc, onSelectionChange, onCalculate, distance }: { points: Array<{ atom_id: number; chain_id: number; atom_type: string }>; stageLabel: string; frameLabel: string; distanceUsePbc: boolean; onSelectionChange: (s: unknown) => void; onCalculate: () => void; distance: unknown }) => <div>真实坐标原子 {points[0]?.atom_id}<p>轨迹来源：{stageLabel}，{frameLabel}</p><p>距离周期边界：{distanceUsePbc ? "启用" : "关闭"}</p><button onClick={() => onSelectionChange([points[0], points[1]])}>选择原子对</button><button onClick={onCalculate}>计算当前阶段距离</button>{distance ? <p>当前阶段距离已返回</p> : null}</div> }));
 const caps: PolymerMdCapabilities = { enabled: true, submit_enabled: true, schema_ready: true, worker_ready: true, protocol_version: 1, supported_forcefields: ["GAFF", "GAFF2", "GAFF2_mod", "Dreiding", "Dreiding_UT"], supported_terminals: ["CH3", "H", "OH"], supported_tacticities: ["atactic", "isotactic", "syndiotactic"], supported_calculations: ["basic", "basic_tc"], trajectory_available: true, distance_available: true, limits: { per_owner_active: 1, global_active: 3, execution: 1, max_total_atoms: 20000, max_rnemd_atoms: 60000 } };
 const stage = { stage_run_id: "eq3-attempt-1", stage: "eq3", attempt: 1, status: "completed", quality_status: "passed" as const, results: {}, quality: {}, errors: [] };
 function job(change: Partial<PolymerMdJob> = {}): PolymerMdJob { return { job_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", status: "running", quality_status: "not_evaluated", scientific_request: { ...POLYMER_MD_DEFAULTS, seed: 42 }, stage: "eq3", stage_runs: [stage], artifacts: [], results: {}, created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", ...change }; }
 const structure = { smiles: "", getCurrentSmiles: async () => "*CC*" } as StructureWorkspaceContext;
+const demoDefaults: MdDemoDefaultsResponse = {
+  default_request: MD_DEMO_FALLBACK_REQUEST,
+  available_stages: [],
+  summary: {
+    primary_stage: "eq3", elapsed_seconds: 5, n_atoms: 1000, n_frames: 50, n_chains: 10,
+    final_density_g_cm3: 1, mean_temperature_k: 300, mean_total_energy_kcal_mol: 1000,
+  },
+  fixture_metadata: { fixture_version: 1, source: { label: "fixture", data_root_hint: "", generated_from: [] } },
+};
 function page() { return render(<PolymerMdSimulationPage structure={structure} onEditStructure={vi.fn()} />); }
 function choose(name: string, label: string) {
   fireEvent.click(screen.getByRole("combobox", { name }));
@@ -29,6 +43,7 @@ function choose(name: string, label: string) {
 }
 
 beforeEach(() => { clearPolymerMdViewState(); vi.clearAllMocks(); sessionStorage.clear(); window.history.replaceState(null, "", "/md-simulation"); mocks.capabilities.mockResolvedValue(caps); mocks.status.mockResolvedValue(caps); mocks.jobs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 }); mocks.job.mockResolvedValue(job()); mocks.create.mockResolvedValue(job()); mocks.cancel.mockResolvedValue(job({ status: "cancel_requested" })); mocks.clear.mockResolvedValue(job({ artifacts: [] })); });
+beforeEach(() => { vi.mocked(fetchMdDemoDefaults).mockReset().mockResolvedValue(demoDefaults); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 describe("formal polymer MD page", () => {
   it("restores the last main tab for the same job while a different explicit job link wins", async () => {
@@ -124,7 +139,7 @@ describe("formal polymer MD page", () => {
     choose("聚合物力场", "GAFF2_mod");
     fireEvent.click(screen.getByRole("checkbox", { name: "玻璃化转变温度 Tg" }));
     fireEvent.click(screen.getByRole("button", { name: "示例演示" }));
-    expect(screen.getByText("固定示例演示内容")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "参数设置" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "任务中心" }));
     expect(screen.getByRole("heading", { name: "聚合物 MD 任务中心" })).toBeTruthy();
     expect(view.container.querySelector(".np-pmd-demo-slot")?.hasAttribute("hidden")).toBe(true);
@@ -141,9 +156,61 @@ describe("formal polymer MD page", () => {
 
   it("defaults to formal inputs, saves a private draft, and only mounts the fixture on explicit demo selection", async () => {
     page(); await waitFor(() => expect((screen.getByRole("button", { name: "提交正式计算" }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByText("固定示例演示内容")).toBeNull(); expect(screen.getByLabelText("每链目标原子数")).toBeTruthy();
+    expect(fetchMdDemoDefaults).not.toHaveBeenCalled(); expect(screen.getByLabelText("每链目标原子数")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("目标温度"), { target: { value: "320" } }); expect(JSON.parse(sessionStorage.getItem(POLYMER_MD_DRAFT_KEY)!).request.temp).toBe(320);
-    fireEvent.click(screen.getByRole("button", { name: "示例演示" })); expect(screen.getByText("固定示例演示内容")).toBeTruthy(); expect(mocks.create).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "示例演示" }));
+    await within(screen.getByLabelText("聚合物 MD 模拟工具栏")).findByText("准备就绪");
+    expect(fetchMdDemoDefaults).toHaveBeenCalledOnce(); expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it("shows demo defaults loading and retries a failed refresh from the demo results toolbar", async () => {
+    let finishLoad!: (value: MdDemoDefaultsResponse) => void;
+    vi.mocked(fetchMdDemoDefaults).mockReturnValueOnce(new Promise(resolve => { finishLoad = resolve; }));
+    page();
+    const toolbar = within(screen.getByLabelText("聚合物 MD 模拟工具栏"));
+    await toolbar.findByText("准备就绪");
+    const formalChecks = mocks.capabilities.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "示例演示" }));
+    expect(toolbar.getByText("检查中")).toBeTruthy();
+    await act(async () => { finishLoad(demoDefaults); });
+    await toolbar.findByText("准备就绪");
+
+    fireEvent.click(screen.getByRole("tab", { name: "结果分析" }));
+    expect(screen.getByRole("heading", { name: "聚合物 MD 示例结果" })).toBeTruthy();
+    vi.mocked(fetchMdDemoDefaults).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    fireEvent.click(toolbar.getByRole("button", { name: /刷新/ }));
+    await toolbar.findByText("读取失败");
+    fireEvent.click(toolbar.getByRole("button", { name: /刷新/ }));
+    await toolbar.findByText("准备就绪");
+    expect(fetchMdDemoDefaults).toHaveBeenCalledTimes(3);
+    expect(mocks.capabilities).toHaveBeenCalledTimes(formalChecks);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it("restores formal status and refresh in the task center and formal configuration despite late demo defaults", async () => {
+    mocks.capabilities.mockResolvedValue({ ...caps, worker_ready: false });
+    page();
+    const toolbar = within(screen.getByLabelText("聚合物 MD 模拟工具栏"));
+    await toolbar.findByText("暂不可提交");
+    fireEvent.click(screen.getByRole("button", { name: "示例演示" }));
+    await toolbar.findByText("准备就绪");
+    let finishRefresh!: (value: MdDemoDefaultsResponse) => void;
+    vi.mocked(fetchMdDemoDefaults).mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
+    fireEvent.click(toolbar.getByRole("button", { name: /刷新/ }));
+    expect(toolbar.getByText("检查中")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "任务中心" }));
+    await toolbar.findByText("暂不可提交");
+    await act(async () => { finishRefresh(demoDefaults); });
+    expect(toolbar.getByText("暂不可提交")).toBeTruthy();
+    mocks.capabilities.mockResolvedValue(caps);
+    fireEvent.click(toolbar.getByRole("button", { name: /刷新/ }));
+    await toolbar.findByText("准备就绪");
+    expect(fetchMdDemoDefaults).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("tab", { name: "模拟配置" }));
+    await toolbar.findByText("准备就绪");
+    mocks.capabilities.mockResolvedValue({ ...caps, worker_ready: false });
+    fireEvent.click(screen.getByRole("button", { name: "正式计算" }));
+    await toolbar.findByText("暂不可提交");
   });
   it("retains editable inputs and explains a worker that is not ready", async () => {
     mocks.capabilities.mockResolvedValue({ ...caps, worker_ready: false }); page();

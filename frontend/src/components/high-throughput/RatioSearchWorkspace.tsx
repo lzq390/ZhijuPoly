@@ -47,10 +47,13 @@ export function RatioSearchWorkspace({ targets, progressStep, viewStep, onViewSt
   const busy = Boolean(transitionMessage);
   const missing = isSeed ? [] : targets.filter((target) => ratioValidationNumber(validationValues, proposed.id, target.key) === null);
   const lastStep = viewStep === formulation.searchSteps.length - 1;
+  const prefillSource = proposed.id === formulation.selectedMixId
+    ? "初值取自该配比的性质预测值。"
+    : "初值按默认目标值和该配比的性质达成率估算。";
   const status = review ? <>回看模式 · <b>T{viewStep}</b> 已完成</> : isSeed ? "起点已就绪 · 可启动搜索" : missing.length
     ? <>缺 <b>{missing.length}</b> 项：{missing.map((target) => target.shortLabel).join("、")}</>
     : confirmed ? <>本步 <b>4</b> 项已确认</> : <>已填 <b>4/4</b> · 待确认</>;
-  const decision = !decisionVisible ? "待确认后展示" : isSeed ? "设为初始解" : step.accepted ? lastStep ? "锁定预设候选" : "接受新解" : "拒绝邻域解";
+  const decision = !decisionVisible ? "待确认验证值" : isSeed ? "设为初始解" : step.accepted ? lastStep ? "锁定候选" : "接受新解" : "拒绝邻域解";
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -102,12 +105,11 @@ export function RatioSearchWorkspace({ targets, progressStep, viewStep, onViewSt
 
   return <div className="ht-s1-stage ht-s5-stage" aria-busy={busy}>
     <div className="ht-s1-content">
-      <div className="ht-workbench-demo-note"><BadgeInfo aria-hidden="true" size={16} /><span><strong>演示说明：</strong>当前按预设路径演示模拟退火。验证值可编辑并用于演示回流记录，不重算得分、接受概率或决策，也不改变 S6 最终配方。</span></div>
       <div className="ht-s1-summary"><div className="ht-s1-scenario-facts"><Layers3 aria-hidden="true" /><span><b>p1–p4</b> 固定组分</span><span>比例步长 <b>10%</b></span><span><b>{formulation.ratioGrid.candidateCount}</b> 组配比</span></div>
         <span className={cn("ht-s5-status", review && "review")} role="status" aria-live="polite" aria-atomic="true">{review ? <Eye aria-hidden="true" /> : <GitBranch aria-hidden="true" />}<span>{review ? status : <><b>T{viewStep}</b> · {step.label} · {status}</>}</span></span></div>
 
       <section className="ht-s1-preview" aria-labelledby={`${id}-components`}>
-        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">01</span><div><h3 id={`${id}-components`}>固定组分与目标权重</h3><p>承接 S4 预设输出；比例可变，组分与评分脚本固定</p></div></div><span className="ht-s5-caption"><LockKeyhole aria-hidden="true" />S4 → S5</span></header>
+        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">01</span><div><h3 id={`${id}-components`}>固定组分与目标权重</h3><p>组分来自 S4，搜索时只调整配比</p></div></div><span className="ht-s5-caption"><LockKeyhole aria-hidden="true" />S4 → S5</span></header>
         <div className="ht-s5-components">{formulation.components.map((component) => {
           const target = targets.find((item) => item.key === component.sourceTargetKey)!;
           const Icon = AGENT_PROPERTY_ICONS[target.key];
@@ -121,7 +123,7 @@ export function RatioSearchWorkspace({ targets, progressStep, viewStep, onViewSt
       <section ref={searchRef} className="ht-s1-preview ht-s5-search-panel" aria-labelledby={`${id}-search`}>
         <header className="ht-s1-space-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">02</span><div><h3 id={`${id}-search`}>比例空间与退火路径</h3><p>完成步骤可只读回看；图中只展示所选步骤的证据</p></div></div><span className="ht-s5-caption"><Flame aria-hidden="true" />模拟退火</span></header>
         <div className="ht-s5-search-layout"><RatioSearchMap summary={summary} />
-          <aside className="ht-s5-timeline-panel"><h4>五步预设搜索</h4><nav ref={roundRef} className="ht-s5-step-nav" aria-label="模拟退火步骤">
+          <aside className="ht-s5-timeline-panel"><h4>配比搜索步骤</h4><nav ref={roundRef} className="ht-s5-step-nav" aria-label="模拟退火步骤">
             {formulation.searchSteps.map((item, index) => {
               const done = index < progressStep;
               return <button key={item.id} type="button" data-step={index} className={cn(index === viewStep && "selected", done && "completed")}
@@ -132,38 +134,38 @@ export function RatioSearchWorkspace({ targets, progressStep, viewStep, onViewSt
               </button>;
             })}</nav><p className="ht-s5-timeline-note"><Eye aria-hidden="true" />回看不改变当前搜索进度</p></aside>
         </div>
-        <div className="ht-s5-decision" aria-label={`T${viewStep} 预设决策`}>
-          <dl className="ht-s5-decision-metrics"><div><dt>温度 T</dt><dd>{step.temperature.toFixed(2)}</dd></div><div><dt>预设 Δscore</dt><dd>{step.deltaScore > 0 ? "+" : ""}{step.deltaScore}</dd></div><div><dt>预设接受概率</dt><dd>{Math.round(step.acceptanceProbability * 100)}<small>%</small></dd></div><div><dt>本步决策</dt><dd className={cn("ht-s5-decision-label", decisionVisible && (step.accepted ? "accepted" : "rejected"))}>{!decisionVisible ? <Circle aria-hidden="true" /> : step.accepted ? <CheckCircle2 aria-hidden="true" /> : <X aria-hidden="true" />}<span>{decision}</span></dd></div></dl>
-          <p><BadgeInfo aria-hidden="true" /><span><strong>预设决策：</strong>{decisionVisible ? step.description : "确认本步四项演示验证值后，展示该步骤的预设接受／拒绝决策。"} 温度、分差与概率均来自脚本，不由输入值计算。</span></p>
+        <div className="ht-s5-decision" aria-label={`T${viewStep} 搜索决策`}>
+          <dl className="ht-s5-decision-metrics"><div><dt>温度 T</dt><dd>{step.temperature.toFixed(2)}</dd></div><div><dt>分差 Δscore</dt><dd>{step.deltaScore > 0 ? "+" : ""}{step.deltaScore}</dd></div><div><dt>接受概率</dt><dd>{Math.round(step.acceptanceProbability * 100)}<small>%</small></dd></div><div><dt>本步决策</dt><dd className={cn("ht-s5-decision-label", decisionVisible && (step.accepted ? "accepted" : "rejected"))}>{!decisionVisible ? <Circle aria-hidden="true" /> : step.accepted ? <CheckCircle2 aria-hidden="true" /> : <X aria-hidden="true" />}<span>{decision}</span></dd></div></dl>
+          <p><BadgeInfo aria-hidden="true" /><span>{decisionVisible ? step.description : "确认本步四项验证值后，可查看是否接受此配比。"}</span></p>
         </div>
       </section>
 
       <section className="ht-s1-preview ht-s5-validation" aria-labelledby={`${id}-validation`}>
-        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">03</span><div><h3 id={`${id}-validation`}>{isSeed ? "初始配方与搜索起点" : "本步比例对照与验证"}</h3><p>{isSeed ? "起点无需录入；启动后逐步确认四性质验证值" : review ? "已完成步骤 · 验证记录只读，不能修改" : "已预填示例值，可修改；有效预填不等于本步已确认"}</p></div></div><span className="ht-s5-caption"><b>{proposed.id}</b> · {isSeed ? "固定起点" : "本步验证配方"}</span></header>
+        <header className="ht-s1-preview-header"><div className="ht-s1-section-title"><span className="ht-s1-section-index">03</span><div><h3 id={`${id}-validation`}>{isSeed ? "初始配方与搜索起点" : "本步比例对照与验证"}</h3><p>{isSeed ? "起点无需录入；启动后逐步确认四性质验证值" : <>{prefillSource}{review ? "这里显示本步确认时的数值。" : "可修改后确认，记录保留确认时的数值。"}</>}</p></div></div><span className="ht-s5-caption"><b>{proposed.id}</b> · {isSeed ? "固定起点" : "本步验证配方"}</span></header>
         <div className="ht-s5-validation-body">
           <div className={cn("ht-s5-mix-comparison", isSeed && "seed")}>
-            {(isSeed ? [{ mix: proposed, label: "预设初始解", focus: true }] : [{ mix: previous, label: "扰动前", focus: false }, { mix: proposed, label: "本步提议", focus: true }, { mix: current, label: decisionVisible ? "决策后保留" : "当前保留 · 待确认", focus: false }]).map(({ mix, label, focus }) =>
-              <article className={cn("ht-s5-mix-card", focus && "proposed")} key={label} aria-label={`${label} ${mix.id}`}><header><span>{label}</span>{focus ? <GitBranch aria-hidden="true" /> : <Layers3 aria-hidden="true" />}</header><div className="ht-s5-mix-heading"><strong>{mix.id}</strong><span>预设综合分 <b>{mix.score}</b></span></div><RatioComposition mix={mix} /></article>)}
-            {isSeed && <div className="ht-s5-seed-note"><Play aria-hidden="true" /><div><h4>从起点开始邻域搜索</h4><p>依次展示两次接受、一次拒绝与最终选择。每个后续步骤仅确认该配方的四项演示验证值；不执行在线优化或真实实验。</p></div></div>}
+            {(isSeed ? [{ mix: proposed, label: "初始解", focus: true }] : [{ mix: previous, label: "扰动前", focus: false }, { mix: proposed, label: "本步提议", focus: true }, { mix: current, label: decisionVisible ? "决策后保留" : "当前保留 · 待确认", focus: false }]).map(({ mix, label, focus }) =>
+              <article className={cn("ht-s5-mix-card", focus && "proposed")} key={label} aria-label={`${label} ${mix.id}`}><header><span>{label}</span>{focus ? <GitBranch aria-hidden="true" /> : <Layers3 aria-hidden="true" />}</header><div className="ht-s5-mix-heading"><strong>{mix.id}</strong><span>综合分 <b>{mix.score}</b></span></div><RatioComposition mix={mix} /></article>)}
+            {isSeed && <div className="ht-s5-seed-note"><Play aria-hidden="true" /><div><h4>从起点开始邻域搜索</h4><p>从初始配比开始，逐步对照邻域配比，并确认各项性质的验证值。</p></div></div>}
           </div>
-          {!isSeed && <div className="ht-s5-validation-grid" aria-label={`${proposed.id} 四性质演示验证值`}>
+          {!isSeed && <div className="ht-s5-validation-grid" aria-label={`${proposed.id} 四性质验证值`}>
             {targets.map((target) => {
               const Icon = AGENT_PROPERTY_ICONS[target.key];
               const value = ratioValidationNumber(validationValues, proposed.id, target.key);
               const meets = value !== null && (target.direction === "lower" ? value <= target.target : value >= target.target);
               const fieldId = `${id}-${target.key}`;
               return <div key={target.key} className="ht-s5-validation-card" style={{ "--component-color": target.color } as CSSProperties}>
-                <label htmlFor={review ? undefined : fieldId}><Icon aria-hidden="true" /><strong>{target.shortLabel}</strong><span>{review ? "验证记录" : "演示验证值"}</span></label>
+                <label htmlFor={review ? undefined : fieldId}><Icon aria-hidden="true" /><strong>{target.shortLabel}</strong><span>{review ? "验证记录" : "验证值"}</span></label>
                 {review ? <p className="ht-s5-readonly-value"><b>{value === null ? "—" : formatValue(target, value)}</b><span>{displayTargetUnit(target)}</span></p>
                   : <div className={cn("ht-s5-input-wrap", value === null && "invalid")}><input id={fieldId} type="number" step={target.key === "modulus" ? "0.1" : "any"} inputMode="decimal"
-                    aria-label={`${proposed.id} ${target.shortLabel} 演示验证值`} aria-invalid={value === null} aria-describedby={`${fieldId}-threshold${value === null ? ` ${fieldId}-error` : ""}`}
+                    aria-label={`${proposed.id} ${target.shortLabel} 验证值`} aria-invalid={value === null} aria-describedby={`${fieldId}-threshold${value === null ? ` ${fieldId}-error` : ""}`}
                     value={validationValues[proposed.id]?.[target.key] ?? ""} disabled={busy} onChange={(event) => onValidationValueChange(target.key, event.target.value)} /><span>{displayTargetUnit(target)}</span></div>}
                 <p id={`${fieldId}-threshold`} className="ht-s5-field-threshold">目标 {target.direction === "lower" ? "≤" : "≥"} <b>{formatValue(target, target.target)}</b> {displayTargetUnit(target)} · {target.direction === "lower" ? "越低越好" : "越高越好"}</p>
                 {value === null ? <p className="ht-s5-field-error" role="alert" id={`${fieldId}-error`}>请输入有限数值</p> : <p className={cn("ht-s5-field-state", meets && "met")}>{meets ? <CheckCircle2 aria-hidden="true" /> : <Circle aria-hidden="true" />}{meets ? "验证值达到场景阈值" : "验证值未达场景阈值"}</p>}
               </div>;
             })}
           </div>}
-          {!isSeed && <p className="ht-s5-validation-note"><LockKeyhole aria-hidden="true" /><span>达标提示按上方验证值与 S0 阈值比较；预设综合分与最终配方不会随之重算。</span></p>}
+          {!isSeed && <p className="ht-s5-validation-note"><LockKeyhole aria-hidden="true" /><span>验证值用于与 S0 阈值比对，综合分独立于验证记录。</span></p>}
         </div>
       </section>
     </div>
@@ -172,7 +174,7 @@ export function RatioSearchWorkspace({ targets, progressStep, viewStep, onViewSt
         : <><button type="button" className="ht-s1-secondary-button" onClick={onBack} disabled={busy}><ArrowLeft aria-hidden="true" />返回 S4 候选输出</button>
           <p className={cn("ht-s5-status", confirmed && !isSeed && "confirmed")} role="status" aria-live="polite" aria-atomic="true">{busy ? <LoaderCircle aria-hidden="true" className="ht-s1-spinner" /> : confirmed ? <CheckCircle2 aria-hidden="true" /> : <Circle aria-hidden="true" />}<span>{transitionMessage || status}</span></p>
           <div className="ht-s5-batch-actions">{!isSeed && <button type="button" className="ht-s1-secondary-button" onClick={onConfirm} disabled={busy || missing.length > 0 || confirmed}>{confirmed ? <CheckCircle2 aria-hidden="true" /> : <Check aria-hidden="true" />}{confirmed ? "本步已确认" : "确认本步 4 项验证值"}</button>}
-            <button type="button" className="ht-s1-primary-button" onClick={onNext} disabled={busy || !canAdvance}>{busy ? <LoaderCircle aria-hidden="true" className="ht-s1-spinner" /> : isSeed ? <Play aria-hidden="true" /> : lastStep ? <Star aria-hidden="true" /> : null}{busy ? "正在演示验证回流" : isSeed ? "开始邻域搜索" : lastStep ? "进入 S6 最终解释" : `进入 T${viewStep + 1} ${formulation.searchSteps[viewStep + 1].label}`}{!busy && <ChevronRight aria-hidden="true" />}</button></div></>}
+            <button type="button" className="ht-s1-primary-button" onClick={onNext} disabled={busy || !canAdvance}>{busy ? <LoaderCircle aria-hidden="true" className="ht-s1-spinner" /> : isSeed ? <Play aria-hidden="true" /> : lastStep ? <Star aria-hidden="true" /> : null}{busy ? "正在回流验证记录" : isSeed ? "开始邻域搜索" : lastStep ? "进入 S6 最终解释" : `进入 T${viewStep + 1} ${formulation.searchSteps[viewStep + 1].label}`}{!busy && <ChevronRight aria-hidden="true" />}</button></div></>}
     </footer>
   </div>;
 }

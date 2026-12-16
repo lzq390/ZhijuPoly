@@ -1022,7 +1022,7 @@
       },
       {
         "id": "highThroughputWorkflowDemo",
-        "label": "高通量优化演示",
+        "label": "高通量实验优化",
         "modules": []
       }
     ]

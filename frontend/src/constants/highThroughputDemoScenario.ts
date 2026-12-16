@@ -665,7 +665,7 @@ function buildOrthogonalPrior(
 
   return {
     label: "L12 Orthogonal DOE Prior",
-    description: "四个性质各上传一组 12 条 PI 先验样本，作为对应单性质模型和热点图的初始观测。",
+    description: "四个性质各导入一组 12 条 PI 先验样本，作为对应单性质模型和热点图的初始观测。",
     candidateIds,
     candidateIdsByTarget: priorIdsByTarget,
     measurements,
@@ -750,7 +750,7 @@ function buildDoeCsvFiles(
           targetKey: target.key,
           fileName: meta.fileName,
           displayName: `${target.shortLabel} DOE prior CSV`,
-          href: `/demo-data/${meta.fileName}`,
+          href: `/high-throughput-priors/${meta.fileName}`,
           propertyColumn: meta.propertyColumn,
           propertyLabel: meta.propertyLabel,
           rows,
@@ -802,7 +802,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
   monomerBCount: MONOMER_B_COUNT,
   candidateTotal: CANDIDATE_TOTAL,
   representation: "PolyBERT embedding -> 2D projection",
-  budget: "3-round closed-loop demo",
+  budget: "3-round closed loop",
   targets: targetDefinitions,
   candidates: demoCandidates,
   orthogonalPrior: demoOrthogonalPrior,
@@ -819,7 +819,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       topCandidateIds: ["PI-1013", "PI-2842", "PI-2326"],
       explorationCandidateIds: ["PI-1973", "PI-699", "PI-2326", "PI-2842"],
       recommendation: "Tg Agent 只读取 Tg 空间的正交先验和回流样本，持续更新耐热热点并收敛到 p1。",
-      statusByStage: ["待配置", "上传先验数据", "先验建模", "单性质迭代", "输出 p1", "进入配方池", "已解释"],
+      statusByStage: ["待配置", "导入先验数据", "先验建模", "单性质迭代", "输出 p1", "进入配方池", "已解释"],
       progressByStage: [0, 18, 42, 78, 100, 100, 100],
     },
     {
@@ -831,7 +831,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       topCandidateIds: ["PI-1219", "PI-1121", "PI-029"],
       explorationCandidateIds: ["PI-1121", "PI-029", "PI-085", "PI-575"],
       recommendation: "CTE Agent 只在低热膨胀空间内用 DOE 先验建立低值区域，再通过回流样本更新边界。",
-      statusByStage: ["待配置", "上传先验数据", "先验建模", "单性质迭代", "输出 p2", "进入配方池", "已解释"],
+      statusByStage: ["待配置", "导入先验数据", "先验建模", "单性质迭代", "输出 p2", "进入配方池", "已解释"],
       progressByStage: [0, 18, 44, 74, 100, 100, 100],
     },
     {
@@ -843,7 +843,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       topCandidateIds: ["PI-734", "PI-1309", "PI-799"],
       explorationCandidateIds: ["PI-099", "PI-104", "PI-799", "PI-1309"],
       recommendation: "Elongation Agent 根据正交样本识别柔性桥连区域，迭代加密高伸长候选。",
-      statusByStage: ["待配置", "上传先验数据", "先验建模", "单性质迭代", "输出 p3", "进入配方池", "已解释"],
+      statusByStage: ["待配置", "导入先验数据", "先验建模", "单性质迭代", "输出 p3", "进入配方池", "已解释"],
       progressByStage: [0, 18, 38, 82, 100, 100, 100],
     },
     {
@@ -855,7 +855,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       topCandidateIds: ["PI-356", "PI-1452", "PI-1490"],
       explorationCandidateIds: ["PI-734", "PI-834", "PI-1452", "PI-1490"],
       recommendation: "Modulus Agent 基于正交先验建立高刚性空间，回流后更新刚性热点并收敛到 p4。",
-      statusByStage: ["待配置", "上传先验数据", "先验建模", "单性质迭代", "输出 p4", "进入配方池", "已解释"],
+      statusByStage: ["待配置", "导入先验数据", "先验建模", "单性质迭代", "输出 p4", "进入配方池", "已解释"],
       progressByStage: [0, 18, 40, 76, 100, 100, 100],
     },
   ],
@@ -889,7 +889,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
     {
       id: "S1",
       label: "正交先验",
-      title: "在统一候选空间中切换四个单性质视图并上传正交先验",
+      title: "在统一候选空间中切换四个单性质视图并导入正交先验",
       activeTargetKey: "tg",
     },
     {
@@ -961,7 +961,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
     ratioGrid: {
       step: 0.1,
       candidateCount: 286,
-      description: "固定 p1-p4 后，按 0.1 步长枚举四组分比例；本页播放预设模拟退火搜索路径。",
+      description: "固定 p1–p4，以 0.1 为步长枚举四组分配比。",
     },
     mixCandidates: [
       {
@@ -1044,7 +1044,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       },
       {
         id: "accept1",
-        label: "高温接受",
+        label: "高温扰动",
         title: "扰动 p2/p3 后接受新解",
         description: "从 mix-0 的邻域中提出 mix-1，综合得分提升，直接接受为当前解并更新当前最优。",
         mixCandidateIds: ["mix-0", "mix-1"],
@@ -1064,7 +1064,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       },
       {
         id: "accept2",
-        label: "继续爬升",
+        label: "调整刚性组分",
         title: "提高 p4 后进入高刚性区域",
         description: "从 mix-1 继续扰动到 mix-4，Tg 与模量贡献增加，综合得分继续提升，因此接受并刷新当前最优。",
         mixCandidateIds: ["mix-0", "mix-1", "mix-4"],
@@ -1084,7 +1084,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       },
       {
         id: "reject",
-        label: "低温拒绝",
+        label: "低温扰动",
         title: "拒绝过度偏向 p1/p4 的邻域",
         description: "低温阶段提出 mix-6，虽然耐热和刚性更高，但 CTE 与伸长率损失导致综合得分下降，按接受概率判定为拒绝，当前解保持 mix-4。",
         mixCandidateIds: ["mix-0", "mix-1", "mix-4", "mix-6"],
@@ -1104,7 +1104,7 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       },
       {
         id: "selected",
-        label: "锁定候选",
+        label: "末轮验证",
         title: "锁定进入 S6 的配方比例",
         description: "冷却末端从 mix-4 扰动到 mix-5，补回 p3 后四项达成更均衡，接受并锁定为 S6 的固定输入。",
         mixCandidateIds: ["mix-0", "mix-1", "mix-4", "mix-6", "mix-5"],
@@ -1132,11 +1132,11 @@ export const highThroughputDemoScenario: HighThroughputDemoScenario = {
       modulus: 91,
     },
     finalScore: 90,
-    rationale: "推荐配方保留高 Tg 与高模量骨架，同时加入低 CTE 和高伸长组分补偿单目标冲突，适合作为下一轮真实实验验证候选。",
+    rationale: "推荐配方保留高 Tg 与高模量骨架，同时加入低 CTE 和高伸长组分补偿单目标冲突，适合作为下一轮实验验证候选。",
     finalExplanation: {
       selectedMixId: "mix-5",
       summary: "推荐配方保留高 Tg 与高模量骨架，同时用低 CTE 与高伸长组分补偿冲突。",
-      nextStep: "进入下一轮真实实验验证",
+      nextStep: "进入下一轮实验验证",
       sourceTrace: [
         {
           componentId: "p1",

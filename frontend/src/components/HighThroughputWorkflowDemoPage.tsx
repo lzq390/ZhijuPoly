@@ -37,7 +37,7 @@ import { FinalFormulationWorkspace } from "./high-throughput/FinalFormulationWor
 import { buildInitialRatioValidationValues, buildInitialRatioValidationConfirmations, ratioValidationMissingCount,
   type RatioValidationValues, type RatioValidationConfirmationState } from "./high-throughput/ratio-search-model";
 import { formatIterationValue, type IterationTargetSummary } from "./high-throughput/iteration-model";
-import { fallbackCandidateSmiles, validationNumber } from "./high-throughput/prior-hotspot-model";
+import { candidateSmiles, validationNumber } from "./high-throughput/prior-hotspot-model";
 import type { PriorDataUploadState, PriorDataUploadsState, RecommendationSelection, RecommendationValidationValues } from "./high-throughput/types";
 import "../styles/structure-workbench.css";
 import "./HighThroughputWorkflowDemoPage.css";
@@ -571,7 +571,7 @@ function getStageCompletionState({
     return {
       canAdvance: remainingCsvCount === 0,
       label: "S2",
-      hint: remainingCsvCount === 0 ? "四个 CSV 已就绪" : `请先上传 ${remainingCsvCount} 个 CSV`,
+      hint: remainingCsvCount === 0 ? "四个 CSV 已就绪" : `请先导入 ${remainingCsvCount} 个 CSV`,
     };
   }
 
@@ -584,10 +584,10 @@ function getStageCompletionState({
       canAdvance: missingCount === 0 && confirmed,
       label: "S3",
       hint: missingCount > 0
-        ? `请录入 ${missingCount} 个推荐点实测值`
+        ? `请录入 ${missingCount} 个推荐点验证值`
         : confirmed
-          ? "S2 推荐点实测值已确认"
-          : "请确认 S2 实测值回流",
+          ? "S2 推荐点验证值已确认"
+          : "请确认 S2 验证值回流",
     };
   }
 
@@ -609,10 +609,10 @@ function getStageCompletionState({
       canAdvance: missingCount === 0 && confirmed,
       label: nextLabel,
       hint: missingCount > 0
-        ? `请录入 ${missingCount} 个推荐点实测值`
+        ? `请录入 ${missingCount} 个推荐点验证值`
         : confirmed
-          ? "当前轮实测值已确认"
-          : "请确认本轮实测值回流",
+          ? "当前轮验证值已确认"
+          : "请确认本轮验证值回流",
     };
   }
 
@@ -637,10 +637,10 @@ function getStageCompletionState({
         ? `T${activeRatioSearchStepIndex + 1}`
         : "S6",
       hint: missingCount > 0
-        ? `请填写 ${proposedMixId} 的 ${missingCount} 项演示验证值`
+        ? `请填写 ${proposedMixId} 的 ${missingCount} 项验证值`
         : confirmed
-          ? activeRatioSearchStepIndex < lastStepIndex ? "本步已确认，可继续预设搜索" : "S5 预设最终配方已确认"
-          : `请确认 ${proposedMixId} 演示验证值`,
+          ? activeRatioSearchStepIndex < lastStepIndex ? "本步已确认，可继续配比搜索" : "S5 最终配方已确认"
+          : `请确认 ${proposedMixId} 验证值`,
     };
   }
 
@@ -789,15 +789,15 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
     }
 
     if (currentStageIndex === 2) {
-      runStageTransition("正在演示验证回流，准备进入 S3 单性质迭代…", VALIDATION_FEEDBACK_MS, () => enterStage(3));
+      runStageTransition("正在回流验证记录，准备进入 S3 单性质迭代…", VALIDATION_FEEDBACK_MS, () => enterStage(3));
       return;
     }
 
     if (currentStageIndex === 3) {
       if (activeIterationRoundIndex < 2) {
         const message = activeIterationRoundIndex === 0
-          ? "正在演示验证回流，切换到 R2 预设热点…"
-          : "正在演示验证回流，汇总收敛记录与预设输出…";
+          ? "正在回流验证记录，切换到 R2 热点…"
+          : "正在回流验证记录，汇总收敛记录与候选组分…";
         runStageTransition(message, VALIDATION_FEEDBACK_MS, () => {
           setActiveIterationRoundIndex(activeIterationRoundIndex + 1);
           setViewIterationRoundIndex(activeIterationRoundIndex + 1);
@@ -809,20 +809,20 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
     }
 
     if (currentStageIndex === 4) {
-      runStageTransition("沿用预设 p1–p4 组分池，正在进入配比搜索…", STAGE_TRANSITION_MS, () => enterStage(5));
+      runStageTransition("沿用 p1–p4 组分池，正在进入配比搜索…", STAGE_TRANSITION_MS, () => enterStage(5));
       return;
     }
 
     if (currentStageIndex === 5) {
       const lastStepIndex = scenario.formulation.searchSteps.length - 1;
       if (activeRatioSearchStepIndex < lastStepIndex) {
-        runStageTransition("正在演示验证回流，切换到下一步预设比例…", RATIO_SEARCH_FEEDBACK_MS, () => {
+        runStageTransition("正在回流验证记录，切换到下一步配比…", RATIO_SEARCH_FEEDBACK_MS, () => {
           setActiveRatioSearchStepIndex(activeRatioSearchStepIndex + 1);
           setViewRatioSearchStepIndex(activeRatioSearchStepIndex + 1);
         });
         return;
       }
-      runStageTransition("正在演示验证回流，准备展示预设最终配方…", STAGE_TRANSITION_MS, () => enterStage(6));
+      runStageTransition("正在回流验证记录，准备查看最终配方…", STAGE_TRANSITION_MS, () => enterStage(6));
       return;
     }
 
@@ -925,7 +925,7 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
 
     if (currentStageIndex === 3) {
       if (activeIterationRoundIndex === 2) {
-        if (!window.confirm("重新演示 S3？将恢复两轮共 12 项默认验证值并清除 S3 进度，保留 S0–S2 数据。")) return;
+        if (!window.confirm("重置 S3？将恢复两轮共 12 项默认验证值并清除 S3 进度，保留 S0–S2 数据。")) return;
         resetValidationValues([...getRequiredValidationIds(3, 0), ...getRequiredValidationIds(3, 1)]);
         invalidateIterationProgress();
       } else {
@@ -939,7 +939,7 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
     }
 
     if (currentStageIndex === 5) {
-      if (!window.confirm("重新演示 S5？将恢复各步默认验证值并清除 S5 确认与进度，保留 S0–S4 数据。")) return;
+      if (!window.confirm("重置 S5？将恢复各步默认验证值并清除 S5 确认与进度，保留 S0–S4 数据。")) return;
       invalidateRatioProgress();
       resetRatioValidationState();
     }
@@ -952,7 +952,7 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
   }
 
   function restartDemo() {
-    if (stageTransition || !window.confirm("重新开始整个演示？将清除 S0–S6 的场景设置、上传数据、验证记录、确认与进度，恢复默认场景并返回 S0。")) return;
+    if (stageTransition || !window.confirm("重新开始实验优化流程？将清除 S0–S6 的场景设置、先验数据、验证记录、确认与进度，恢复默认场景并返回 S0。")) return;
     clearAllPriorUploadTimers();
     setConfirmedSetup(buildDefaultConfirmedSetup());
     setSetupResetToken((token) => token + 1);
@@ -978,9 +978,7 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
 
   function confirmSetup(setup: ConfirmedSetup) {
     // Going back alone preserves confirmation; a genuinely changed scene requires a new review.
-    const targetsChanged = setup.selectedTargetKeys.length !== confirmedSetup.selectedTargetKeys.length ||
-      setup.selectedTargetKeys.some((key) => !confirmedSetup.selectedTargetKeys.includes(key));
-    if (targetsChanged || setup.materialType !== confirmedSetup.materialType ||
+    if (setup.materialType !== confirmedSetup.materialType ||
       setup.monomerSystem !== confirmedSetup.monomerSystem || setup.representation !== confirmedSetup.representation ||
       setup.monomerACount !== confirmedSetup.monomerACount || setup.monomerBCount !== confirmedSetup.monomerBCount ||
       scenario.targets.some((target) => setup.targetValues[target.key] !== confirmedSetup.targetValues[target.key])) {
@@ -1029,7 +1027,7 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
           uploadedAt,
           uploadToken: `${targetKey}-invalid-${Date.now()}`,
           isLoading: false,
-          errorMessage: "文件格式错误",
+          errorMessage: "文件名不匹配",
         },
       }));
       return;
@@ -1086,14 +1084,13 @@ export function HighThroughputWorkflowDemoPage(_props: HighThroughputWorkflowDem
 
   return (
     <div className={cn("high-throughput-demo np-module-page", isWorkbenchStage && "ht-workbench-page", currentStageIndex === 0 && "ht-s0-page", currentStageIndex === 1 && "ht-s1-page", currentStageIndex === 2 && "ht-s2-page", currentStageIndex === 3 && "ht-s3-page", currentStageIndex === 4 && "ht-s4-page", currentStageIndex === 5 && "ht-s5-page", currentStageIndex === 6 && "ht-s6-page")}>
-      {isWorkbenchStage ? <ModulePageHeader actions={<BrowsingRecordingControls module="highThroughputWorkflowDemo" />}>高通量优化演示</ModulePageHeader> : null}
-      {isWorkbenchStage ? (
+      {isWorkbenchStage ? <ModulePageHeader actions={<BrowsingRecordingControls module="highThroughputWorkflowDemo" />}>高通量实验优化</ModulePageHeader> : null}
+      {isWorkbenchStage && !isIterationReview && !isRatioReview && currentStageIndex !== 4 && currentStageIndex !== 6 ? (
         <ScenarioModuleToolbar
           canReset={!stageTransition}
           onReset={resetCurrentStageActions}
-          showReset={!isIterationReview && !isRatioReview && currentStageIndex !== 4 && currentStageIndex !== 6}
-          resetText={currentStageIndex === 5 ? "重演 S5" : currentStageIndex === 3 ? activeIterationRoundIndex === 2 ? "重演 S3" : "重置本批" : "重置"}
-          resetLabel={currentStageIndex === 5 ? "重演 S5" : currentStageIndex === 0 ? "恢复默认场景参数" : currentStageIndex === 1 ? "重置 S1 上传数据" : currentStageIndex === 2 ? "重置 S2 验证值" : activeIterationRoundIndex === 2 ? "重演 S3" : "重置本批验证值"}
+          resetText={currentStageIndex === 5 ? "重置 S5" : currentStageIndex === 3 ? activeIterationRoundIndex === 2 ? "重置 S3" : "重置本批" : "重置"}
+          resetLabel={currentStageIndex === 5 ? "重置 S5" : currentStageIndex === 0 ? "恢复默认场景参数" : currentStageIndex === 1 ? "重置 S1 先验数据" : currentStageIndex === 2 ? "重置 S2 验证值" : activeIterationRoundIndex === 2 ? "重置 S3" : "重置本批验证值"}
         />
       ) : null}
       <main ref={scrollRegionRef} className="ht-shell ht-scroll-region np-module-page-body">
@@ -1293,11 +1290,6 @@ function ScenarioHeader({
 
   return (
     <section className="ht-scenario-panel" aria-label="材料与目标设置">
-      <div className="ht-workbench-demo-note">
-        <BadgeInfo aria-hidden="true" size={16} />
-        <span><strong>交互说明：</strong>保留任务设置输入用于演示配置过程；候选数据、推荐批次与后续搜索路径仍采用预设场景。</span>
-      </div>
-
       <div className="ht-setup-grid">
         <div className="ht-setup-section">
           <SetupSectionHeading
@@ -1369,10 +1361,10 @@ function ScenarioHeader({
           <SetupSectionHeading
             index="03"
             title="优化目标"
-            description="选择目标性质并调整演示阈值"
+            description="勾选要编辑阈值的性质。后续评估包含全部四项性质。"
           />
           <div className="ht-s0-target-controls">
-            <SetupControl icon={<Target aria-hidden="true" size={20} />} label="目标性质">
+            <SetupControl icon={<Target aria-hidden="true" size={20} />} label="要编辑阈值的性质">
               <div className="ht-property-buttons">
                 {scenario.targets.map((target) => (
                   <button
@@ -1421,7 +1413,7 @@ function ScenarioHeader({
                       {target.unit === "degC" ? "°C" : target.unit}
                     </span>
                   </label>
-                )) : <span className="ht-target-empty">请选择目标性质</span>}
+                )) : <span className="ht-target-empty">勾选性质即可编辑对应阈值</span>}
               </div>
             </SetupControl>
           </div>
@@ -1434,7 +1426,7 @@ function ScenarioHeader({
           <strong>
             {candidateA || "0"} × {candidateB || "0"} = {formatNumber(candidateTotalPreview)}
           </strong>
-          <em>已选择 {selectedTargets.length} 个目标性质</em>
+          <em>已展开 {selectedTargets.length} 项性质的阈值</em>
         </div>
         <button type="button" className="ht-confirm-setup-button" onClick={handleConfirmSetup}>
           确认场景设置，进入 S1
@@ -1450,22 +1442,16 @@ function ScenarioModuleToolbar({
   onReset,
   resetLabel,
   resetText = "重置",
-  showReset = true,
 }: {
   canReset: boolean;
   onReset: () => void;
   resetLabel: string;
   resetText?: string;
-  showReset?: boolean;
 }) {
   return (
-    <div className="ht-workbench-toolbar" aria-label="高通量优化演示状态">
+    <div className="ht-workbench-toolbar" role="group" aria-label="高通量实验优化操作">
       <div className="ht-workbench-actions">
-        <span role="status">
-          <i aria-hidden="true" />
-          <strong>固定演示</strong>
-        </span>
-        {showReset ? <button
+        <button
           type="button"
           onClick={onReset}
           aria-label={resetLabel}
@@ -1473,7 +1459,7 @@ function ScenarioModuleToolbar({
         >
           <RotateCcw aria-hidden="true" />
           {resetText}
-        </button> : null}
+        </button>
       </div>
     </div>
   );
@@ -1494,7 +1480,7 @@ function ScenarioSurfaceHeader({ stageIndex }: { stageIndex: number }) {
         </span>
         <div>
           <h2 id="ht-workbench-surface-title" tabIndex={-1}>{isFinal ? "最终配方与结果解释" : isRatioSearch ? "多目标配比搜索" : isOutput ? "单性质候选输出" : isIteration ? "单性质迭代与验证回流" : isHotspot ? "先验热点与推荐验证" : isPrior ? "正交实验与先验导入" : "材料体系与目标设置"}</h2>
-          <p>{isFinal ? "查看锁定配方、四目标模拟结果与组分来源，为下一轮真实实验验证提供候选。" : isRatioSearch ? "固定 p1–p4 组分，逐步查看模拟退火决策与配方验证回流。" : isOutput ? "查看四个固定输出组分的性质、结构与备选，衔接多目标配比搜索。" : isIteration ? "逐轮验证推荐点，对照回流记录与预设路径，查看单性质收敛结果。" : isHotspot ? "查看四个性质的初始热点，编辑并确认本批推荐点的演示验证值。" : isPrior ? "为四个性质 Agent 导入 DOE 样例，查看候选分布与先验数据。" : "设置材料体系、候选空间与优化目标。"}</p>
+          <p>{isFinal ? "查看锁定配方、四目标模拟结果与组分来源，供下一轮实验验证。" : isRatioSearch ? "固定 p1–p4 组分，逐步查看模拟退火决策与配方验证回流。" : isOutput ? "查看四个输出组分的性质、结构与备选，衔接多目标配比搜索。" : isIteration ? "逐轮验证推荐点，对照各轮回流记录，查看单性质收敛结果。" : isHotspot ? "查看四个性质的初始热点，编辑并确认本批推荐点的验证值。" : isPrior ? "为四个性质 Agent 导入 DOE 数据，查看先验样本在候选空间中的分布。" : "设置材料体系、候选空间与优化目标。"}</p>
         </div>
       </div>
     </header>
@@ -1564,7 +1550,7 @@ function FlowControlBar({
   const stages = highThroughputDemoScenario.stages;
 
   return (
-    <section className="ht-flow-control-bar" aria-label="演示播放控制">
+    <section className="ht-flow-control-bar" aria-label="实验流程控制">
       {currentStageIndex !== 0 && !navigationOnly ? (
         <div className="ht-flow-next">
           <div className="ht-flow-next-actions">
@@ -1591,7 +1577,7 @@ function FlowControlBar({
           <span>{nextStepState.hint}</span>
         </div>
       ) : null}
-      <nav className="ht-flow-steps" aria-label="S0 到 S6 演示阶段">
+      <nav className="ht-flow-steps" aria-label="S0 到 S6 实验阶段">
         {stages.map((stage, index) => {
           const state = index < currentStageIndex
             ? "complete"
@@ -1954,7 +1940,7 @@ function PropertySpaceCard({
 
       <svg viewBox={`0 0 ${MATERIAL_MAP_WIDTH} ${MATERIAL_MAP_HEIGHT}`} role={stageIndex === 2 || iterationSummary || isOutputPlot ? "group" : "img"}
         data-surface-snapshot={iterationSummary ? surface?.id : undefined}
-        aria-label={isOutputPlot ? `${target.shortLabel} 固定输出与备选位置图` : iterationSummary ? `${target.shortLabel} ${iterationRoundIndex === 2 ? "收敛" : `R${iterationRoundIndex + 1}`} 回流记录与预设热点` : stageIndex === 2 ? `${target.shortLabel} 先验热点与推荐点` : `${target.shortLabel} single-property optimization space`}>
+        aria-label={isOutputPlot ? `${target.shortLabel} 固定输出与备选位置图` : iterationSummary ? `${target.shortLabel} ${iterationRoundIndex === 2 ? "收敛" : `R${iterationRoundIndex + 1}`} 回流记录与热点` : stageIndex === 2 ? `${target.shortLabel} 先验热点与推荐点` : `${target.shortLabel} single-property optimization space`}>
         <defs>
           <radialGradient id={`ht-property-gradient-${target.key}-${surface?.id ?? "none"}`} cx="50%" cy="50%" r="55%">
             <stop offset="0%" stopColor={target.color} stopOpacity="0.82" />
@@ -2039,7 +2025,7 @@ function PropertySpaceCard({
                 cy={projectedPoint.y}
                 r={currentTestedSet.has(point.candidateId) ? "1.02" : "0.78"}
               >
-                <title>{point.candidateId} · {returnedRecord ? `${returnedRecord.source} · 演示验证值 ${formatIterationValue(target, returnedRecord.value)} ${target.unit === "degC" ? "°C" : target.unit}` : `已回流 · ${candidateValueWithValidation(getCandidate(point.candidateId), target, validationValues)}`}</title>
+                <title>{point.candidateId} · {returnedRecord ? `${returnedRecord.source} · 验证值 ${formatIterationValue(target, returnedRecord.value)} ${target.unit === "degC" ? "°C" : target.unit}` : `已回流 · ${candidateValueWithValidation(getCandidate(point.candidateId), target, validationValues)}`}</title>
               </circle>
             );
           })}
@@ -2054,7 +2040,7 @@ function PropertySpaceCard({
                 className={cn("ht-recommended-sample-node", canInspectRecommendation && "selectable", isSelected && "selected")}
                 role={canInspectRecommendation ? "button" : undefined}
                 tabIndex={canInspectRecommendation ? 0 : undefined}
-                aria-label={canInspectRecommendation ? reviewMode ? `查看 ${point.candidateId} 推荐点及结构详情` : `查看 ${point.candidateId} 推荐点并编辑 ${target.shortLabel} 演示验证值` : undefined}
+                aria-label={canInspectRecommendation ? reviewMode ? `查看 ${point.candidateId} 推荐点及结构详情` : `查看 ${point.candidateId} 推荐点并编辑 ${target.shortLabel} 验证值` : undefined}
                 aria-pressed={canInspectRecommendation ? isSelected : undefined}
                 onClick={() => selectRecommendation(point.candidateId)}
                 onKeyDown={(event) => handleRecommendationKeyDown(event, point.candidateId)}
@@ -2079,7 +2065,7 @@ function PropertySpaceCard({
                     r="1.88"
                   />
                 ) : null}
-                <title>{point.candidateId} · {iterationSummary ? `${iterationRoundIndex === 0 ? "R1" : "R2"} 预设推荐 · ${reviewMode ? "已确认，只读回看" : "本轮待回流"}` : "推荐验证点"}</title>
+                <title>{point.candidateId} · {iterationSummary ? `${iterationRoundIndex === 0 ? "R1" : "R2"} 推荐点 · ${reviewMode ? "已确认，只读回看" : "本轮待回流"}` : "推荐验证点"}</title>
               </g>
             );
           })}
@@ -2122,7 +2108,7 @@ function PropertySpaceCard({
         <>
           <div className="ht-property-space-meta">
             <span>DOE <b>{priorSet.size}</b></span>
-            <span>已测 <b>{measuredSet.size}</b></span>
+            <span>已记录 <b>{measuredSet.size}</b></span>
             <span>推荐 <b>{recommendedSet.size}</b></span>
             <span>热点 <b>{surfaceLabel}</b></span>
           </div>
@@ -2187,7 +2173,7 @@ function ExperimentPriorPanel({
       <div className="ht-prior-workflow-grid">
         <article className={cn("ht-prior-step-card", stageIndex >= 1 && "active")}>
           <span>S1</span>
-          <strong>上传对应性质 CSV</strong>
+          <strong>导入对应性质 CSV</strong>
           {activeUpload ? (
             <div className={cn("ht-prior-upload-result", activeUploadError && "error")}>
               {activeUploadError ? (
@@ -2202,7 +2188,7 @@ function ExperimentPriorPanel({
               )}
             </div>
           ) : (
-            <b>等待上传 {activeCsvFile.fileName}</b>
+            <b>等待导入 {activeCsvFile.fileName}</b>
           )}
         </article>
         <article className={cn("ht-prior-step-card", stageIndex >= 2 && "active")}>
@@ -2213,7 +2199,7 @@ function ExperimentPriorPanel({
         <article className={cn("ht-prior-step-card", iterationActive && "active")}>
           <span>S3</span>
           <strong>Agent rounds update surfaces</strong>
-          <b>{iterationActive ? "3 rounds scripted" : "waiting for prior surface"}</b>
+          <b>{iterationActive ? "三轮迭代" : "等待先验热点"}</b>
         </article>
       </div>
 
@@ -2293,25 +2279,25 @@ function RecommendationValidationPanel({
     ? selectedCandidateId
     : recommendedIds[0] ?? "";
   const candidate = activeCandidateId ? getCandidate(activeCandidateId) : undefined;
-  const smiles = fallbackCandidateSmiles(candidate);
+  const smiles = candidateSmiles(candidate);
   const validationValue = activeCandidateId ? validationValues[recommendationValidationKey(target.key, activeCandidateId)] ?? "" : "";
   const panelLabel = stageIndex === 2 ? "S2 推荐验证" : `S3 Round ${iterationRoundIndex + 1} 推荐验证`;
   const savedMessage = stageIndex === 2
-    ? "验证值已记录，进入 S3 后作为回流样本更新热点图。"
-    : "验证值已记录，切换到下一轮后作为回流样本更新热点图。";
+    ? "验证值已记录，进入 S3 后可在热点图中查看回流记录。"
+    : "验证值已记录，切换到下一轮后可在热点图中查看回流记录。";
   const pendingMessage = stageIndex === 2
-    ? "输入实验验证值后，本演示会保留该点的回流记录状态。"
-    : "输入该轮推荐点的实测值后，本演示会保留为下一轮回流记录。";
+    ? "输入该推荐点的验证值，记录将用于下一阶段回看。"
+    : "输入本轮推荐点的验证值，记录将用于下一轮回看。";
   const confirmationStatus = validationMissingCount > 0
     ? `待补 ${validationMissingCount} / ${validationRequiredCount}`
     : validationConfirmed
       ? "已确认回流"
       : "待确认回流";
   const confirmationHint = validationConfirmed
-    ? "下一步会进入实验回流与模型更新。"
+    ? "下一步可查看已回流的验证记录。"
     : validationMissingCount > 0
-      ? "所有推荐点都有实测值后才能确认。"
-      : "确认后才允许进入下一步，模拟实验结果完成回流。";
+      ? "所有推荐点都有验证值后才能确认。"
+      : "确认本批验证值后即可进入下一步。";
 
   if (recommendedIds.length === 0) {
     return null;
@@ -2322,7 +2308,7 @@ function RecommendationValidationPanel({
       <div className="ht-s2-validation-head">
         <div>
           <span className="ht-kicker">{panelLabel}</span>
-          <h3>点击推荐点查看 SMILES，并录入实际验证值</h3>
+          <h3>点击推荐点查看 SMILES，并核对或修改验证值</h3>
         </div>
         <b>{target.shortLabel} / {targetThresholdLabel(target)}</b>
       </div>
@@ -2397,7 +2383,7 @@ function RecommendationValidationPanel({
               onClick={onConfirmValidationGroup}
               disabled={validationMissingCount > 0 || validationConfirmed}
             >
-              {validationConfirmed ? "已确认" : "确认本轮实测值"}
+              {validationConfirmed ? "已确认" : "确认本轮验证值"}
             </button>
             <em>{confirmationHint}</em>
           </div>
@@ -2432,7 +2418,7 @@ function DoeCsvPreviewPanel({
           <h3>{csvFile.fileName}</h3>
         </div>
         <a href={csvFile.href} download={csvFile.fileName}>
-          下载示例 CSV
+          下载配套 CSV
         </a>
       </div>
 
@@ -2442,7 +2428,7 @@ function DoeCsvPreviewPanel({
         </div>
       ) : (
         <div className="ht-doe-csv-status-row">
-          <span>{isLoading ? "loading samples" : isReady ? "uploaded" : "waiting upload"}</span>
+          <span>{isLoading ? "loading samples" : isReady ? "ready" : "waiting for import"}</span>
           <b>{upload ? upload.fileName : csvFile.displayName}</b>
           <em>{selectedCount} DOE rows / {csvFile.propertyColumn}</em>
         </div>
@@ -2485,7 +2471,7 @@ function DoeCsvPreviewPanel({
             ) : (
               <tr>
                 <td className="ht-doe-csv-placeholder" colSpan={11}>
-                  {errorMessage || (isLoading ? "正在加载 DOE 样本点..." : `上传 ${csvFile.fileName} 后显示 DOE 表格数据`)}
+                  {errorMessage || (isLoading ? "正在加载 DOE 样本点..." : `导入 ${csvFile.fileName} 后显示 DOE 表格数据`)}
                 </td>
               </tr>
             )}
@@ -2607,7 +2593,7 @@ function AgentOptimizationCard({
         ? isPriorLoading
           ? "加载 DOE 点..."
           : isPriorReady
-            ? "CSV 已上传"
+            ? "CSV 已载入"
             : `等待 ${target.shortLabel} CSV`
       : stageIndex === 2
         ? "先验建模→推荐 Round 1"
@@ -2643,13 +2629,13 @@ function AgentOptimizationCard({
         ? isPriorLoading
           ? "正在加载 DOE 样本点"
           : isPriorReady
-            ? `${target.shortLabel} CSV 已上传`
-            : `等待上传 ${target.shortLabel} CSV`
+            ? `${target.shortLabel} CSV 已载入`
+            : `等待导入 ${target.shortLabel} CSV`
         : stageIndex === 2
           ? "DOE 先验热点已生成"
           : stageIndex === 3
             ? isConvergedRound
-              ? "最终实测回流完成"
+              ? "最终批次验证记录已回流"
               : `第 ${activeRound.round} 轮回流更新`
             : stageIndex === 4
               ? `${outputLabel} 候选已输出`
@@ -2662,11 +2648,11 @@ function AgentOptimizationCard({
       : stageIndex === 1
         ? [`DOE ${isPriorReady ? space.priorCandidateIds.length : 0}`, isPriorLoading ? "loading samples" : csvFile.propertyColumn]
     : stageIndex === 2
-        ? [`已测 ${space.priorCandidateIds.length}`, `推荐 ${roundIds.recommendedIds.length}`]
+        ? [`已记录 ${space.priorCandidateIds.length}`, `推荐 ${roundIds.recommendedIds.length}`]
         : stageIndex === 3
           ? isConvergedRound
-            ? [`已测 ${space.priorCandidateIds.length + roundIds.testedIds.length}`, "当前最优稳定"]
-            : [`已测 ${space.priorCandidateIds.length + roundIds.testedIds.length}`, `推荐 ${roundIds.recommendedIds.length}`]
+            ? [`已记录 ${space.priorCandidateIds.length + roundIds.testedIds.length}`, "当前最优稳定"]
+            : [`已记录 ${space.priorCandidateIds.length + roundIds.testedIds.length}`, `推荐 ${roundIds.recommendedIds.length}`]
           : stageIndex === 4
             ? [`${outputLabel} 来自 S3`, `备选 ${agent.topCandidateIds.length}`]
             : stageIndex === 5
@@ -2736,7 +2722,7 @@ function AgentOptimizationCard({
               onChange={handlePriorUploadChange}
             />
             {isPriorReady ? <FileCheck2 aria-hidden="true" size={13} /> : <UploadCloud aria-hidden="true" size={13} />}
-            <span>{isPriorLoading ? "加载 DOE 点..." : isPriorError ? "文件错误" : isPriorReady ? `已上传 ${target.shortLabel} CSV` : `上传 ${target.shortLabel} CSV`}</span>
+            <span>{isPriorLoading ? "加载 DOE 点..." : isPriorError ? "文件错误" : isPriorReady ? `已载入 ${target.shortLabel} CSV` : `上传 ${target.shortLabel} CSV`}</span>
           </label>
         ) : (
           <strong>{agent.statusByStage[stageIndex]}</strong>

@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, BadgeInfo, CheckCircle2, ChevronDown, ChevronRight, Circle, Download,
+  ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, Circle, Download,
   FileSpreadsheet, Layers3, LoaderCircle, UploadCloud, TriangleAlert,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useId, useRef, useState } from "react";
@@ -62,11 +62,6 @@ export function PriorImportWorkspace({
   return (
     <div className="ht-s1-stage">
       <div className="ht-s1-content">
-        <div className="ht-workbench-demo-note">
-          <BadgeInfo aria-hidden="true" size={16} />
-          <span><strong>演示说明：</strong>使用四份配套 CSV 样例演示先验导入；当前按文件名匹配预设数据，不解析上传内容，也不启动真实实验。</span>
-        </div>
-
         <div className="ht-s1-summary">
           <div className="ht-s1-scenario-facts">
             <Layers3 aria-hidden="true" />
@@ -130,7 +125,7 @@ export function PriorImportWorkspace({
         </button>
         <div className="ht-s1-next-action">
           <p role="status" aria-live="polite">
-            {transitionMessage || (canAdvance ? "四份先验已就绪，可以进入热点分析" : `还需上传 ${targets.length - readyCount} 份配套 CSV`)}
+            {transitionMessage || (canAdvance ? "四份先验已就绪，可以进入热点分析" : `还需载入 ${targets.length - readyCount} 份配套 CSV`)}
           </p>
           <button type="button" className="ht-s1-primary-button" onClick={onNext} disabled={!canAdvance || isBusy}>
             {isBusy ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : null}
@@ -157,11 +152,11 @@ function PriorAgentCard({ selectId, index, target, upload, selected, onSelect, o
   const inputRef = useRef<HTMLInputElement>(null);
   const statusId = useId();
   const state = uploadState(upload);
-  const statusText = state === "ready" ? "先验已就绪" : state === "loading" ? "载入中…" : state === "error" ? "上传失败：文件不匹配" : "未上传";
-  const uploadHint = state === "ready" ? `已上传 · ${upload?.sampleCount ?? 0} 条 DOE 样本`
+  const statusText = state === "ready" ? "先验已就绪" : state === "loading" ? "载入中…" : state === "error" ? "上传失败：文件名不匹配" : "未载入";
+  const uploadHint = state === "ready" ? `已载入 · ${upload?.sampleCount ?? 0} 条 DOE 样本`
     : state === "loading" ? "正在准备先验数据"
-    : state === "error" ? "请重新上传或使用样例"
-    : "上传 CSV 或使用样例";
+    : state === "error" ? "请重新上传或载入配套数据"
+    : "上传 CSV 或载入配套数据";
   const FileIcon = state === "pending" ? UploadCloud : state === "error" ? TriangleAlert : FileSpreadsheet;
 
   return (
@@ -186,7 +181,7 @@ function PriorAgentCard({ selectId, index, target, upload, selected, onSelect, o
             {upload ? (
               <span className="ht-s1-file-name" title={upload.fileName}>{upload.fileName}</span>
             ) : (
-              <span className="ht-s1-file-placeholder">尚未上传先验数据</span>
+              <span className="ht-s1-file-placeholder">尚未载入先验数据</span>
             )}
           </div>
           <div className="ht-s1-upload-meta">
@@ -208,11 +203,11 @@ function PriorAgentCard({ selectId, index, target, upload, selected, onSelect, o
               type="button"
               className="ht-s1-sample-button"
               onClick={onUploadSample}
-              aria-label={`上传样例（${target.shortLabel}）`}
+              aria-label={`载入数据（${target.shortLabel}）`}
               aria-describedby={statusId}
-              title={`直接载入 ${target.shortLabel} 配套样例，无需下载`}
+              title={`直接载入 ${target.shortLabel} 配套数据，无需选择文件`}
               disabled={disabled || state === "loading"}
-            >上传样例</button>
+            >载入数据</button>
           </div>
         </div>
         <div className={cn("ht-s1-agent-status", state)} id={statusId} role={state === "error" ? "alert" : "status"}>
@@ -243,7 +238,7 @@ function PriorDataPreview({ target, csv, upload }: {
       <div className="ht-s1-preview-header">
         <div className="ht-s1-section-title">
           <span className="ht-s1-section-index">02</span>
-          <div><h3 id={titleId}>{target.shortLabel} 先验数据预览</h3><p>{state === "ready" ? `预设样例 · ${csv.rows.length} 条记录 · ${csv.propertyColumn}` : "上传后显示配套样例数据"}</p></div>
+          <div><h3 id={titleId}>{target.shortLabel} 先验数据预览</h3><p>{state === "ready" ? `配套 CSV · ${csv.rows.length} 条记录 · ${csv.propertyColumn}` : "按文件名匹配配套数据，不解析上传内容"}</p></div>
         </div>
         {state === "ready" ? (
           <button type="button" className="ht-s1-detail-toggle" aria-expanded={showStructure} aria-controls={fullTableId} onClick={toggleStructure}>
@@ -255,7 +250,7 @@ function PriorDataPreview({ target, csv, upload }: {
       {state === "ready" ? (
         <div className="ht-s1-data-scroll" ref={tableRef} tabIndex={0} role="region" aria-label={`${target.shortLabel} 先验数据表，可滚动`}>
           <table className={cn("ht-s1-data-table", showStructure && "with-structure")} id={fullTableId}>
-            <caption className="sr-only">{target.shortLabel} 配套 CSV 预设数据，不代表对上传文件内容的解析结果</caption>
+            <caption className="sr-only">{target.shortLabel} 按文件名匹配的配套 CSV 数据</caption>
             <thead><tr>
               <th scope="col">DOE</th><th scope="col">候选 ID</th><th scope="col">单体组合</th>
               <th scope="col">PolyBERT X / Y</th><th scope="col">{target.shortLabel} ({target.unit})</th>
@@ -273,9 +268,9 @@ function PriorDataPreview({ target, csv, upload }: {
         <div className={cn("ht-s1-preview-empty", state)} aria-busy={state === "loading"}>
           {state === "loading" ? <LoaderCircle className="ht-s1-spinner" aria-hidden="true" /> : state === "error" ? <TriangleAlert aria-hidden="true" /> : <FileSpreadsheet aria-hidden="true" />}
           <div><strong>{state === "loading" ? "正在载入 DOE 样本" : state === "error" ? "暂时无法展示先验数据" : `等待导入 ${target.shortLabel} 先验`}</strong>
-            <p>{state === "error" ? `请在 Agent 卡片中重新上传 ${csv.fileName}` : `通过两侧 Agent 卡片上传 ${csv.fileName}`}</p>
+            <p>{state === "error" ? `请选择 ${csv.fileName}，或直接载入配套数据` : `在 Agent 卡片中选择 ${csv.fileName}，或直接载入配套数据`}</p>
           </div>
-          <a href={csv.href} download={csv.fileName}><Download aria-hidden="true" />下载当前样例</a>
+          <a href={csv.href} download={csv.fileName}><Download aria-hidden="true" />下载配套 CSV</a>
         </div>
       )}
     </section>

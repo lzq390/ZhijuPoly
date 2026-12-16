@@ -10,6 +10,21 @@ const response = (body: unknown, status = 200) => new Response(JSON.stringify(bo
 beforeEach(() => { retireSession(); account("a"); });
 afterEach(() => { retireSession(); vi.unstubAllGlobals(); });
 describe("private usage transport", () => {
+  it("updates only the old high-throughput label in catalog, activity and receipt responses", async () => {
+    const oldGroup = { id: "highThroughputWorkflowDemo", label: "高通量优化演示", modules: [] };
+    const otherGroup = { ...oldGroup, id: "other" };
+    const fetch = vi.fn().mockImplementation(() => response({ module_groups: [oldGroup, otherGroup] }));
+    vi.stubGlobal("fetch", fetch);
+    for (const read of [
+      fetchUsageCatalog, () => fetchUsageActivity(0), () => fetchUsageActivityByGroup(0),
+      fetchUsageOperations, fetchUsageOperationsByGroup
+    ]) {
+      expect((await read()).module_groups).toEqual([{ ...oldGroup, label: "高通量实验优化" }, otherGroup]);
+    }
+    const renamed = { ...oldGroup, label: "新版目录名称" };
+    fetch.mockImplementationOnce(() => response({ module_groups: [renamed] }));
+    expect((await fetchUsageCatalog()).module_groups).toEqual([renamed]);
+  });
   it("only sends allowed GET filters with the current session and no caching", async () => {
     const fetch = vi.fn().mockResolvedValue(response({ items: [] })); vi.stubGlobal("fetch", fetch);
     await fetchUsageRecords({ start: "2026-09-01T00:00:00.000Z", end: "2026-10-01T00:00:00.000Z", module: "monomer_md", page: 2, page_size: 25, status: "failed", include_children: true, ...{ owner_user_id: "foreign" } });

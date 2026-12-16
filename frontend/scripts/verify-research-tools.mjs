@@ -19,7 +19,7 @@ const modules = [
   ["homopolymerPrediction", "/homopolymer-property-prediction"], ["monomerPolymerization", "/monomer-polymerization"],
   ["mdSimulationDemo", "/md-simulation"], ["monomerMdSimulation", "/monomer-md-simulation"],
   ["monomerDft", "/monomer-dft"], ["conditionalGeneration", "/conditional-generation"],
-  ["reverseDesign", "/reverse-design"], ["highThroughputWorkflowDemo", "/high-throughput-workflow-demo"]
+  ["reverseDesign", "/reverse-design"], ["highThroughputWorkflowDemo", "/high-throughput-experiment-optimization"]
 ];
 const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
 const report = { syntheticIdentity: true, backendRequests: 0, verifyRefinement, cases: [] };
@@ -156,6 +156,10 @@ try {
       await page.mouse.move(0, 0);
       await page.setViewportSize({ width: 1440, height: 1050 });
       await page.locator('[data-research-columns="3"]').waitFor();
+      const optimization = group("optimize").locator('[data-module-id="highThroughputWorkflowDemo"]');
+      assert.equal(await optimization.locator("svg image").getAttribute("href"), "/previews/research-tools/high-throughput-experiment-optimization.svg");
+      await optimization.focus();
+      await loaded("high-throughput-experiment-optimization");
       await group("discover").getByRole("button", { name: "单体逆合成反推", exact: true }).focus();
       await loaded("monomerRetrosynthesis");
       await page.setViewportSize({ width: 390, height: 844 });
@@ -179,7 +183,7 @@ try {
         document.dispatchEvent(new Event("visibilitychange"));
       });
       assert.equal(await images.count(), 0, "returning to the page does not restart playback");
-      assert.deepEqual([...new Set(gifRequests)].sort(), ["knowledge", "homopolymerPrediction", "databaseQuery", "monomerRetrosynthesis", "reverseDesign"]
+      assert.deepEqual([...new Set(gifRequests)].sort(), ["knowledge", "homopolymerPrediction", "databaseQuery", "monomerRetrosynthesis", "reverseDesign", "high-throughput-experiment-optimization"]
         .map(id => `/previews/research-tools/${id}.gif`).sort(), "only hovered or focused cards request GIF assets");
       await first.focus();
       await loaded("knowledge");
