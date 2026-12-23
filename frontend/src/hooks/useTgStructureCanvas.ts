@@ -327,6 +327,16 @@ export function useTgStructureCanvas({
   }, [isEditorReady]);
 
   useEffect(() => {
+    // Keep the text field verbatim (a trailing space can start CXSMILES), but
+    // let consumers use an already synchronized structure without a canvas reload.
+    if (workspace.getSnapshot() !== document || document.dirty || document.documentBusy || document.draftError ||
+        (!document.smiles && document.status !== "ready")) return;
+    if (document.draft !== document.smiles && document.draft.trim() === document.smiles) {
+      workspace.setDraft(document.smiles);
+    }
+  }, [workspace, document]);
+
+  useEffect(() => {
     const previousSmiles = smilesRef.current;
     smilesRef.current = document.smiles;
     if (previousSmiles !== document.smiles) {
@@ -334,7 +344,8 @@ export function useTgStructureCanvas({
       onStructureChanged();
     }
     if (activeSmilesDraftRevisionRef.current !== null && previousSmiles === document.smiles) return;
-    if (document.draft === smilesDraftRef.current) {
+    const localTextMatchesStructure = document.draft === document.smiles && smilesDraftRef.current.trim() === document.smiles;
+    if (document.draft === smilesDraftRef.current || localTextMatchesStructure) {
       if (document.draftError) {
         setSmilesDraftState("error");
         setSmilesDraftError(document.draftError);
@@ -811,8 +822,13 @@ export function useTgStructureCanvas({
   }
 
   function updateSmilesDraft(nextValue: string) {
-    if (workspace.getSnapshot().documentBusy) throw new Error("正在保存或恢复结构，请稍后重试。");
+    const saved = workspace.getSnapshot();
+    if (saved.documentBusy) throw new Error("正在保存或恢复结构，请稍后重试。");
     if (nextValue.length > TG_SMILES_DRAFT_MAX_LENGTH) return;
+    // The workspace may have published a new drawing or draft before the input renders it.
+    // Ignore a whitespace-only edit to text that is already stale.
+    const displayed = smilesDraftRef.current.trim();
+    if (nextValue.trim() === displayed && saved.draft.trim() !== displayed) return;
     if (smilesDraftTimerRef.current !== null) {
       window.clearTimeout(smilesDraftTimerRef.current);
       smilesDraftTimerRef.current = null;

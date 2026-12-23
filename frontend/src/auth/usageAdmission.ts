@@ -19,7 +19,8 @@ const paths = new Set([
   "/monomer-retrosynthesis", "/monomer-polymerization", "/monomer-polymerization/batch/jobs",
   "/conditional-generation/tg/jobs", "/conditional-generation/polytao/jobs",
   "/online-knowledge/search", "/online-knowledge/jobs", "/monomer-md/jobs", "/monomer-dft/jobs",
-  "/assistant/chat/stream", "/assistant/chat/image-stream", "/assistant/tg/chat/stream", "/assistant/tg/chat/image-stream"
+  "/assistant/chat/stream", "/assistant/chat/image-stream", "/assistant/tg/chat/stream", "/assistant/tg/chat/image-stream",
+  "/assistant/workbench/chat/stream", "/assistant/workbench/chat/image-stream"
 ]);
 export function apiPath(input: string) {
   const origin = typeof location === "undefined" ? "http://localhost" : location.href;

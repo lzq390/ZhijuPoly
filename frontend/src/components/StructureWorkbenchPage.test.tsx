@@ -15,6 +15,7 @@ vi.mock("@structure-editor-engine", () => import("../test/structureEditorEngineM
 
 const mocks = vi.hoisted(() => ({
   canvasState: { isFlipped: false },
+  streamWorkbench: vi.fn(),
   loadStructure: vi.fn(),
   clearCanvas: vi.fn(),
   importImageFile: vi.fn(),
@@ -28,6 +29,12 @@ const mocks = vi.hoisted(() => ({
   handleEditorLoad: vi.fn(),
   setFeedback: vi.fn(),
   predictMonomerPrecursors: vi.fn()
+}));
+
+vi.mock("../services/assistantStream", () => ({ streamAssistantRequest: mocks.streamWorkbench }));
+vi.mock("../services/workbenchAssistant", async importOriginal => ({
+  ...await importOriginal<typeof import("../services/workbenchAssistant")>(),
+  getWorkbenchAssistantStatus: async () => ({ enabled: true, configured: true })
 }));
 
 vi.mock("../hooks/useTgStructureCanvas", () => ({
@@ -223,13 +230,19 @@ describe("StructureWorkbenchPage", () => {
     expect(mocks.syncSmilesFromCanvas).toHaveBeenCalledTimes(1);
   });
 
-  it("AI 助手保留占位交互且明确不发送", () => {
+  it("结构助手发送纯文本建议且不触发科研任务", async () => {
+    mocks.streamWorkbench.mockImplementation(async (_route, _payload, emit) => {
+      emit({ event: "done", data: { message: "星号表示连接点。" } });
+    });
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "AI 助手" }));
-    fireEvent.click(screen.getByRole("button", { name: "解释当前结构中的主要官能团" }));
-    expect((screen.getByLabelText("发送给 AI 助手的消息") as HTMLTextAreaElement).value).toBe("解释当前结构中的主要官能团");
+    const question = "结构 SMILES 里的星号通常怎样表示连接点？";
+    fireEvent.click(screen.getByRole("button", { name: question }));
+    expect((screen.getByLabelText("发送给结构 AI 助手的消息") as HTMLTextAreaElement).value).toBe(question);
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
-    expect(screen.getByText("AI 对话接口尚未接入，本次内容未发送。")).toBeTruthy();
+    await screen.findByText("星号表示连接点。");
+    expect(mocks.streamWorkbench.mock.calls[0][0]).toBe("workbench");
+    expect(mocks.streamWorkbench.mock.calls[0][1]).not.toHaveProperty("page_context");
     expect(mocks.predictMonomerPrecursors).not.toHaveBeenCalled();
   });
 

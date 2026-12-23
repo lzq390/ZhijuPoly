@@ -8,7 +8,7 @@
       "feature": "F07",
       "resource": "assistant-stream",
       "permission": "member",
-      "frontend": "not-connected; structure-workbench assistant is placeholder only",
+      "frontend": "not-connected",
       "cases": [
         "F07",
         "I01",
@@ -22,7 +22,7 @@
       "feature": "F07",
       "resource": "assistant-stream",
       "permission": "member",
-      "frontend": "not-connected; structure-workbench assistant is placeholder only",
+      "frontend": "not-connected",
       "cases": [
         "F07",
         "I01",
@@ -76,6 +76,45 @@
       "resource": "assistant-stream",
       "permission": "member",
       "frontend": "embedded-assistant",
+      "cases": [
+        "F07",
+        "I01",
+        "I03"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/workbench/chat/image-stream",
+      "feature": "F07",
+      "resource": "assistant-stream",
+      "permission": "member",
+      "frontend": "/structure-workbench",
+      "cases": [
+        "F07",
+        "I01",
+        "I03"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/assistant/workbench/chat/stream",
+      "feature": "F07",
+      "resource": "assistant-stream",
+      "permission": "member",
+      "frontend": "/structure-workbench",
+      "cases": [
+        "F07",
+        "I01",
+        "I03"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/assistant/workbench/status",
+      "feature": "F07",
+      "resource": "assistant-stream",
+      "permission": "member",
+      "frontend": "/structure-workbench",
       "cases": [
         "F07",
         "I01",

@@ -945,6 +945,40 @@ class AssistantChatStreamRequest(BaseModel):
         return self
 
 
+class WorkbenchCanvasContext(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    smiles: str | None = Field(max_length=8000)
+    canvas_dirty: bool
+    editor_ready: bool
+    view_mode: Literal["2d", "3d"]
+    busy: bool
+    draft_state: Literal["synced", "pending", "syncing", "error"]
+
+
+class WorkbenchPageContext(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    type: Literal["structure_workbench"]
+    version: Literal[1]
+    captured_at: datetime
+    action_context_revision: str = Field(min_length=1, max_length=128)
+    structure: WorkbenchCanvasContext
+
+
+class WorkbenchAssistantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    messages: list[AssistantChatMessage] = Field(min_length=1, max_length=30)
+    page_context: WorkbenchPageContext | None = None
+
+    @model_validator(mode="after")
+    def require_latest_user_message(self) -> "WorkbenchAssistantRequest":
+        if self.messages[-1].role != "user":
+            raise ValueError("latest workbench assistant message must be from the user")
+        return self
+
+
 TgReverseDesignJobStatus = Literal[
     "pending",
     "running",

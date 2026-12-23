@@ -994,6 +994,7 @@ function AppContent() {
           aria-hidden={activeModule !== "structureWorkbench"}
         >
           <StructureWorkbenchPage
+            active={activeModule === "structureWorkbench"}
             ref={structureCanvasOwnerRef}
             structure={structureWorkspace}
             onOpenModule={openModuleById}

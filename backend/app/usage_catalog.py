@@ -30,7 +30,8 @@ ROUTES = (
         "/api/v1/billing/orders/{order_id}/simulate-payment",
         "/api/v1/billing/simulation/checkout", "/api/v1/billing/simulation/confirm")),
     *_entries("assistant", "sync", "POST", (
-        "/api/v1/assistant/chat/stream", "/api/v1/assistant/chat/image-stream")),
+        "/api/v1/assistant/chat/stream", "/api/v1/assistant/chat/image-stream",
+        "/api/v1/assistant/workbench/chat/stream", "/api/v1/assistant/workbench/chat/image-stream")),
     *_entries("tg_assistant", "sync", "POST", (
         "/api/v1/assistant/tg/chat/stream", "/api/v1/assistant/tg/chat/image-stream")),
     *_entries("recording_summary", "sync", "POST", (
@@ -103,7 +104,7 @@ ROUTES = (
     *_entries(None, "observe", "DELETE", ("/api/v1/structure-library/records/{record_id}",)),
     *_entries(None, "observe", "GET", (
         "/health", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
-        "/api/v1/assistant/tg/status", "/api/v1/assistant/tg/guide",
+        "/api/v1/assistant/workbench/status", "/api/v1/assistant/tg/status", "/api/v1/assistant/tg/guide",
         "/api/v1/conditional-generation/tg/status", "/api/v1/conditional-generation/tg/jobs/{job_id}",
         "/api/v1/conditional-generation/polytao/status", "/api/v1/conditional-generation/polytao/jobs/{job_id}",
         "/api/v1/reverse-design/tg/jobs/{job_id}", "/api/v1/task-events",

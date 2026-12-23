@@ -186,7 +186,7 @@ class AssistantOperation:
             self._call("mark_unknown", reason=reason)
             self.finished = True
 
-    def abort(self):
+    def abort(self, *, workbench_capacity=False):
         with self.lock:
             if self.finished:
                 return
@@ -199,7 +199,10 @@ class AssistantOperation:
                 # Only explicit provider terminals (or no invocation), never EOF,
                 # justify releasing a failed local delivery. Do not save partial text.
                 decision = qualify(self.policy, self.module, self.spec, None, "failed")
-                result = {"version": 1, "module": self.module, "error": {"code": "assistant_failed"},
+                undispatched = (workbench_capacity and self.module == "assistant"
+                                and not self.events and self.evidence.attempts == 0)
+                error = {"code": "workbench_capacity" if undispatched else "assistant_failed"}
+                result = {"version": 1, "module": self.module, "error": error,
                     "events": [], "outcome": decision["outcome"]}
                 self._call("settle", qualified=False, outcome=decision["outcome"], result_json=result)
                 self.replay, self.finished = result, True
@@ -208,7 +211,14 @@ class AssistantOperation:
 
     def replay_frames(self):
         if "error" in self.replay:
-            yield sse("error", self.replay["error"])
+            error = self.replay["error"]
+            # The first delivery and retries after a lost response require the
+            # same durable proof that no allowance was consumed.
+            if (error.get("code") == "workbench_capacity" and self.operation["state"] == "released"
+                    and self.operation.get("qualified") is False):
+                error = {"code": "workbench_capacity_released", "operation_id": self.operation["operation_id"],
+                         "message": "AI 通道繁忙，本次请求未执行，未扣次数。请稍后重新提交。"}
+            yield sse("error", error)
             return
         for item in self.replay.get("events", []):
             yield sse(item["event"], item["payload"])
@@ -245,7 +255,9 @@ class EntitledIterator:
                     item = next(self.iterator)
                     if self.producer:
                         if isinstance(item, str):
-                            lines = item.splitlines()
+                            # SSE fields end at CR/LF. Unicode separators inside a
+                            # workbench proposal or token are valid JSON content.
+                            lines = item.replace("\r\n", "\n").replace("\r", "\n").split("\n")
                             kind = next((line[7:] for line in lines if line.startswith("event: ")), None)
                             data = next((line[6:] for line in lines if line.startswith("data: ")), None)
                             if kind and data:

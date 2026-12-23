@@ -1,109 +1,12 @@
-import {
-  ArrowUp,
-  Atom,
-  BarChart3,
-  Database,
-  FlaskConical,
-  Grid2X2,
-  LoaderCircle,
-  Microscope,
-  Orbit,
-  Plus,
-  Route,
-  Sparkles,
-  X,
-  type LucideIcon
-} from "lucide-react";
+import { Grid2X2, LoaderCircle, X } from "lucide-react";
 import type { RefObject } from "react";
 import { useMotionPresence } from "../../hooks/useMotionPresence";
+import type { WorkbenchAssistantAdapter } from "../../services/workbenchAssistant";
 import type { StructureUtilityPanel } from "./StructureCanvasSurface";
-
-export type StructureWorkbenchModuleId =
-  | "databaseQuery"
-  | "homopolymerPrediction"
-  | "explorer"
-  | "monomerDft"
-  | "monomerPolymerization"
-  | "monomerRetrosynthesis"
-  | "reverseDesign"
-  | "conditionalGeneration"
-  | "polytaoGeneration";
-
-type ModuleRelationship = "direct" | "shared" | "optional";
-
-type WorkbenchModule = {
-  id: StructureWorkbenchModuleId;
-  name: string;
-  shortName: string;
-  icon: LucideIcon;
-  relationship: ModuleRelationship;
-};
-
-const WORKBENCH_MODULES: WorkbenchModule[] = [
-  {
-    id: "databaseQuery",
-    name: "数据库查询",
-    shortName: "数据库查询",
-    icon: Database,
-    relationship: "direct"
-  },
-  {
-    id: "homopolymerPrediction",
-    name: "均聚物性质预测",
-    shortName: "性质预测",
-    icon: BarChart3,
-    relationship: "direct"
-  },
-  {
-    id: "explorer",
-    name: "聚合物相似性探索",
-    shortName: "相似探索",
-    icon: Atom,
-    relationship: "direct"
-  },
-  {
-    id: "monomerDft",
-    name: "单体 DFT",
-    shortName: "单体 DFT",
-    icon: Orbit,
-    relationship: "shared"
-  },
-  {
-    id: "monomerPolymerization",
-    name: "单体正向聚合",
-    shortName: "正向聚合",
-    icon: FlaskConical,
-    relationship: "shared"
-  },
-  {
-    id: "reverseDesign",
-    name: "Tg 逆向设计",
-    shortName: "Tg 逆向",
-    icon: Sparkles,
-    relationship: "direct"
-  },
-  {
-    id: "conditionalGeneration",
-    name: "条件聚合物生成",
-    shortName: "条件生成",
-    icon: Microscope,
-    relationship: "shared"
-  },
-  {
-    id: "polytaoGeneration",
-    name: "聚合物生成",
-    shortName: "聚合物生成",
-    icon: Sparkles,
-    relationship: "optional"
-  },
-  {
-    id: "monomerRetrosynthesis",
-    name: "单体逆合成反推",
-    shortName: "单体反推",
-    icon: Route,
-    relationship: "shared"
-  }
-];
+import { WORKBENCH_MODULES, type ModuleRelationship, type StructureWorkbenchModuleId } from "./workbenchModules";
+import type { WorkbenchSuggestionState } from "./workbenchSuggestions";
+import { WorkbenchAssistantPanel } from "./WorkbenchAssistantPanel";
+export type { StructureWorkbenchModuleId } from "./workbenchModules";
 
 const RELATIONSHIP_LABEL: Record<ModuleRelationship, string> = {
   direct: "直接使用画板",
@@ -116,15 +19,11 @@ type StructureUtilityPanelsProps = {
   modulePanelRef: RefObject<HTMLElement | null>;
   assistantPanelRef: RefObject<HTMLElement | null>;
   openingModuleId: StructureWorkbenchModuleId | null;
-  selectedModuleName: string;
-  structureSmiles: string;
-  assistantInput: string;
-  assistantNotice: string | null;
+  active: boolean;
+  assistantAdapter: WorkbenchAssistantAdapter;
+  canvasState: WorkbenchSuggestionState;
   onClose: (restoreFocus?: boolean) => void;
   onOpenExternal: (id: StructureWorkbenchModuleId, shortName: string) => void;
-  onAssistantInputChange: (value: string) => void;
-  onAssistantNew: () => void;
-  onAssistantSend: () => void;
 };
 
 export function StructureUtilityPanels({
@@ -132,15 +31,11 @@ export function StructureUtilityPanels({
   modulePanelRef,
   assistantPanelRef,
   openingModuleId,
-  selectedModuleName,
-  structureSmiles,
-  assistantInput,
-  assistantNotice,
+  active,
+  assistantAdapter,
+  canvasState,
   onClose,
-  onOpenExternal,
-  onAssistantInputChange,
-  onAssistantNew,
-  onAssistantSend
+  onOpenExternal
 }: StructureUtilityPanelsProps) {
   const modules = useMotionPresence(openPanel === "modules", { elementRef: modulePanelRef });
   const assistant = useMotionPresence(openPanel === "assistant", { elementRef: assistantPanelRef });
@@ -218,67 +113,14 @@ export function StructureUtilityPanels({
         ref={assistantPanelRef}
         {...assistant.motionProps}
         id="structure-assistant-panel"
-        className={`np-sw-popover np-sw-popover--assistant${openPanel === "assistant" ? " is-open" : ""}`}
+        className={`np-sw-popover np-sw-popover--assistant np-tg-assistant-panel${openPanel === "assistant" ? " is-open" : ""}`}
         role="dialog"
         aria-modal="false"
         aria-labelledby="structure-assistant-title"
         aria-hidden={openPanel !== "assistant"}
         inert={openPanel !== "assistant"}
       >
-        <header className="np-sw-popover__header">
-          <div>
-            <span className="np-sw-popover__mark"><Sparkles aria-hidden="true" /></span>
-            <span>
-              <h2 id="structure-assistant-title">结构 AI 助手</h2>
-              <small>科研上下文预览</small>
-            </span>
-          </div>
-          <span className="np-sw-popover__actions">
-            <button type="button" className="np-sw-icon-button" aria-label="新建对话" title="新建对话" onClick={onAssistantNew}>
-              <Plus aria-hidden="true" />
-            </button>
-            <button type="button" className="np-sw-icon-button" aria-label="收起 AI 助手" onClick={() => onClose()}>
-              <X aria-hidden="true" />
-            </button>
-          </span>
-        </header>
-        <div className="np-sw-assistant-body">
-          <div className="np-sw-assistant-context" aria-label="当前 AI 上下文">
-            <span className={structureSmiles.trim() ? "is-ready" : ""}>{structureSmiles.trim() ? "共享结构已同步" : "暂无共享结构"}</span>
-            <span>{selectedModuleName}</span>
-          </div>
-          <div className="np-sw-assistant-welcome">
-            <span><Sparkles aria-hidden="true" /></span>
-            <h3>你好，今天想一起研究什么？</h3>
-            <p>我会结合当前共享结构与所选功能辅助分析。</p>
-          </div>
-          <div className="np-sw-assistant-suggestions">
-            {[
-              "解释当前结构中的主要官能团",
-              "推荐适合当前结构的下一步模块",
-              "说明当前结构的后续研究方向"
-            ].map((suggestion) => (
-              <button key={suggestion} type="button" onClick={() => onAssistantInputChange(suggestion)}>
-                <Sparkles aria-hidden="true" /> {suggestion}
-              </button>
-            ))}
-          </div>
-        </div>
-        <footer className="np-sw-assistant-composer">
-          <textarea
-            rows={3}
-            value={assistantInput}
-            onChange={(event) => onAssistantInputChange(event.currentTarget.value)}
-            placeholder="向 AI 助手提问，或描述新的结构约束…"
-            aria-label="发送给 AI 助手的消息"
-          />
-          <div>
-            <small role="status">{assistantNotice || "界面设计预留 · 当前不会向 AI 模型发送数据"}</small>
-            <button type="button" aria-label="发送消息" onClick={onAssistantSend} disabled={!assistantInput.trim()}>
-              <ArrowUp aria-hidden="true" />
-            </button>
-          </div>
-        </footer>
+        <WorkbenchAssistantPanel canvasState={canvasState} active={active} open={openPanel === "assistant"} adapter={assistantAdapter} onClose={onClose} />
       </section>
     </div>
   );
