@@ -25,7 +25,7 @@ def cold_owner(ws, require_low, *, reclaim_stopped=False):
     direct = registry.data["format"] == 7 and ws.direct
     if not (direct or (registry.data["format"] == 5 and ws.nfs)) or not (
         (ws.env == "dev-m1" and ws.user in manager.PILOT_USERS)
-        or (ws.env == manager.DEPLOY_ENV and ws.env + "/" + ws.user in registry.quota_keys())
+        or (ws.env in (manager.DEPLOY_ENV, manager.DEV9001) and ws.env + "/" + ws.user in registry.quota_keys())
     ):
         raise ValueError("Expected a registered workspace with a global disk guard")
     if ws.resource("backend") or ws.resource("fixture"):
@@ -109,7 +109,7 @@ def web_cleanup(root, user, action, data, until_ms, *, environment="dev-m1"):
     fields = {"list": {"path", "after"}, "read": {"path", "offset"}, "delete": {"path", "version"}}
     valid_fields = fields.get(action)
     allowed_user = ((environment == "dev-m1" and isinstance(user, str) and user in manager.PILOT_USERS)
-                    or (environment == manager.DEPLOY_ENV and manager.account_uuid(user)))
+                    or (environment in (manager.DEPLOY_ENV, manager.DEV9001) and manager.account_uuid(user)))
     if (not allowed_user or not valid_fields or not isinstance(data, dict)
             or (data.keys() != valid_fields and not (action == "read" and data.keys() == valid_fields | {"version"}))):
         raise ValueError("cleanup_invalid")

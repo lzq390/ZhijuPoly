@@ -26,12 +26,14 @@ def save(root, record):
     )
 
 
-def event_id(filesystem_uuid, sequence, deployment=None):
+def event_id(filesystem_uuid, sequence, deployment=None, *, environment=None):
     prefix = f"{deployment}:" if deployment is not None else ""
+    if environment == "dev-9001":
+        prefix = "dev-9001:" + prefix
     return f"{prefix}{filesystem_uuid}:{sequence}"
 
 
-def register(root, path, filesystem_uuid, *, deployment=None):
+def register(root, path, filesystem_uuid, *, deployment=None, environment=None):
     """The monitor lock protects first registration. Re-running configure preserves the last receipt."""
     if (
         not isinstance(path, str)
@@ -41,13 +43,19 @@ def register(root, path, filesystem_uuid, *, deployment=None):
         or len(os.fsencode(path)) >= 108
     ):
         raise ValueError("Expected an absolute receiver Unix socket path")
+    if environment == "dev-9001":
+        if path != str(root / "oncall.sock") or deployment is None:
+            raise ValueError("Expected a dedicated dev-9001 receiver")
+    elif environment is not None:
+        raise ValueError("Invalid receiver profile")
     config = root / "receiver.json"
     if config.exists():
         record = read(config)
-        if (record["socket"], record["filesystem_uuid"], record.get("deployment")) != (
+        if (record["socket"], record["filesystem_uuid"], record.get("deployment"), record.get("environment")) != (
             path,
             filesystem_uuid,
             deployment,
+            environment,
         ):
             raise ValueError(
                 "Existing receiver belongs to another socket, pool or deployment"
@@ -56,6 +64,8 @@ def register(root, path, filesystem_uuid, *, deployment=None):
         return
     state_file = root / "state.json"
     current = read(state_file) if state_file.exists() else {}
+    if current and (current.get("environment") == "dev-9001") != (environment == "dev-9001"):
+        raise ValueError("Receiver environment differs from the monitored pool")
     if current and (current["filesystem_uuid"], current.get("deployment")) != (
         filesystem_uuid,
         deployment,
@@ -74,6 +84,8 @@ def register(root, path, filesystem_uuid, *, deployment=None):
     }
     if deployment is not None:
         record["deployment"] = deployment
+    if environment is not None:
+        record["environment"] = environment
     save(root, record)
 
 
@@ -88,13 +100,30 @@ def next_sequence(record, latest=None):
             type(ack) is not int
             or ack < seq
             or receipt["id"]
-            != event_id(record["filesystem_uuid"], ack, record.get("deployment"))
+            != event_id(record["filesystem_uuid"], ack, record.get("deployment"), environment=record.get("environment"))
         ):
             raise ValueError("Invalid watermark receiver receipt")
         seq = ack + 1
     if latest is not None and seq > latest + 1:
         raise ValueError("Watermark feed predates the receiver checkpoint")
     return seq
+
+
+def require_dev9001(root, target, record=None, *, latest=None):
+    from oncall_receiver import confirm_dev9001
+
+    if record is None:
+        record = read(root / "receiver.json")
+    if not isinstance(record, dict) or any(record.get(k) != value for k, value in target.items()):
+        raise ValueError("The dev-9001 subscription belongs to another environment, listener or disk")
+    cursor = next_sequence(record, latest)
+    receipts = record.get("receipts")
+    if (record["first_sequence"] != 1 or not isinstance(receipts, list)
+            or record["last_receipt"] != (receipts[-1] if receipts else None)):
+        raise ValueError("Invalid dev-9001 receipt history")
+    if latest is not None and cursor <= latest:
+        raise ValueError("A dev-9001 disk alert is awaiting its receipt")
+    confirm_dev9001(root.parent, target)
 
 
 def retain(root, sequence):
@@ -116,9 +145,14 @@ def post(path, event):
         client = http.client.HTTPConnection("localhost")
         client.sock = peer
         try:
+            route = "/watermark"
+            if event.get("environment") == "dev-9001":
+                from oncall_receiver import DEV_POST
+
+                route = DEV_POST
             client.request(
                 "POST",
-                "/watermark",
+                route,
                 json.dumps(event).encode(),
                 {
                     "Content-Type": "application/json",
@@ -135,7 +169,7 @@ def post(path, event):
             client.close()
 
 
-def send_next(root, history):
+def send_next(root, history, *, target=None):
     # Networking holds only the relay lock. Watermark observations/admission use monitor.lock.
     with (root / "relay.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -143,6 +177,14 @@ def send_next(root, history):
         state = read(root / "state.json")
         fs = record["filesystem_uuid"]
         deployment = record.get("deployment")
+        if target is not None or "dev-9001" in (record.get("environment"), state.get("environment")):
+            if target is None:
+                from oncall_receiver import dev9001_target
+
+                target = dev9001_target(root.parent, read(root.parent / "registry.json"))
+            if state.get("environment") != "dev-9001":
+                raise ValueError("Expected dev-9001 watermark state")
+            require_dev9001(root, target, record)
         if (state["filesystem_uuid"], state.get("deployment")) != (fs, deployment):
             raise ValueError(
                 "Receiver pool or deployment differs from the recorded observation"
@@ -155,10 +197,11 @@ def send_next(root, history):
             return False
         event = read(root / "alerts" / f"{seq:012d}.json")
         if (
-            event["id"] != event_id(fs, seq, deployment)
+            event["id"] != event_id(fs, seq, deployment, environment=record.get("environment"))
             or event["filesystem_uuid"] != fs
             or event["sequence"] != seq
             or event.get("deployment") != deployment
+            or (event.get("environment") == "dev-9001") != (target is not None)
         ):
             raise ValueError("Watermark feed contains a different event")
         post(record["socket"], event)
@@ -179,7 +222,7 @@ def send_next(root, history):
         return True
 
 
-def serve(root, history, cadence, *, stop=None, check_health=None):
+def serve(root, history, cadence, *, stop=None, check_health=None, target=None):
     if stop is None:
         stop = Event()
     last_error = None
@@ -194,7 +237,7 @@ def serve(root, history, cadence, *, stop=None, check_health=None):
                     if check_health is not None:
                         check_health(root)
                 finally:
-                    sent = send_next(root, history)
+                    sent = send_next(root, history, target=target)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         try:

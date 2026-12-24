@@ -141,7 +141,8 @@ def capacity_low(policy, previous, sample):
 def previous_observation(root, policy, *, replay=True):
     state_file = root / "state.json"
     previous = read(state_file) if state_file.exists() else {}
-    deployment = policy["claim"]["deployment"] if policy.get("environment") == "deploy-m6" else None
+    deployment = (policy["claim"]["deployment"]
+                  if policy.get("environment") in ("deploy-m6", "dev-9001") else None)
     if previous and (
         previous["filesystem_uuid"] != policy["filesystem_uuid"]
         or previous.get("deployment") != deployment
@@ -150,8 +151,21 @@ def previous_observation(root, policy, *, replay=True):
         raise ValueError(
             "Watermark state belongs to a different filesystem or deployment"
         )
+    last = previous.get("last_transition")
+    if previous and policy.get("environment") == "dev-9001":
+        if type(previous["sequence"]) is not int or previous["sequence"] < 0:
+            raise ValueError("Invalid dev-9001 watermark sequence")
+        if bool(previous["sequence"]) != bool(last):
+            raise ValueError("Missing or unexpected dev-9001 watermark transition")
+    if last and policy.get("environment") == "dev-9001":
+        if (not isinstance(last, dict) or last.get("environment") != "dev-9001" or last.get("deployment") != deployment
+                or last.get("filesystem_uuid") != policy["filesystem_uuid"]
+                or last.get("sequence") != previous["sequence"]
+                or last.get("id") != water_alerts.event_id(
+                    policy["filesystem_uuid"], previous["sequence"], deployment, environment="dev-9001")):
+            raise ValueError("Mismatched dev-9001 watermark transition")
     if replay:
-        deliver(root, previous.get("last_transition"))
+        deliver(root, last)
     return previous
 
 
@@ -213,7 +227,7 @@ def observe(root, policy, pool, *, stopped=False, refresh=False):
 def record_observation(root, policy, previous, state, reason, sample=None, gate_errors=None):
     """Publish one state and its ordered transition while holding monitor.lock."""
     identity = {}
-    if policy.get("environment") == "deploy-m6":
+    if policy.get("environment") in ("deploy-m6", "dev-9001"):
         identity = {"environment": policy["environment"], "deployment": policy["claim"]["deployment"]}
     old = previous.get("state")
     now = datetime.now(timezone.utc).isoformat()
@@ -223,7 +237,7 @@ def record_observation(root, policy, previous, state, reason, sample=None, gate_
         seq += 1
         last = dict(
             id=water_alerts.event_id(
-                policy["filesystem_uuid"], seq, identity.get("deployment")
+                policy["filesystem_uuid"], seq, identity.get("deployment"), environment=identity.get("environment")
             ),
             sequence=seq,
             previous=old,
@@ -280,6 +294,8 @@ def alerts_status(root):
         receiver = read(root / "receiver.json")
     except FileNotFoundError:
         receiver = None
+    if (snapshot.get("environment") == "dev-9001") != ((receiver or {}).get("environment") == "dev-9001"):
+        raise ValueError("Missing or mismatched dev-9001 receiver")
     pending = 0
     if receiver is not None:
         if (receiver["filesystem_uuid"], receiver.get("deployment")) != (

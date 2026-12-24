@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 import fcntl
 from functools import lru_cache, partial
 import hashlib
@@ -32,6 +33,10 @@ FIXTURE = Path(__file__).resolve().parents[1] / "docs/verification/openscience-m
 FIXTURE_HASHES = {"config.json": "8cb573057c482ecbc2b7c9efb189c7f084aaf90d810fc2bdefc737e256bd5554",
                   "fixture.py": "3bd6deddf2429e0e9ec0b176157e856bf55da8043beab4bc383fa3eff454c6f1"}
 M2_TRANSPORT = Path(__file__).resolve().parents[1] / "ops/openscience-per-user-dev/m2_loopback.py"
+# Reuse only the pinned Unix relay. Never start the demonstration model in a
+# 9001 workspace. Model requests remain unavailable until a gateway is bound.
+DEV9001_RELAY = ["python", "-B", "-c",
+                 "import asyncio, runpy; asyncio.run(runpy.run_path('/m2-loopback.py')['main']())"]
 M2_TRANSPORT_HASH = "2ee753da4cf136e41732a1a37f4df6d6d6e9b171942f8dd6b9e034854dc05415"
 MOUNT = "/openscience"
 TOKEN_DIR = "/run/nexpoly-m1"
@@ -50,6 +55,7 @@ NFS_BACKEND = "nfs-ext4-user-quota"
 DIRECT_BACKEND = "direct-ext4-user-quota"
 PILOT_USERS = {"test-user-a", "test-user-b"}
 DEPLOY_ENV = "deploy-m6"
+DEV9001 = "dev-9001"
 CANDIDATE_ROLES = "abcdefghijklmnopqrstu"
 # Operations that read or change one workspace's processes or registry row.
 LIFECYCLE_OPERATIONS = frozenset({"ensure", "status", "restart", "recycle", "reap", "touch", "begin", "end", "list",
@@ -176,6 +182,29 @@ class StorageUnattested(Problem):
     """A residual pair was retained because its owner's storage could not be attested."""
 
 
+# Only a disposable twenty-owner ensure can install this request-local clock.
+# Never put owner, generation, credential or path data in the timing record.
+_ENSURE_NS = ContextVar("ensure_ns", default=None)
+_ENSURE_PHASES = ("lock", "inspect", "layout", "disk", "mount", "quota", "ready", "reload", "readback", "grant")
+
+
+@contextmanager
+def _ensure_phase(name):
+    spans = _ENSURE_NS.get()
+    if spans is None:
+        yield
+        return
+    start = time.monotonic_ns()
+    try:
+        yield
+    finally:
+        spans[name] += time.monotonic_ns() - start
+
+
+def _assistant_rehearsal():
+    return os.getenv("DEV9001_DISPOSABLE_CI") == os.getenv("DEV9001_CHAIN_ASSISTANT") == "1"
+
+
 @lru_cache(maxsize=8)
 def pilot_module(name):
     # The offline guest may stage modules beside the supervisor instead of the repository layout.
@@ -187,6 +216,17 @@ def pilot_module(name):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def assistant_root(registry):
+    """The offline chain opts in twice, at enrollment and in the private process environment."""
+    if os.environ.get("OPENSCIENCE_M3_OVERLAY"):
+        raise Problem("9001 cannot inherit a legacy development gateway")
+    enabled = os.environ.get("DEV9001_CHAIN_ASSISTANT") == "1"
+    if enabled != ("dev9001_assistant" in registry.data):
+        raise Problem("9001 assistant mode differs from enrollment")
+    if enabled:
+        return pilot_module("dev9001_assistant").root(registry)
 
 
 def new_row(workspace, uid, generation=0):
@@ -239,11 +279,12 @@ def validated_readiness(seconds):
     return seconds
 
 
-def validate_quota_binding(binding, *, local=True):
+def validate_quota_binding(binding, *, local=True, direct_9001=False):
     keys = {"mount", "filesystem_uuid", "user_id", "environment", "workspace", "uid", "generation"}
     if (not isinstance(binding, dict) or set(binding) != keys or not isinstance(binding["user_id"], str)
             or not ((binding["environment"] == "dev-m1" and binding["user_id"] in PILOT_USERS)
-                    or (binding["environment"] == DEPLOY_ENV and account_uuid(binding["user_id"])))
+                    or (binding["environment"] == DEPLOY_ENV and account_uuid(binding["user_id"]))
+                    or (direct_9001 and binding["environment"] == DEV9001 and account_uuid(binding["user_id"])))
             or not isinstance(binding["workspace"], str)
             or not re.fullmatch("[0-9a-f]{32}", binding["workspace"]) or type(binding["uid"]) is not int
             or not 210000 <= binding["uid"] < 100210000 or type(binding["generation"]) is not int
@@ -425,13 +466,21 @@ class Registry:
                         idle_seconds=args.idle_seconds)
         owner_file = getattr(args, "candidate_owners", None)
         member_file = getattr(args, "candidate_members", None)
-        if bool(owner_file) != bool(member_file):
-            raise Problem("Deployment initialization requires both private identity files")
-        if owner_file:
+        plan = getattr(args, "dev9001_plan", None)
+        if (owner_file and plan) or bool(owner_file or plan) != bool(member_file):
+            raise Problem("Deployment initialization requires both private identity files and a single profile")
+        if plan:
+            dev = pilot_module("dev9001_registry")
+            profile = dev.read(plan)
+            owners = dev.enrollment(profile, dev.read(member_file))
+            if args.max_active != profile["max_active"] or len(os.fsencode(self.root)) + 1 + 32 + len("/transport/api") > 107:
+                raise Problem("Use the planned 9001 active limit and a short private registry path")
+            settings.update(dev9001=profile, candidate_owners=owners)
+        elif owner_file:
             read_private = pilot_module("quota_nfs").private_content
             settings["candidate_owners"] = candidate_roster(json.loads(read_private(owner_file)),
                                                            json.loads(read_private(member_file)))
-        count = len(settings["candidate_owners"]) if owner_file else 2
+        count = len(settings.get("candidate_owners", {})) or 2
         interactive = getattr(args, "memory_profile", None) == "interactive"
         if interactive or count == 21:
             if not interactive or (count, args.max_active) != (21, 20):
@@ -445,7 +494,7 @@ class Registry:
         if self.data:
             self.check_format()
             if (any(self.data.get(k) != v for k, v in settings.items())
-                    or bool(owner_file) != ("candidate_owners" in self.data)):
+                    or bool(owner_file or plan) != ("candidate_owners" in self.data)):
                 raise Problem("Development registry already initialized with different settings")
         else:
             existing = {p.name for p in self.root.iterdir()} - {"supervisor.lock", "lifecycle.lock", WORKSPACE_LOCKS}
@@ -462,9 +511,15 @@ class Registry:
             capacity = TEN_CAPACITY if count == 11 and args.max_active == 10 else DEFAULT_CAPACITY
             if interactive:
                 capacity = TWENTY_CAPACITY
-            self.data = {**settings, "format": 6 if owner_file else 1, "deployment": uuid4().hex, "workspaces": {},
+            self.data = {**settings, "format": 6 if owner_file or plan else 1,
+                         "deployment": profile["deployment"] if plan else uuid4().hex, "workspaces": {},
                          "capacity": capacity.copy()}
+            if plan:
+                self.check_format()
             self.save()
+        if plan:
+            return {"deployment": self.data["deployment"], "environment": DEV9001,
+                    "registered": count, "max_active": args.max_active, "format": self.data["format"]}
         return {**{k: v for k, v in self.data.items() if k != "workspaces"}, "capacity": self.capacity()}
 
     def capacity(self):
@@ -498,21 +553,29 @@ class Registry:
         owners = self.data.get("candidate_owners")
         if owners is None:
             return ["dev-m1/test-user-" + role for role in "ab"]
-        return [DEPLOY_ENV + "/" + owners[role]["user_id"] for role in sorted(owners)]
+        env = DEV9001 if "dev9001" in self.data else DEPLOY_ENV
+        return [env + "/" + owners[role]["user_id"] for role in sorted(owners)]
 
     def check_format(self, *, allow_unclaimed=False):
         if not self.data or self.data.get("format") not in (1, 2, 3, 4, 5, 6, 7):
             raise Problem("Initialize an M1 development registry first")
         owners = self.data.get("candidate_owners")
+        dev = "dev9001" in self.data
+        if dev:
+            try:
+                pilot_module("dev9001_registry").check_registry(self.data, self.root)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                raise Problem("Invalid dev-9001 storage registration") from error
         if "nfs_client_mode" in self.data and (
                 self.data["nfs_client_mode"] != "per-account" or len(owners or {}) != 21 or self.data["format"] != 5):
             raise Problem("Invalid isolated NFS client configuration")
         if (self.data["format"] == 7) != ("direct_storage" in self.data):
             raise Problem("Direct storage pins require a direct candidate registry")
-        if self.data["format"] == 7 and (self.capacity_station_slots() != 20 or not owners):
+        if self.data["format"] == 7 and not dev and (self.capacity_station_slots() != 20 or not owners):
             raise Problem("Direct storage requires the isolated twenty-owner station")
         if "candidate_owners" in self.data:
-            validate_candidate_owners(owners)
+            if not dev:
+                validate_candidate_owners(owners)
             if self.data["format"] not in (4, 5, 6, 7):
                 raise Problem("Invalid deployment identity registry")
         if "memory_profile" in self.data or self.data.get("max_active", 0) > 10 or len(owners or {}) == 21:
@@ -570,6 +633,9 @@ class Registry:
             raise Problem("A disk watermark requires a guarded registry")
 
     def validate_watermark(self, policy):
+        if ("dev9001" in self.data
+                and policy != pilot_module("dev9001_registry").watermark(self.data["dev9001"])):
+            raise Problem("9001 watermark differs from the pinned backing disk and limits")
         if (not isinstance(policy, dict) or set(policy) != {"filesystem_uuid", "low_bytes", "recover_bytes"}
                 or self.data.get("native_claim", {}).get("phase") != "src"
                 or not isinstance(policy["filesystem_uuid"], str) or str(UUID(policy["filesystem_uuid"])) != policy["filesystem_uuid"]
@@ -640,6 +706,7 @@ class Registry:
         except (OSError, ValueError, TypeError, KeyError, Problem, subprocess.SubprocessError) as error:
             raise Problem("workspace_disk_monitor_unavailable") from error
 
+    @_ensure_phase("disk")
     def check_disk_admission(self, *, start=False, on_normal=None, since=None):
         if start and self.data.get("format") not in (5, 7) and "disk_watermark" not in self.data:
             return
@@ -676,6 +743,8 @@ class Registry:
         return {"deployment": self.data["deployment"], "image": image, "template_version": VERSION}
 
     def register_quota_storage(self, bindings, readiness_seconds=None, *, manifest=None, phase=None):
+        if self.data and "dev9001" in self.data:
+            raise Problem("9001 requires its registered direct storage")
         if self.data and self.data.get("format") == 3 and manifest is not None:
             self.check_format(allow_unclaimed=True)
         else:
@@ -728,7 +797,7 @@ class Registry:
 
     def register_direct(self, manifest, readiness_seconds=None, *, reattach=False):
         self.check_format()
-        if self.data["format"] not in (5, 6, 7) or self.capacity_station_slots() != 20:
+        if self.data["format"] not in (5, 6, 7) or ("dev9001" not in self.data and self.capacity_station_slots() != 20):
             raise Problem("Direct registration requires the isolated twenty-owner capacity station")
         if reattach and self.data["format"] != 7:
             raise Problem("Direct reattachment requires an already registered direct candidate")
@@ -807,6 +876,8 @@ class Registry:
 
     def workspace(self, env, user, create=False):
         self.check_format()
+        if env == DEV9001 and "dev9001" not in self.data:
+            raise Problem("9001 requires an explicitly registered direct workspace")
         if "candidate_owners" in self.data:
             if self.data["format"] == 6 or env + "/" + user not in self.quota_keys():
                 raise Problem("Deployment workspace requires its registered account and quota volume")
@@ -834,7 +905,7 @@ class Registry:
         seen_roles = set()
         for line in output.splitlines():
             role, workspace = line.split("|")
-            if role == "volume-check":  # Nonresident --rm helper, capped at 96 MiB.
+            if role == "volume-check":  # Nonresident volume probes, capped at 96 MiB.
                 continue
             if (role not in {"backend", "fixture"} or not re.fullmatch(r"[0-9a-f]{32}", workspace)
                     or (workspace, role) in seen_roles):
@@ -1006,7 +1077,12 @@ class Workspace:
             result["pid"] = int(pid)
         return result
 
-    def inspect_resident_pair(self):
+    def dev9001_twenty(self):
+        return (self.env == DEV9001 and self.direct is not None and self.registry.data["format"] == 7
+                and self.registry.capacity_station_slots() == 20)
+
+    @_ensure_phase("inspect")
+    def inspect_resident_pair(self, *, allow_absent=False):
         # One typed snapshot per named container. Avoid fetching or logging unrelated
         # inspect fields such as the application environment or health probe output.
         fields = {"name": "Name", "labels": "Config.Labels", "id": "Id", "state": "State.Status",
@@ -1016,13 +1092,25 @@ class Workspace:
         parts = ['"' + key + '":{{json .' + attr + '}}' for key, attr in fields.items()]
         # Docker omits this key on the network companion, which has no healthcheck.
         parts.append('"health":{{json (index .Config "Healthcheck")}}')
-        # Only variable names are needed to enforce the original BUN_JSC_ restriction.
-        parts.append('"env": [{{range .Config.Env}}{{json (index (split . "=") 0)}},{{end}}null]')
+        # Retain names for BUN_JSC_ checks. For the 9001 overlay report each
+        # exact config match or a fixed invalid marker, never arbitrary values.
+        name = '{{json (index (split . "=") 0)}}'
+        if self.env == DEV9001:
+            name = ('{{if eq (index (split . "=") 0) "OPENSCIENCE_CONFIG"}}'
+                    '{{if eq . "OPENSCIENCE_CONFIG=/m3-code/config.json"}}'
+                    '"OPENSCIENCE_CONFIG=/m3-code/config.json"{{else}}"OPENSCIENCE_CONFIG="{{end}}'
+                    '{{else}}' + name + '{{end}}')
+        parts.append('"env": [{{range .Config.Env}}' + name + ',{{end}}null]')
         fmt = "{" + ",".join(parts) + "}"
-        output = docker("container", "inspect", "--format", fmt, self.backend, self.fixture, timeout=5)
+        output = docker("container", "inspect", "--format", fmt, self.backend, self.fixture,
+                        timeout=5, missing=allow_absent)
+        if allow_absent and output is None:
+            return None
         rows = [json.loads(line) for line in output.splitlines()]
         if len(rows) != 2 or {row["name"] for row in rows} != {"/" + self.backend, "/" + self.fixture}:
             raise Problem("Resident inspection returned a different container pair")
+        if allow_absent and any(row["state"] != "running" for row in rows):
+            return None
         by_name = {row["name"]: row for row in rows}
         pair = []
         for role, name in (("backend", self.backend), ("fixture", self.fixture)):
@@ -1034,6 +1122,11 @@ class Workspace:
                                                 row["image"], row["pid"]))
         if pair[0]["id"] == pair[1]["id"]:
             raise Problem("Expected distinct backend and fixture")
+        if self.dev9001_twenty() and _assistant_rehearsal():
+            pid = by_name["/" + self.fixture]["pid"]
+            if type(pid) is not int or pid <= 0:
+                raise Problem("Missing resident relay process identity")
+            pair[1]["relay_pid"] = pid
         starts = tuple(by_name["/" + name]["started"] for name in (self.backend, self.fixture))
         return pair[0], pair[1], starts, {row["id"]: row for row in rows}
 
@@ -1059,6 +1152,7 @@ class Workspace:
             return f"type=bind,src={self.quota_binding['mount']}/workspace,dst={destination},bind-propagation=rprivate"
         return f"type=volume,src={self.volume},dst={destination},volume-nocopy"
 
+    @_ensure_phase("quota")
     def quota_status(self):
         if self.direct:
             return pilot_module("quota_direct").attest(self.direct, self.quota_binding, docker,
@@ -1068,6 +1162,7 @@ class Workspace:
             return nfs.attest(self.nfs, self.quota_binding, docker, owner=self.registry.data["native_claim"])
         return inspect_quota_volume(self.quota_binding)
 
+    @_ensure_phase("mount")
     def verify_live_quota_mount(self, backend):
         # Docker inspect retains the old source string even if a filesystem was replaced at that path.
         if backend and backend["state"] == "running":
@@ -1102,7 +1197,16 @@ class Workspace:
         return self.driver_free_mib(anonymous=bool(self.quota_binding) or not exists, ten_cold_disks=ten_cold_disks)
 
     def driver_free_mib(self, *, anonymous=True, ten_cold_disks=False):
-        value = self.helper(VOLUME_FREE_MIB, anonymous=anonymous)
+        receipt = os.environ.get("DEV9001_CHAIN_FREE_PROBE")
+        if (receipt is not None and anonymous and self.env == DEV9001 and self.direct
+                and self.registry.capacity_station_slots() == 20 and assistant_root(self.registry)):
+            if (not re.fullmatch(r"/tmp/d9\.[a-z0-9_]{8}/edge/workspaces", str(self.registry.root))
+                    or not self.registry.locks or not self.registry.locks.lifecycle_held):
+                raise ValueError("The anonymous probe requires a locked disposable station")
+            value = pilot_module("dev9001_free_probe").sample(
+                docker, PYTHON, PREFIX, self.deployment, receipt, self.identity, VOLUME_FREE_MIB)
+        else:
+            value = self.helper(VOLUME_FREE_MIB, anonymous=anonymous)
         if not value.isascii() or not value.isdecimal():
             raise ValueError("Docker local volume probe returned invalid available MiB")
         if self.registry.data.get("candidate_owners"):
@@ -1124,6 +1228,7 @@ class Workspace:
             if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise Problem("Stored synthetic model template differs from its registered version")
 
+    @_ensure_phase("mount")
     def verify_nfs_client(self):
         provider = pilot_module("quota_nfs" if self.nfs else "quota_direct")
         self.helper(provider.CLIENT_CHECK, *provider.client_args(self.nfs or self.direct, self.quota_binding, "/data"))
@@ -1165,6 +1270,8 @@ class Workspace:
         return path
 
     def m3_root(self):
+        if self.env == DEV9001:
+            return assistant_root(self.registry)
         root = os.environ.get("OPENSCIENCE_M3_OVERLAY")
         if not root or self.env + "/" + self.user not in self.registry.quota_keys():
             return None
@@ -1176,7 +1283,12 @@ class Workspace:
         base = self.m3_root()
         if base is None:
             return quota_files, {}
-        code = base / "code"
+        if self.env == DEV9001:
+            assistant = pilot_module("dev9001_assistant")
+            code = assistant.code_path(self.registry)
+            peer = assistant.peer(base, self.row["id"])
+        else:
+            code, peer = base / "code", base / self.row["id"]
         # Already running November stacks used an overlay with no image marker.
         marker = code / "workspace-image"
         original = "sha256:91c29f44773ef3e82ba7cdbd1a457cc5c0d7065975d4918ae47e21a3e6332859"
@@ -1187,7 +1299,7 @@ class Workspace:
             raise Problem("Scoped workspace overlay belongs to another image; restart the matching stack")
         backend_overlay = {
             "/m3-code": code,
-            "/m3-peer": base / self.row["id"],
+            "/m3-peer": peer,
             "/app/backend/cli/src/session/prompt.ts": code / "prompt.ts",
             "/app/backend/cli/src/server/server.ts": code / "server.ts",
         }
@@ -1204,7 +1316,7 @@ class Workspace:
         if backend_overlay.keys() & quota_files.keys():
             raise Problem("The development overlays claim the same backend mount")
         backend_overlay.update(quota_files)
-        return backend_overlay, {"/m3-model.py": code / "model.py"}
+        return backend_overlay, {} if self.env == DEV9001 else {"/m3-model.py": code / "model.py"}
 
     def retire_generation(self, *, residual=False):
         """Retire this workspace's tool authorization, and only its own.
@@ -1225,6 +1337,8 @@ class Workspace:
         if marker.is_symlink():
             raise Problem("Unexpected tool authorization marker")
         try:
+            if self.env == DEV9001:
+                pilot_module("dev9001_assistant").checked(marker, stat.S_IFREG, 0o444)
             recorded = marker.read_bytes()
         except FileNotFoundError:
             recorded = None
@@ -1238,6 +1352,8 @@ class Workspace:
                 owned.append(self.row["authorization_digest"].encode("ascii"))
             if any(hmac.compare_digest(recorded, digest) for digest in owned):
                 marker.unlink(missing_ok=True)
+            elif self.env == DEV9001:
+                raise Problem("Cannot replace another workspace generation's authorization")
             elif residual and not owned:
                 raise Problem("Cannot confirm that this workspace's tool authorization is retired: its token is "
                               "missing and no digest was recorded; check the authorization marker first")
@@ -1267,7 +1383,9 @@ class Workspace:
         return [part for target, source in bindings.items()
                 for part in ("--mount", self.bind(source, target))]
 
-    def create_fixture(self):
+    def create_fixture(self, *, create_only=False):
+        if self.env == DEV9001 and (base := self.m3_root()):
+            pilot_module("dev9001_assistant").peer(base, self.row["id"], listening=True)
         self.runtime.mkdir(mode=0o700, exist_ok=True)
         for path in (self.secret_dir, self.control):
             path.mkdir(mode=0o755, exist_ok=True)
@@ -1280,15 +1398,24 @@ class Workspace:
         transport.chmod(0o733)  # Only accessible through the deployment owner's private runtime directory.
         backend_overlay, fixture_overlay = self.m3_overlay()
 
-        fixture_id = docker("run", "-d", *RUNTIME, *self.label_flags("fixture"), "--name", self.fixture,
+        command = ["python", "-B", "/m3-model.py" if fixture_overlay else "/m2-loopback.py"]
+        model = ["--mount", self.bind(self.registry.root / "fixture.py", "/fixture.py")]
+        if self.env == DEV9001:
+            command, model = DEV9001_RELAY, []
+        action = ("create",) if create_only else ("run", "-d")
+        fixture_id = docker(*action, *RUNTIME, *self.label_flags("fixture"), "--name", self.fixture,
                             "--network", "none", "--user", "65534:65534", "--memory", f"{FIXTURE_MEMORY_MIB}m",
                             "--memory-swap", f"{FIXTURE_MEMORY_MIB}m",
-                            "--cpus", "0.5", "--pids-limit", "32", "--mount", secret, "--mount",
-                            self.bind(self.registry.root / "fixture.py", "/fixture.py"), "--mount",
+                            "--cpus", "0.5", "--pids-limit", "32", "--mount", secret, *model, "--mount",
                             self.bind(self.transport_program(), "/m2-loopback.py"), "--mount",
-                            f"type=bind,src={transport},dst=/m2-transport", *self.overlay_flags(fixture_overlay), PYTHON,
-                            "python", "-B", "/m3-model.py" if fixture_overlay else "/m2-loopback.py")
-        return fixture_id, backend_overlay, bool(fixture_overlay)
+                            f"type=bind,src={transport},dst=/m2-transport", *self.overlay_flags(fixture_overlay), PYTHON, *command)
+        model_overlay = "/m3-code" in backend_overlay if self.env == DEV9001 else bool(fixture_overlay)
+        return fixture_id, backend_overlay, model_overlay
+
+    def config_file(self, overlay):
+        if self.env == DEV9001 and "/m3-code" in overlay:
+            return overlay["/m3-code"] / "config.json"
+        return self.registry.root / "config.json"
 
     def create_backend(self, fixture_id, backend_overlay, model_overlay):
         memory = f"{self.registry.backend_memory_mib()}m"
@@ -1308,7 +1435,7 @@ class Workspace:
                       "--cpus", "1", "--pids-limit", "256", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777",
                       "--mount", self.data_mount(MOUNT),
                       "--mount", self.bind(self.secret_dir, TOKEN_DIR), "--mount", self.bind(self.control, CONTROL),
-                      "--mount", self.bind(self.registry.root / "config.json", "/m1-config.json"), *self.overlay_flags(backend_overlay), *env,
+                      "--mount", self.bind(self.config_file(backend_overlay), "/m1-config.json"), *self.overlay_flags(backend_overlay), *env,
                       self.registry.data["image"], *self.backend_command())
 
     def create_pair(self):
@@ -1319,22 +1446,30 @@ class Workspace:
         if self.quota_binding:
             self.verify_live_quota_mount(backend)
 
+    @_ensure_phase("layout")
     def verify_pair_layout(self, backend, fixture, *, require_current=True, inspected=None):
         def info(container):
             verify_runtime = self.quota_binding and container is backend and require_current
+            verify_relay = self.env == DEV9001 and container is fixture
             if inspected is not None:
                 row = inspected[container["id"]]
                 mounts, network, user, ports = row["mounts"], row["network"], row["user"], row["ports"]
                 cmd, env, health = row["cmd"], row["env"], row["health"]
             else:
                 fmt = "{{json .Mounts}}\n{{.HostConfig.NetworkMode}}\n{{.Config.User}}\n{{json .HostConfig.PortBindings}}"
-                if verify_runtime:
+                if verify_runtime or verify_relay:
                     fmt += "\n{{json .Config.Cmd}}\n{{json .Config.Env}}\n{{json .Config.Healthcheck}}"
                 output = docker("container", "inspect", "--format", fmt, container["id"])
                 raw_mounts, network, user, raw_ports, *extra = output.splitlines()
                 mounts, ports = json.loads(raw_mounts), json.loads(raw_ports)
-                if verify_runtime:
+                if verify_runtime or verify_relay:
                     cmd, env, health = map(json.loads, extra)
+            if verify_relay and cmd != DEV9001_RELAY:
+                raise Problem("Expected the dedicated 9001 relay without a synthetic model")
+            if verify_runtime and self.env == DEV9001 and self.m3_root():
+                if [item for item in env if item.startswith("OPENSCIENCE_CONFIG=")] != [
+                        "OPENSCIENCE_CONFIG=/m3-code/config.json"]:
+                    raise Problem("The 9001 assistant must use its private model configuration")
             if verify_runtime and (cmd != self.backend_command() or any(item.startswith("BUN_JSC_") for item in env)
                                    or not health or health.get("Test") != ["CMD-SHELL", QUOTA_HEALTH_CMD]):
                 raise Problem("Quota backend runtime settings changed; recycle this workspace and ensure it again")
@@ -1346,8 +1481,11 @@ class Workspace:
             raise Problem("Workspace network namespace, user or port bindings differ from the M1 template")
         backend_overlay, fixture_overlay = self.m3_overlay()
         fixture_template = {TOKEN_DIR, "/fixture.py", "/m2-loopback.py", "/m2-transport", *fixture_overlay}
+        allowed = ({TOKEN_DIR, "/fixture.py"}, fixture_template)
+        if self.env == DEV9001:
+            allowed = ({TOKEN_DIR, "/m2-loopback.py", "/m2-transport"},)
         if (set(mounts) != {MOUNT, TOKEN_DIR, CONTROL, "/m1-config.json", *backend_overlay}
-                or set(fm) not in ({TOKEN_DIR, "/fixture.py"}, fixture_template)
+                or set(fm) not in allowed
                 or not mounts[MOUNT]["RW"]):
             raise Problem("Workspace private mounts differ from the M1 template")
         data = mounts[MOUNT]
@@ -1359,8 +1497,10 @@ class Workspace:
         elif data.get("Type") != "volume" or data.get("Name") != self.volume:
             raise Problem("Workspace data volume differs from the M1 template")
         bindings = [(mounts[TOKEN_DIR], self.secret_dir), (mounts[CONTROL], self.control),
-                    (mounts["/m1-config.json"], self.registry.root / "config.json"),
-                    (fm[TOKEN_DIR], self.secret_dir), (fm["/fixture.py"], self.registry.root / "fixture.py")]
+                    (mounts["/m1-config.json"], self.config_file(backend_overlay)),
+                    (fm[TOKEN_DIR], self.secret_dir)]
+        if "/fixture.py" in fm:
+            bindings.append((fm["/fixture.py"], self.registry.root / "fixture.py"))
         bindings.extend((mounts[dst], src) for dst, src in backend_overlay.items())
         bindings.extend((fm[dst], src) for dst, src in fixture_overlay.items())
         if "/m2-transport" in fm:
@@ -1371,8 +1511,68 @@ class Workspace:
         if any(m["Type"] != "bind" or m["RW"] or m["Source"] != str(path) for m, path in bindings):
             raise Problem("Unexpected private template or secret binding")
 
+    def _credential(self):
+        token = self.secret_dir / "token"
+        if token.is_symlink() or not token.is_file():
+            raise Problem("Missing private 9001 workspace credential")
+        raw = token.read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{64}", raw):
+            raise Problem("Invalid private 9001 workspace credential")
+        digest = hashlib.sha256(raw).hexdigest()
+        if base := self.m3_root():
+            pilot_module("dev9001_assistant").verify_grant(base, self.user, self.row, digest)
+        return raw, digest
+
+    def _relay_ready(self, pid):
+        """Probe the same loopback endpoints via the verified running companion."""
+        import http.client
+        import socket
+        import struct
+
+        # Only a resident pair carries the PID from the fresh Docker snapshot.
+        # The caller has verified the pinned command, mounts, shared network
+        # namespace and live quota. Authenticate each Unix peer before sending
+        # anything. Never let http.client reconnect to a host TCP port.
+        raw, _ = self._credential()
+        for path, key in (("/global/health", "healthy"), ("/project/current", "id")):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                stream.settimeout(2)
+                try:
+                    stream.connect(str(self.runtime / "transport/api"))
+                except OSError:
+                    return False
+                peer = stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                if struct.unpack("3i", peer) != (pid, 65534, 65534):
+                    raise Problem("Unexpected 9001 workspace relay identity")
+                conn = http.client.HTTPConnection("127.0.0.1", 4096, timeout=2)
+                conn.auto_open = False
+                conn.sock = stream
+                try:
+                    conn.request("GET", path, headers={"Authorization": b"Bearer " + raw, "Connection": "close"})
+                    with conn.getresponse() as response:
+                        if response.status in (401, 403):
+                            raise Problem("Private 9001 workspace readiness denied")
+                        if response.status != 200:
+                            return False
+                        payload = response.read(1024 * 1024 + 1)
+                        if len(payload) > 1024 * 1024 or response.length:
+                            return False
+                        data = json.loads(payload)
+                        if not isinstance(data, dict) or not data.get(key):
+                            return False
+                except (OSError, http.client.HTTPException, ValueError):
+                    return False
+                finally:
+                    conn.close()
+        return True
+
+    @_ensure_phase("ready")
     def ready(self, fixture, backend):
         seconds = self.registry.readiness_seconds()
+        # A slow or unavailable relay must still pass the original bounded
+        # fixture probe. An identity conflict fails without a fallback.
+        if "relay_pid" in fixture and self._relay_ready(fixture["relay_pid"]):
+            return
         try:
             docker("exec", fixture["id"], "python", "-Bc", READY, str(seconds),
                    timeout=seconds + (15 if self.quota_binding else 5))
@@ -1412,12 +1612,18 @@ class Workspace:
                     state=backend["state"] if backend else state, container_id=backend["id"] if backend else None)
 
     def state(self, reason=None):
-        backend = self.resource("backend")
-        result = self.container_state(backend)
+        with _ensure_phase("readback"):
+            backend = self.resource("backend")
+            result = self.container_state(backend)
         if self.quota_binding:
             result.update(storage_backend=NFS_BACKEND if self.nfs else DIRECT_BACKEND if self.direct else QUOTA_BACKEND,
                           quota=self.quota_status())
             self.verify_live_quota_mount(backend)
+        if self.env == DEV9001 and result["state"] == "running":
+            # Inside the owner's lifecycle lock, bind the handoff to exactly this
+            # credential, including restarts that rotate it without a new pair.
+            with _ensure_phase("grant"):
+                result["token_sha256"] = self._credential()[1]
         if reason:
             result["reason"] = reason
         return result
@@ -1443,13 +1649,32 @@ class Workspace:
         return True
 
     def ensure(self, *, unlocked_readiness=False):
+        if self.env == DEV9001 and (base := self.m3_root()):
+            pilot_module("dev9001_assistant").peer(base, self.row["id"], listening=True)
         if unlocked_readiness and not (self.registry.locks and self.registry.locks.lifecycle_held):
             raise Problem("An unlocked readiness probe requires the lifecycle lock")
         self.verify_template_files()
-        backend, fixture = self.resource("backend"), self.resource("fixture")
+        if unlocked_readiness and self.dev9001_twenty() and self.row["generation"] > 0:
+            # Docker inspect is read-only. Protect this owner from reclaim and
+            # keep its command lock, without serializing all 20 Docker clients.
+            # Refresh the registry even on a miss: another owner's admission
+            # may have changed it while the lifecycle lock was released.
+            with self.owner_probe():
+                snapshot = self.inspect_resident_pair(allow_absent=True)
+            return self.reload_generation()._ensure_pair(snapshot, unlocked_readiness)
+        return self._ensure_pair(None, unlocked_readiness)
+
+    def _ensure_pair(self, snapshot, unlocked_readiness):
+        if snapshot is None:
+            # A missing or stopped companion needs the ordinary per-role
+            # inspection and recovery path. Never infer both roles are absent.
+            backend, fixture = self.resource("backend"), self.resource("fixture")
+            inspected = None
+        else:
+            backend, fixture, _, inspected = snapshot
         abandoned = self.pending_removal(backend, fixture)
         if backend and fixture and backend["state"] == fixture["state"] == "running" and not abandoned:
-            self.verify_pair_layout(backend, fixture)
+            self.verify_pair_layout(backend, fixture, inspected=inspected)
 
             def attest():
                 if self.direct:
@@ -1558,17 +1783,27 @@ class Workspace:
         launch = None
         try:
             if reserve_with_fixture:
-                # The census charges this real companion at the full pair budget.
-                # Its immutable ID also pins the new backend's network namespace.
-                fixture_id, overlay, model = self.create_fixture()
+                # The census (docker ps -a) charges even a created companion
+                # at the full pair budget. Keep creation and identity validation
+                # under lifecycle, then start this exact ID under the owner probe.
+                deferred = unlocked_readiness and self.dev9001_twenty()
+                fixture_id, overlay, model = (self.create_fixture(create_only=True) if deferred
+                                               else self.create_fixture())
                 created["fixture"] = {"id": fixture_id}
                 fixture = self.resource("fixture")
-                if not fixture or fixture["id"] != fixture_id or fixture["state"] != "running":
+                expected = "created" if deferred else "running"
+                if not fixture or fixture["id"] != fixture_id or fixture["state"] != expected:
                     raise Problem("The admitted workspace companion could not be verified")
                 created["fixture"] = fixture
                 backend = None
 
                 def launch():
+                    if deferred:
+                        docker("start", fixture_id)
+                        running = self.resource("fixture")
+                        if not running or running["id"] != fixture_id or running["state"] != "running":
+                            raise Problem("The reserved workspace companion did not start as expected")
+                        fixture.update(running)
                     identifier = self.create_backend(fixture_id, overlay, model)
                     created["backend"] = {"id": identifier}
                     backend = self.resource("backend")
@@ -1617,6 +1852,7 @@ class Workspace:
         with self.owner_probe(reacquire=False):
             return self.state(*args)
 
+    @_ensure_phase("reload")
     def reload_generation(self):
         current = Registry(self.registry.root, self.registry.locks).workspace(self.env, self.user)
         if (current.row["id"], current.row["generation"]) != (self.row["id"], self.row["generation"]):
@@ -1746,6 +1982,8 @@ class Workspace:
         """
         root = self.m3_root()
         expected = {} if root is None else {"backend": root / "code", "fixture": root / "code" / "model.py"}
+        if root and self.env == DEV9001:
+            expected = {"backend": self.registry.root / "assistant-code"}
         mounted = False
         for role, item in (("backend", backend), ("fixture", fixture)):
             if not item:
@@ -2132,7 +2370,8 @@ class RegistryLocks:
             yield
         finally:
             if self.released and reacquire:
-                fcntl.flock(self.serial, fcntl.LOCK_EX)
+                with _ensure_phase("lock"):
+                    fcntl.flock(self.serial, fcntl.LOCK_EX)
                 self.released = False
 
 
@@ -2201,8 +2440,18 @@ def execute(args):
     selected = None
     if args.command in LIFECYCLE_OPERATIONS and hasattr(args, "user_id"):
         selected = (args.environment, args.user_id)
+    rehearsal = args.command == "ensure" and args.environment == DEV9001 and _assistant_rehearsal()
+    if rehearsal:
+        started = time.monotonic_ns()
+        # Each request has its own manager process. Compile the modules before
+        # competing for lifecycle, never cache registry or attestation results.
+        for module in ("dev9001_registry", "quota_nfs", "quota_direct", "dev9001_assistant", "quota_web_files"):
+            pilot_module(module)
+        locking = time.monotonic_ns()
     with locked_registry(args.state_dir, args.command == "init", operation=args.command,
                          workspace=selected) as registry:
+        if rehearsal:
+            locked = time.monotonic_ns()
         if args.command == "init":
             output = registry.initialize(args)
         elif args.command == "list":
@@ -2235,7 +2484,20 @@ def execute(args):
                 raise Problem("Register the candidate disk watermark before preparing or attaching workspaces")
             project = registry.workspace(args.environment, args.user_id, create=args.command == "ensure")
             if args.command == "ensure":
-                output = project.ensure(unlocked_readiness=True)
+                if rehearsal and project.dev9001_twenty():
+                    spans = dict.fromkeys(_ENSURE_PHASES, 0)
+                    spans["lock"] = locked - locking  # Includes reading the initial registry under lock.
+                    token = _ENSURE_NS.set(spans)
+                    try:
+                        output = project.ensure(unlocked_readiness=True)
+                    finally:
+                        _ENSURE_NS.reset(token)
+                    elapsed = time.monotonic_ns() - started
+                    spans["other"] = elapsed - sum(spans.values())
+                    spans["total"] = elapsed
+                    output["ensure_ms"] = {k: round(ns / 1e6, 3) for k, ns in spans.items()}
+                else:
+                    output = project.ensure(unlocked_readiness=True)
             elif args.command == "check-write":
                 result = registry.check_disk_admission()
                 output = {"write_allowed": result["write_allowed"], "configured": result["configured"]}
@@ -2257,6 +2519,7 @@ def main():
     init = commands.add_parser("init", help="Initialize the development template or a registered deployment candidate")
     init.add_argument("--image", required=True)
     init.add_argument("--candidate-owners", type=Path, help="Private deploy-m6 storage identity file")
+    init.add_argument("--dev9001-plan", type=Path, help="Private 9001 direct-storage plan, paired with --candidate-members")
     init.add_argument("--candidate-members", type=Path, help="Matching private platform member registration")
     init.add_argument("--max-active", type=int, default=2)
     init.add_argument("--memory-profile", choices=["interactive"],
@@ -2276,7 +2539,7 @@ def main():
     nfs.add_argument("--phase", required=True, choices=("src", "dst"))
     nfs.add_argument("--bindings", type=Path, required=True)
     nfs.add_argument("--readiness-seconds", type=int)
-    direct = commands.add_parser("register-quota-direct", help="Attach the twenty-owner station's dedicated host ext4 mounts")
+    direct = commands.add_parser("register-quota-direct", help="Attach the registered candidate's dedicated host ext4 mounts")
     direct.add_argument("--manifest", type=Path, required=True)
     direct.add_argument("--readiness-seconds", type=int)
     direct.add_argument("--reattach", action="store_true", help="Rebind cold loop mounts after a verified holder restart")

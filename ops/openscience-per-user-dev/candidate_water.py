@@ -1,4 +1,4 @@
-"""Sample the deploy-m6 host backing filesystem and lease the guest quota gates."""
+"""Sample the registered backing filesystem and lease the workspace quota gates."""
 
 import fcntl
 import hashlib
@@ -30,10 +30,30 @@ class CandidatePool:
         self.claim = registry.data["native_claim"]
         self.direct = registry.data.get("direct_storage")
         self.control = registry.root / "host-watermark"
+        self.environment = "deploy-m6"
+        self.receiver = None
+        if "dev9001" in registry.data:
+            from dev9001_registry import watermark
+            from oncall_receiver import dev9001_target
+
+            self.environment = "dev-9001"
+            self.receiver = dev9001_target(registry.root, registry.data)
+            if policy != watermark(registry.data["dev9001"]) or set(self.keys) != set(self.direct):
+                raise ValueError("The dev-9001 disk policy or workspace set changed")
+        elif any(owner.get("environment") == "dev-9001" for owner in registry.data.get("candidate_owners", {}).values()):
+            raise ValueError("Missing dev-9001 registry profile")
+
+    def check_receiver(self):
+        if self.receiver is not None:
+            previous = water_monitor.previous_observation(self.control, self.monitor_policy, replay=False)
+            water_monitor.water_alerts.require_dev9001(
+                self.control, self.receiver, latest=previous.get("sequence", 0)
+            )
+            return previous.get("sequence", 0)
 
     @property
     def monitor_policy(self):
-        return dict(self.policy, claim=self.claim, environment="deploy-m6")
+        return dict(self.policy, claim=self.claim, environment=self.environment)
 
     def space(self):
         # The kernel's mount ID, the by-UUID block device and all open image
@@ -95,6 +115,11 @@ class CandidatePool:
 
             endpoint = self.direct[self.keys[0]]
             reply = request(endpoint["socket"], endpoint["claim"], action)
+            if (self.environment == "dev-9001" and action != "block"
+                    and (reply.get("watchdog_active") is not True
+                         or reply["space"]["filesystem_uuid"] != self.policy["filesystem_uuid"]
+                         or reply["space"]["filesystem_type"] != "ext4")):
+                raise ValueError("Dev-9001 disk or independent watchdog unavailable")
             if any(reply.get(k) != self.claim[k] for k in ("deployment", "registry_sha256")):
                 raise ValueError("The direct quota guard is bound to a different registry")
             for role, key in zip(sorted(self.claim["filesystem_uuids"]), self.keys, strict=True):
@@ -177,6 +202,12 @@ def configure(registry, policy, alert_socket):
     if current and current["filesystem_uuid"] != policy["filesystem_uuid"]:
         raise ValueError("Different host filesystem is already registered")
     pool = CandidatePool(registry, policy)
+    if pool.receiver is not None:
+        from oncall_receiver import confirm_dev9001
+
+        if alert_socket != pool.receiver["socket"]:
+            raise ValueError("A dedicated dev-9001 alert socket is required")
+        confirm_dev9001(registry.root, pool.receiver)
     if not polling(registry.root):
         raise ValueError(
             "Start the updated candidate supervisor before registering the host monitor"
@@ -190,7 +221,9 @@ def configure(registry, policy, alert_socket):
                 alert_socket,
                 policy["filesystem_uuid"],
                 deployment=pool.claim["deployment"],
+                **({"environment": pool.environment} if pool.receiver is not None else {}),
             )
+        pool.check_receiver()
         ready = pool.control / "installed.json"
         # A rebind may have saved the policy before removing the old proof.
         # Explicit configuration must recover that interrupted installation.
@@ -223,6 +256,8 @@ def observe(pool):
 
 def installation_record(pool):
     record = dict(claim=pool.claim, filesystem_uuid=pool.policy["filesystem_uuid"])
+    if pool.receiver is not None:
+        record["environment"] = pool.environment
     if pool.direct:
         endpoints = [pool.direct[key] for key in pool.keys]
         revisions = {ep.get("guard_revision", 1) for ep in endpoints}
@@ -260,6 +295,7 @@ def installation_failure(pool):
 def readable_resident(registry):
     """Check the last kernel confirmation for an existing read route. Never grants allocation."""
     pool = CandidatePool(registry, registry.data["disk_watermark"])
+    pool.check_receiver()
     if not polling(registry.root) or not installation_matches(pool):
         return False
     current = water_monitor.previous_observation(pool.control, pool.monitor_policy, replay=False)
@@ -282,6 +318,7 @@ def readable_resident(registry):
 
 def command(registry, action, policy, *, on_normal=None, since=None):
     pool = CandidatePool(registry, policy)
+    confirmed = pool.check_receiver()
     if action == "sample":
         origin = since if since is not None else confirmation_origin(registry.root)
     with water_monitor.locked(pool.control):
@@ -300,6 +337,9 @@ def command(registry, action, policy, *, on_normal=None, since=None):
         if result is None:
             confirmation = overlapping_confirmation(pool, origin)
             result = confirmation[0] if confirmation else observe(pool)
+        if confirmed is not None and result["write_allowed"] and result["sequence"] != confirmed:
+            # A newly published recovery must reach this inbox before handoff.
+            pool.check_receiver()
         if on_normal is not None and result["write_allowed"]:
             # Nonblocking handoff while the just-verified kernel decision is
             # still protected against another observer publishing low water.
@@ -333,7 +373,7 @@ def report_stale(control):
         # unreadable. Replay a committed transition whose spool write failed, even
         # if the monitor is already unavailable or its last reading is still fresh.
         receiver = water_monitor.read(control / "receiver.json")
-        policy = dict(environment="deploy-m6", claim={"deployment": receiver["deployment"]},
+        policy = dict(environment=receiver.get("environment", "deploy-m6"), claim={"deployment": receiver["deployment"]},
                       filesystem_uuid=receiver["filesystem_uuid"])
         state = water_monitor.previous_observation(control, policy)
         if not state or state["state"] == "unavailable":
@@ -350,9 +390,28 @@ def report_stale(control):
 
 
 def relay(registry_root, stop):
+    # Bind the relay independently of the mutable spool. The supervisor can
+    # start before registration. Delivery waits for receiver.json.
+    target = None
+    try:
+        registry = water_monitor.read(registry_root / "registry.json")
+    except (OSError, ValueError):
+        # Legacy stations can drain the durable spool while the registry is
+        # unavailable. Never take that fallback on a dedicated 9001 data source.
+        registry = {}
+    if "dev9001" in registry:
+        from oncall_receiver import dev9001_target
+
+        if registry.get("format") == 6:
+            return  # Unbound placeholder. Registering direct storage requires a stopped supervisor.
+        target = dev9001_target(registry_root, registry)
+    elif (registry_root / "dev9001-source.json").exists() or any(
+        row.get("environment") == "dev-9001" for row in registry.get("candidate_owners", {}).values()
+    ):
+        raise ValueError("The dev-9001 relay requires its registered profile")
     water_monitor.water_alerts.serve(
         registry_root / "host-watermark", water_monitor.HISTORY,
-        water_monitor.CADENCE_SECONDS, stop=stop, check_health=report_stale,
+        water_monitor.CADENCE_SECONDS, stop=stop, check_health=report_stale, target=target,
     )
 
 
@@ -399,7 +458,7 @@ def overlapping_confirmation(pool, origin):
             origin.wall_clock <= published <= now and time.monotonic() < deadline
             and current["configured"] is True and current["reason"] is None
             and current["state"] == "normal" and current["write_allowed"] is True
-            and current["environment"] == "deploy-m6" and current["deployment"] == pool.claim["deployment"]
+            and current["environment"] == pool.environment and current["deployment"] == pool.claim["deployment"]
             and all(current[key] == value for key, value in pool.policy.items())
         ):
             return None
@@ -426,6 +485,7 @@ def overlapping_confirmation(pool, origin):
 def poll_sample(registry):
     registry.check_format()
     pool = CandidatePool(registry, registry.data["disk_watermark"])
+    pool.check_receiver()
     origin = confirmation_origin(registry.root)
     with water_monitor.locked(pool.control):
         if installation_failure(pool) is not None:
