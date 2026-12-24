@@ -190,6 +190,14 @@ async def serve(apps, sockets, stop):
                 server.should_exit = True
             signal_task.cancel()
             await asyncio.gather(signal_task, *tasks, return_exceptions=True)
+            # Uvicorn cancels requests after its grace period. Wait for their
+            # finally blocks to release admission before closing workers/pools.
+            pending = [request for server in servers for request in tuple(server.server_state.tasks)]
+            for request in pending:
+                if not request.cancelling():
+                    request.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
         for task in tasks:
             task.result()
         if not stop.is_set():

@@ -180,3 +180,37 @@ async def test_two_real_unix_listeners_enter_and_exit_both_lifespans():
                 await asyncio.wait_for(task, timeout=5)
         assert not a.exists() and not b.exists()
     assert events == ["start-portal", "start-authority", "end-authority", "end-portal"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_finishes_cancelled_requests_before_releasing_workers(monkeypatch):
+    cleanup = asyncio.Event()
+    stop = asyncio.Event()
+    exits = []
+
+    @asynccontextmanager
+    async def lifetime(app):
+        yield
+        exits.append(cleanup.is_set())
+
+    async def request():
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0.02)
+            cleanup.set()
+
+    async def force_shutdown(self, sockets):
+        if sockets[0] == "platform":
+            pending = asyncio.create_task(request())
+            self.server_state.tasks.add(pending)
+            await asyncio.sleep(0)
+            pending.cancel()
+            stop.set()
+        else:
+            await stop.wait()
+
+    monkeypatch.setattr(server._Server, "serve", force_shutdown)
+    apps = [FastAPI(lifespan=lifetime) for _ in range(2)]
+    await asyncio.wait_for(server.serve(apps, ["platform", "authority"], stop), 2)
+    assert exits == [True, True]

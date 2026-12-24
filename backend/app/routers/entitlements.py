@@ -2,7 +2,7 @@
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from app.auth.context import current_owner_id
+from app.auth.context import current_identity, current_owner_id
 from app.services.entitlement_service import service_from_request, public_entitlement_error
 from app.usage_groups import UsageFilterError, module_groups, resolve_group_modules
 from task_usage import entitlements as core
@@ -94,4 +94,10 @@ def operation_result(request: Request, operation_id: UUID):
     if value.get("result_json") is None and value.get("result_ref") is None:
         raise HTTPException(410,detail={"code":"usage_result_unavailable",
             "message":"The operation receipt is retained; no recoverable result is available."})
+    # An operation can settle just before delivery is denied. Receipts may
+    # remain visible, but recovering a saved RF payload is another delivery.
+    if getattr(request.app.state, "dev9001_runtime", False) and value["module"] in {"predict", "query"}:
+        gate = getattr(request.app.state, "mixed_gate", None)
+        if gate is None or not gate.check_portal(current_identity()):
+            raise HTTPException(403, detail={"code": "workspace_denied"})
     return jsonable_encoder({"operation":_public(value),"result":value.get("result_json"),"result_ref":value.get("result_ref")})

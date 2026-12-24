@@ -1,5 +1,5 @@
 """Dedicated authority assembly and live checks, with no network or database access."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -274,7 +274,8 @@ async def test_runtime_requires_unix_listener_and_checks_cancellation(runtime, m
     app = module.create_runtime_authority(profile)
     authority = app.state.openscience_m3
     _, row = operation_row(profile, dict(smiles="*CO*", properties=[TG]))
-    monkeypatch.setattr(app.state.auth, "connection", lambda: nullcontext(Mock()))
+    conn = Mock()
+    monkeypatch.setattr(app.state.auth, "connection", lambda: nullcontext(conn))
     monkeypatch.setattr(authority, "lookup", Mock(return_value=(row, 2**40)))
     monkeypatch.setattr(authority, "live_handoff", Mock(return_value={"handoff_id": str(row["handoff_id"])}))
     body = dict(action="cancel", operation_token="x"*43, operation_id=str(row["operation_id"]),
@@ -294,6 +295,43 @@ async def test_runtime_requires_unix_listener_and_checks_cancellation(runtime, m
         wrong = {**body, "operation_id": str(uuid4())}
         assert (await client.post(m3.ISSUE, headers=headers, json=wrong)).status_code == 403
         gate.cancel_assistant.assert_not_called()
+        conn.execute.assert_not_called()
         assert (await client.post(m3.ISSUE, headers=headers, json=body)).json() == {"state": "cancelled"}
         gate.cancel_assistant.assert_called_once_with(
             Identity(row["owner_id"], str(row["login_id"]), str(row["operation_id"])))
+        isolation, gateway, native = conn.execute.call_args_list
+        assert "READ COMMITTED" in isolation.args[0]
+        assert "audience='capability-gateway'" in gateway.args[0]
+        assert gateway.args[1] == (m3.token_hash(body["operation_token"]), row["operation_id"])
+        assert "audience='nexpoly-native' AND used_at IS NULL" in native.args[0]
+        assert native.args[1] == (row["operation_id"],)
+
+
+@pytest.mark.asyncio
+async def test_running_prediction_keeps_grant_and_cancellation_waits_for_commit(runtime, monkeypatch):
+    module, profile = runtime
+    app = module.create_runtime_authority(profile)
+    actor = Identity(next(iter(profile.owners)), str(uuid4()), str(uuid4()))
+    monkeypatch.setattr(app.state.openscience_m3, "cancellation_identity", lambda _: actor)
+    conn = Mock()
+
+    @contextmanager
+    def lost_commit():
+        yield conn
+        raise HTTPException(503, "Commit not confirmed")
+
+    monkeypatch.setattr(app.state.auth, "connection", lost_commit)
+    gate = app.state.mixed_gate = SimpleNamespace(cancel_assistant=Mock(return_value=False))
+    body = dict(action="cancel", operation_token="x"*43, operation_id=actor.request_id,
+                agent_session="y"*43, agent_origin=AGENT)
+    headers = {"Authorization": "Bearer " + profile.router_key.decode()}
+
+    async def uds(scope, receive, send):
+        await app({**scope, "client": None, "server": None}, receive, send)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=uds), base_url=AGENT) as client:
+        assert (await client.post(m3.ISSUE, headers=headers, json=body)).status_code == 409
+        conn.execute.assert_not_called()
+        gate.cancel_assistant.return_value = True
+        assert (await client.post(m3.ISSUE, headers=headers, json=body)).status_code == 503
+        assert conn.execute.call_count == 3

@@ -337,7 +337,37 @@ class Delegations:
             if (row["tool"] != "predict_polymer_properties" or row["operation_id"] != body.operation_id
                     or str(row["handoff_id"]) != grant["handoff_id"]):
                 raise HTTPException(403, "Wrong prediction grant")
+            if self.runtime and row.get("response_status") is not None:
+                raise HTTPException(409, "Prediction not queued")
             return Identity(str(row["owner_id"]), str(row["login_id"]), str(body.operation_id))
+
+    def retire_prediction(self, body):
+        """Close both hops durably after the event loop accepted cancellation."""
+        with self.auth.connection() as conn:
+            # Exchange takes this same row lock before inserting a native
+            # delegation. If exchange wins, the next statement must see its
+            # commit. A single UPDATE of both audiences would miss that row.
+            conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            closed = conn.execute(
+                """
+                UPDATE openscience_m3.delegations
+                   SET used_at=coalesce(used_at,clock_timestamp()), response_status=409
+                 WHERE token_hash=%s AND operation_id=%s AND audience='capability-gateway'
+                   AND response_status IS NULL RETURNING operation_id
+                """,
+                (token_hash(body.operation_token), body.operation_id),
+            ).fetchone()
+            if not closed:
+                raise HTTPException(409, "Prediction not queued")
+            # A queued POST already consumed its token and keeps its own
+            # receipt. Only retire a token that has not reached claim yet.
+            conn.execute(
+                """
+                UPDATE openscience_m3.delegations SET used_at=clock_timestamp()
+                 WHERE operation_id=%s AND audience='nexpoly-native' AND used_at IS NULL
+                """,
+                (body.operation_id,),
+            )
 
     def context(self, body, service):
         with self.auth.connection() as conn:
@@ -603,6 +633,8 @@ def install(app, auth, agent, router_identity, gateway_secret, inspect_handoff, 
             gate = getattr(app.state, "mixed_gate", None)
             if gate is None or not gate.cancel_assistant(identity):
                 raise HTTPException(409, "Prediction not queued")
+            if runtime:
+                await anyio.to_thread.run_sync(authority.retire_prediction, body)
             return JSONResponse({"state": "cancelled"}, headers=PRIVATE)
     else:
         @app.post(ISSUE, dependencies=[Depends(router_identity)])
