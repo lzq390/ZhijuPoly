@@ -485,6 +485,32 @@ def test_local_tool_reference_resolves_only_the_current_explicit_input(n):
     assert other["tools"] == [tool]
 
 
+@pytest.mark.parametrize("protocol", ["chat.completions", "responses"])
+def test_short_tg_prompt_advertises_only_the_current_reference(protocol):
+    import json
+    from app.auth.openscience_m4_model import INSTRUCT_MODEL, prepare_model_request
+    from app.auth.openscience_m4_tools import PREDICT, prediction_call
+
+    structure = "*OC(=O)c1ccc(CC*)cc1"
+    prompt = f"Predict Tg for SMILES {structure}"
+    function = {"name": PREDICT, "parameters": {"type": "object"}}
+    messages = [{"role": "user", "content": prompt}]
+    if protocol == "responses":
+        body = {"model": INSTRUCT_MODEL, "input": messages, "tools": [{"type": "function", **function}]}
+    else:
+        body = {"model": INSTRUCT_MODEL, "messages": messages,
+                "tools": [{"type": "function", "function": function}]}
+    work, scope = prepare_model_request(body, protocol, INSTRUCT_MODEL, current_structure=True)
+    assert not work["force_function"] and work["messages"][-1]["content"] == prompt
+    offered = work["tools"][0]["function"]
+    assert "$current" in offered["description"] and structure not in json.dumps(offered)
+    args = {"smiles": structure, "properties": ["Glass transition temperature"]}
+    echoed = json.dumps({"name": PREDICT, "arguments": args})
+    assert prediction_call(echoed, scope=scope, current_structure=True) is None
+    resolved = prediction_call(echoed.replace(structure, "$current"), scope=scope, current_structure=True)
+    assert resolved["name"] == PREDICT and json.loads(resolved["arguments"]) == args
+
+
 @pytest.mark.parametrize("question", [
     "Predict Tg for *CC* and *CCC*.", "Predict Tg for this polymer.",
     "Predict Density for *CC*.", "Predict Tg for *CC* and $current.",

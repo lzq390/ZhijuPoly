@@ -209,7 +209,10 @@ def current_structure_tool(messages, scope):
         raise HTTPException(422, "Expected one explicit structure and property")
     function = {
         "name": PREDICT,
-        "description": "Predict the requested property for the single polymer in this user message.",
+        "description": (
+            "Predict the requested Tg for the submitted polymer. ALWAYS use the literal string $current "
+            "as smiles, even when the user supplied a SMILES."
+        ),
         "parameters": {
             "type": "object", "additionalProperties": False, "required": ["smiles", "properties"],
             "properties": {
