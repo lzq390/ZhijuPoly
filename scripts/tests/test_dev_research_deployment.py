@@ -37,6 +37,7 @@ class ResearchDeploymentTests(unittest.TestCase):
         return path
 
     def load(self, path, *, pmd="true", literature="true", registry="false", extra="", suffix=""):
+        suffix = suffix or 'printf "%s\\n" "$NEXPOLY_DEV_SCHEMA_TARGET" "${RESEARCH_BUILD_CONFIG_FILES[@]}"'
         harness = f'''
 set -euo pipefail
 NATIVE_COHORT_CONFIG_INPUT=""
@@ -48,7 +49,7 @@ NEXPOLY_DEV_RESEARCH_ENV_FILE="$1"
 {extra}
 {function("load_research_environment")}
 load_research_environment
-{suffix or 'printf "%s\\n" "$NEXPOLY_DEV_SCHEMA_TARGET" "${RESEARCH_BUILD_CONFIG_FILES[@]}"'}
+{suffix}
 '''
         return subprocess.run(["bash", "-c", harness, "research-test", str(path), pmd, literature, registry],
                               text=True, capture_output=True, timeout=10)
