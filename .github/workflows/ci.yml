@@ -544,9 +544,11 @@ jobs:
             scripts/tests/test_dev9001_business_nine_station.py \
             scripts/tests/test_dev9001_chain.py \
             scripts/tests/test_dev9001_chain_archive.py \
+            scripts/tests/test_dev9001_cutover.py \
             scripts/tests/test_dev9001_disk.py \
             scripts/tests/test_dev9001_dual_gate.py \
             scripts/tests/test_dev9001_free_probe.py \
+            scripts/tests/test_dev9001_gpu.py \
             scripts/tests/test_dev9001_joint_audit.py \
             scripts/tests/test_dev9001_joint_gate.py \
             scripts/tests/test_dev9001_mixed_audit.py \
@@ -558,9 +560,11 @@ jobs:
             scripts/tests/test_dev9001_scope.py \
             scripts/tests/test_dev9001_station_shutdown.py \
             scripts/tests/test_dev9001_water.py \
+            scripts/tests/test_dev9001_workspace.py \
             scripts/tests/test_build_dev9001_web.py \
             ops/openscience-per-user-dev/dev9001/test_authority_db.py \
             ops/openscience-per-user-dev/dev9001/test_close_access.py \
+            ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py \
             ops/openscience-per-user-dev/dev9001/test_runtime_db.py \
             ops/openscience-per-user-dev/dev9001/test_edge.py
           python - "$RUNNER_TEMP/dev9001.xml" <<'PY'
@@ -571,6 +575,13 @@ jobs:
                       "test_routing_and_forwarded_headers", "test_closed_and_rollback",
                       "test_closes_all_and_is_idempotent", "test_closed_handover_never_restarts_the_database",
                       "test_real_process_hard_limit_in_disposable_child",
+                      "test_closed_cutover_and_rollback_never_overlap_writers",
+                      "test_control_commit_retries_without_repeating_write",
+                      "test_native_gpu1_admissions_cannot_schedule_gpu0_or_mask_other_claims",
+                      "test_export_reuses_inode_and_publishes_only_verified_image",
+                      "test_restore_only_plain_bounded_tree",
+                      "test_rollback_legacy_session",
+                      "test_native_development_auth_checks_context_csrf_and_revocation",
                       "test_cpu_is_explicit_and_rejects_old_layout_digest_and_runtime_drift"}
           missing = required - {case.get("name") for case in cases}
           failed = [case.get("name") for case in cases if any(

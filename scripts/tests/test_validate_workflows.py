@@ -2378,7 +2378,11 @@ class Dev9001CoveragePolicyTests(unittest.TestCase):
         self.assertEqual(failures, [])
         for marker in (
             'DEV9001_DISPOSABLE_CI: "1"',
-            "test_eight_spawned_forests_and_reuse_after_cancel",
+            *policy.DEV9001_REQUIRED_CASES,
+            "scripts/tests/test_dev9001_cutover.py",
+            "scripts/tests/test_dev9001_workspace.py",
+            "scripts/tests/test_dev9001_gpu.py",
+            "ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py",
             "ops/openscience-per-user-dev/dev9001/test_edge.py",
             "ops/openscience-per-user-dev/dev9001/test_authority_db.py",
             "ops/openscience-per-user-dev/dev9001/test_runtime_db.py",
@@ -2397,8 +2401,7 @@ class Dev9001CoveragePolicyTests(unittest.TestCase):
         step = CI_TEXT.split("      - name: Run dev9001 script regressions", 1)[1]
         script = step.split('python - "$RUNNER_TEMP/dev9001.xml" <<\'PY\'\n', 1)[1].split("\n          PY\n", 1)[0]
         script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
-        required = ("test_eight_spawned_forests_and_reuse_after_cancel",
-                    "test_routing_and_forwarded_headers", "test_closed_and_rollback")
+        required = policy.DEV9001_REQUIRED_CASES
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "report.xml"
             for outcome in ("ok", "missing", "skipped", "failure", "error"):

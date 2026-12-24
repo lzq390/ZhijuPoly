@@ -1781,6 +1781,24 @@ def validate_openscience_authority_integration(
         failures.append("OpenScience M2/M3 authority integration cannot ignore failures or skips")
 
 
+DEV9001_REQUIRED_CASES = (
+    "test_closed_and_rollback",
+    "test_closed_cutover_and_rollback_never_overlap_writers",
+    "test_closed_handover_never_restarts_the_database",
+    "test_closes_all_and_is_idempotent",
+    "test_control_commit_retries_without_repeating_write",
+    "test_cpu_is_explicit_and_rejects_old_layout_digest_and_runtime_drift",
+    "test_eight_spawned_forests_and_reuse_after_cancel",
+    "test_export_reuses_inode_and_publishes_only_verified_image",
+    "test_native_development_auth_checks_context_csrf_and_revocation",
+    "test_native_gpu1_admissions_cannot_schedule_gpu0_or_mask_other_claims",
+    "test_real_process_hard_limit_in_disposable_child",
+    "test_restore_only_plain_bounded_tree",
+    "test_rollback_legacy_session",
+    "test_routing_and_forwarded_headers",
+)
+
+
 def validate_dev9001_coverage(ci_text: str, failures: list[str]) -> None:
     """Keep the opt-in RF case, real Unix TLS edge and browser harness in CI."""
     for job, name, condition, markers in (
@@ -1793,8 +1811,11 @@ def validate_dev9001_coverage(ci_text: str, failures: list[str]) -> None:
             "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py",
             "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py",
             "ops/openscience-per-user-dev/dev9001/test_edge.py",
-            "test_eight_spawned_forests_and_reuse_after_cancel",
-            "test_routing_and_forwarded_headers",
+            "scripts/tests/test_dev9001_cutover.py",
+            "scripts/tests/test_dev9001_workspace.py",
+            "scripts/tests/test_dev9001_gpu.py",
+            "ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py",
+            *DEV9001_REQUIRED_CASES,
             '("skipped", "failure", "error")',
             "if missing or failed:",
         )),
