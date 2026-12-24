@@ -44,7 +44,7 @@ import {
   PolymerSimilarityExplorerPage, StructureWorkbenchPage, ResearchToolsPage, preloadPage
 } from "./pages";
 import {
-  canvasModules, getInitialRoute, normalizePath, routeFromPath, pathFromRoute,
+  canvasModules, getInitialRoute, normalizePath, routeFromLocation, pathFromRoute,
   HIGH_THROUGHPUT_ROUTE, replaceLegacyHighThroughputUrl,
   POLYTAO_ROUTE, HOMOPOLYMER_PREDICTION_ROUTE, LEGACY_POLYTAO_ROUTE,
   DATABASE_FILTER_ROUTE, LEGACY_DATABASE_FILTER_ROUTE, type ActiveModule, type AppRoute
@@ -137,6 +137,7 @@ function AppContent() {
     }
     return getMonomerDftJobIdFromSearch(window.location.search);
   });
+  const [monomerMdPageKey, setMonomerMdPageKey] = useState(0);
   const [monomerMdJobId, setMonomerMdJobId] = useState<string | null>(() => {
     if (typeof window === "undefined" || getInitialRoute().module !== "monomerMdSimulation") {
       return null;
@@ -280,7 +281,13 @@ function AppContent() {
         // props and must not introduce an extra retained workspace.
         if (navigation.source !== "history") setPreserveReverseDesignForKnowledge(from === "reverseDesign");
       }
-      if (route.module === "monomerMdSimulation") setMonomerMdJobId(navigation.jobId ?? null);
+      if (route.module === "monomerMdSimulation") {
+        // Back/forward to a jobless entry should open configuration, even from an active result.
+        if (from === route.module && navigation.source === "history" && !navigation.jobId) {
+          setMonomerMdPageKey((key) => key + 1);
+        }
+        setMonomerMdJobId(navigation.jobId ?? null);
+      }
       if (route.module === "monomerDft") setMonomerDftJobId(navigation.jobId ?? null);
       applyRoute(route);
       activeModuleRef.current = route.module;
@@ -359,7 +366,7 @@ function AppContent() {
   useEffect(() => {
     function handlePopState() {
       replaceLegacyHighThroughputUrl();
-      const route = routeFromPath(window.location.pathname);
+      const route = routeFromLocation();
       const pathname = window.location.pathname;
       const search = window.location.search;
       const hiddenSubscription = !isSubscriptionEnabled() && normalizePath(pathname) === "/account/subscription";
@@ -801,7 +808,7 @@ function AppContent() {
           route: "/monomer-md-simulation",
           icon: <Microscope className="h-4 w-4" />,
           isActive: activeModule === "monomerMdSimulation",
-          onClick: openMonomerMdSimulation
+          onClick: () => openMonomerMdSimulation()
         },
         {
           id: "monomerDft",
@@ -1053,6 +1060,7 @@ function AppContent() {
 
       {activeModule === "monomerMdSimulation" ? (
         <MonomerMdSimulationPage
+          key={monomerMdPageKey}
           structure={structureWorkspace}
           initialJobId={monomerMdJobId}
           onJobIdChange={(jobId) => openMonomerMdSimulation(jobId, "state")}
