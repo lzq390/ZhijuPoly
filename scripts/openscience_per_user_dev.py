@@ -219,14 +219,22 @@ def pilot_module(name):
 
 
 def assistant_root(registry):
-    """The offline chain opts in twice, at enrollment and in the private process environment."""
+    """Bind the supervisor process to the same mode and roster as enrollment."""
     if os.environ.get("OPENSCIENCE_M3_OVERLAY"):
         raise Problem("9001 cannot inherit a legacy development gateway")
-    enabled = os.environ.get("DEV9001_CHAIN_ASSISTANT") == "1"
+    runtime = (os.getenv("NEXPOLY_DEV9001_RUNTIME", "0") != "0"
+               and pilot_module("dev9001_assistant").runtime_enabled())
+    enabled = runtime or os.environ.get("DEV9001_CHAIN_ASSISTANT") == "1"
+    if runtime != ("dev9001_runtime_sha256" in registry.data):
+        raise Problem("9001 runtime differs from enrollment")
     if enabled != ("dev9001_assistant" in registry.data):
         raise Problem("9001 assistant mode differs from enrollment")
     if enabled:
-        return pilot_module("dev9001_assistant").root(registry)
+        assistant = pilot_module("dev9001_assistant")
+        if runtime and registry.data["dev9001_runtime_sha256"] != assistant.runtime_registration(
+                registry, pilot_module("dev9001_registry").read):
+            raise Problem("9001 runtime plan differs from enrollment")
+        return assistant.root(registry)
 
 
 def new_row(workspace, uid, generation=0):
@@ -561,6 +569,8 @@ class Registry:
             raise Problem("Initialize an M1 development registry first")
         owners = self.data.get("candidate_owners")
         dev = "dev9001" in self.data
+        if not dev and os.getenv("NEXPOLY_DEV9001_RUNTIME", "0") != "0":
+            raise Problem("The development runtime requires a dev-9001 registry")
         if dev:
             try:
                 pilot_module("dev9001_registry").check_registry(self.data, self.root)
@@ -794,6 +804,21 @@ class Registry:
             self.save()
         return {"deployment": self.data["deployment"], "storage_backend": NFS_BACKEND if nfs else QUOTA_BACKEND, "volumes": observed,
                 "readiness_seconds": seconds, **({"native_claim": claim} if nfs else {})}
+
+    def prepare_dev9001_assistant(self):
+        self.check_format()
+        assistant = pilot_module("dev9001_assistant")
+        if not assistant.runtime_enabled():
+            raise Problem("Enable the dedicated development runtime before assistant enrollment")
+        with (self.root / "service.lock").open("a") as service:
+            try:
+                fcntl.flock(service, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Problem("Stop the candidate supervisor before assistant enrollment") from error
+            if self.resident_ids() or any(row["leases"] for row in self.data["workspaces"].values()):
+                raise Problem("Assistant enrollment requires an empty station without leases")
+            assistant.prepare(self, reader=pilot_module("dev9001_registry").read)
+        return {"environment": DEV9001, "deployment": self.data["deployment"], "assistant": True}
 
     def register_direct(self, manifest, readiness_seconds=None, *, reattach=False):
         self.check_format()
@@ -1122,7 +1147,8 @@ class Workspace:
                                                 row["image"], row["pid"]))
         if pair[0]["id"] == pair[1]["id"]:
             raise Problem("Expected distinct backend and fixture")
-        if self.dev9001_twenty() and _assistant_rehearsal():
+        if self.dev9001_twenty() and (_assistant_rehearsal() or (
+                "dev9001_runtime_sha256" in self.registry.data and os.getenv("NEXPOLY_DEV9001_RUNTIME") == "1")):
             pid = by_name["/" + self.fixture]["pid"]
             if type(pid) is not int or pid <= 0:
                 raise Problem("Missing resident relay process identity")
@@ -1650,6 +1676,9 @@ class Workspace:
 
     def ensure(self, *, unlocked_readiness=False):
         if self.env == DEV9001 and (base := self.m3_root()):
+            if ("dev9001_runtime_sha256" in self.registry.data and
+                    self.user == self.registry.data["candidate_owners"]["u"]["user_id"]):
+                raise Problem("The control workspace cannot be started")
             pilot_module("dev9001_assistant").peer(base, self.row["id"], listening=True)
         if unlocked_readiness and not (self.registry.locks and self.registry.locks.lifecycle_held):
             raise Problem("An unlocked readiness probe requires the lifecycle lock")
@@ -2441,7 +2470,8 @@ def execute(args):
     if args.command in LIFECYCLE_OPERATIONS and hasattr(args, "user_id"):
         selected = (args.environment, args.user_id)
     rehearsal = args.command == "ensure" and args.environment == DEV9001 and _assistant_rehearsal()
-    if rehearsal:
+    if rehearsal or (args.command == "ensure" and args.environment == DEV9001
+                     and os.getenv("NEXPOLY_DEV9001_RUNTIME") == "1"):
         started = time.monotonic_ns()
         # Each request has its own manager process. Compile the modules before
         # competing for lifecycle, never cache registry or attestation results.
@@ -2465,6 +2495,8 @@ def execute(args):
                                                     manifest=args.manifest, phase=args.phase)
         elif args.command == "register-quota-direct":
             output = registry.register_direct(args.manifest, args.readiness_seconds, reattach=args.reattach)
+        elif args.command == "prepare-dev9001-assistant":
+            output = registry.prepare_dev9001_assistant()
         elif args.command == "set-nfs-client-mode":
             output = registry.configure_nfs_clients(args.mode)
         elif args.command == "set-disk-watermark":
@@ -2543,6 +2575,7 @@ def main():
     direct.add_argument("--manifest", type=Path, required=True)
     direct.add_argument("--readiness-seconds", type=int)
     direct.add_argument("--reattach", action="store_true", help="Rebind cold loop mounts after a verified holder restart")
+    commands.add_parser("prepare-dev9001-assistant", help="Enroll the dedicated 20-owner assistant before startup")
     clients = commands.add_parser("set-nfs-client-mode", help="Select the NFS queue layout for a quiescent twenty-user candidate")
     clients.add_argument("mode", choices=("shared", "per-account"))
     water = commands.add_parser("set-disk-watermark", help="Configure free-space monitoring for the registered ext4 storage")

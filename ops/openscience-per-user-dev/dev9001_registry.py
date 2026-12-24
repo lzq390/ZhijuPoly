@@ -33,7 +33,7 @@ def _object(pairs):
     return data
 
 
-def read(path):
+def read(path, *, expected_sha256=None):
     path = Path(path)
     if not path.is_absolute() or path.resolve(strict=True) != path:
         raise ValueError("Expected canonical absolute 9001 file")
@@ -42,7 +42,10 @@ def read(path):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536):
             raise ValueError("Expected an owner-only 0600 operator file")
-        return json.loads(f.read(65537), object_pairs_hook=_object)
+        raw = f.read(65537)
+        if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValueError("Unexpected development registry digest")
+        return json.loads(raw, object_pairs_hook=_object)
 
 
 def accounts(export):

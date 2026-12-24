@@ -424,6 +424,15 @@ class Enrollment(unittest.TestCase):
             self.assertEqual(docker.call_args_list[2].args[:2], ("exec", fixture["id"]))
             connect.assert_not_called()
 
+    def test_enrolled_runtime_probes_resident_relay_without_ci_flags(self):
+        ws, backend, fixture = self.resident()
+        rows = "\n".join(map(json.dumps, [fixture, backend]))
+        with (patch.dict(os.environ, {"NEXPOLY_DEV9001_RUNTIME": "1"}, clear=True),
+              patch.object(manager, "docker", return_value=rows)):
+            self.assertNotIn("relay_pid", ws.inspect_resident_pair()[1])
+            ws.registry.data["dev9001_runtime_sha256"] = "a" * 64
+            self.assertEqual(ws.inspect_resident_pair()[1]["relay_pid"], fixture["pid"])
+
     def test_resident_snapshot_keeps_both_attestations_and_fresh_readback(self):
         ws, backend, fixture = self.resident()
         rows = "\n".join(map(json.dumps, [fixture, backend]))
@@ -560,6 +569,69 @@ class Enrollment(unittest.TestCase):
         self.assertEqual(len({b.volume for b in reg.bindings()}), 21)
         with self.assertRaisesRegex(manager.CapacityRefusal,"instance_count"):
             reg.check_capacity(lambda: 10**8, 21, reg.capacity())
+
+    def test_runtime_enrollment_requires_offline_fresh_twenty_owner_registry_and_exact_plan(self):
+        assistant = manager.pilot_module("dev9001_assistant")
+        self.setup_profile(21)
+        self.args.max_active, self.args.memory_profile = 20, "interactive"
+        self.args.image = assistant.IMAGE
+        self.args.dev9001_plan = self.root / "plan.json"
+        self.manifest()
+        self.registry.register_direct(self.file)
+        root = self.root / "assistant"
+        root.mkdir(mode=0o700)
+        (root / "generations").mkdir()
+        (root / "generations").chmod(0o755)
+        env = {"NEXPOLY_DEV9001_RUNTIME":"1", "NEXPOLY_DEV9001_REGISTRY_SHA256":
+               hashlib.sha256(self.args.dev9001_plan.read_bytes()).hexdigest()}
+        args = SimpleNamespace(command="prepare-dev9001-assistant", state_dir=self.registry.root)
+        net = self.root / "net"
+        net.write_text("header\nheader\n lo: 0\n eth0: 1\n")
+
+        def prepare(code, registry, **options):
+            self.assertEqual(registry, self.registry.root)
+            self.assertEqual(options, dict(m4=True, model_id=assistant.MODEL, queued_model=True, dev9001_titles=True))
+            code.mkdir()
+            code.chmod(0o755)
+            for name in assistant.FILES | {"model.py"}:
+                (code / name).touch()
+                (code / name).chmod(0o444)
+
+        builder = dict(prepare=prepare, model_settings=lambda **_: {})
+        with (patch.dict(os.environ, env, clear=True), patch.object(assistant, "RUNTIME_ROOT", self.root),
+              patch.object(os, "geteuid", return_value=os.getuid() or 1234),
+              patch.object(manager.Registry, "resident_ids", return_value=set()),
+              patch.object(assistant, "Path", side_effect=lambda path: net if path == "/proc/net/dev" else Path(path)),
+              patch.object(assistant.runpy, "run_path", return_value=builder)):
+            with self.assertRaisesRegex(ValueError, "offline network"):
+                manager.execute(args)
+            net.write_text("header\nheader\n lo: 0\n")
+            with patch.dict(os.environ, {"NEXPOLY_DEV9001_RUNTIME":"0"}), self.assertRaises(manager.Problem):
+                manager.execute(args)
+            with patch.dict(os.environ, {"DEV9001_DISPOSABLE_CI":"1"}), self.assertRaises(ValueError):
+                manager.execute(args)
+            with (self.registry.root / "service.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(manager.Problem, "Stop"):
+                    manager.execute(args)
+            self.assertFalse((root / "peers").exists())
+            self.assertTrue(manager.execute(args)["assistant"])
+            with self.assertRaisesRegex(ValueError, "new station"):
+                manager.execute(args)
+            reg = manager.Registry(self.registry.root)
+            self.assertEqual(manager.assistant_root(reg), root)
+            self.assertEqual(reg.data["dev9001_runtime_sha256"], env["NEXPOLY_DEV9001_REGISTRY_SHA256"])
+            self.assertEqual(len(list((root / "peers").iterdir())), 20)
+            u = self.plan["owners"]["u"]
+            self.assertFalse((root / "peers" / u["workspace"]).exists())
+            with self.assertRaisesRegex(manager.Problem, "control"):
+                reg.workspace(dev.ENV, u["user_id"]).ensure()
+            with patch.dict(os.environ, {"NEXPOLY_DEV9001_RUNTIME":"0"}), self.assertRaisesRegex(manager.Problem, "enrollment"):
+                manager.assistant_root(reg)
+            with self.args.dev9001_plan.open("ab") as plan:
+                plan.write(b"\n")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                manager.assistant_root(reg)
 
     def test_cleanup_accepts_only_bound_owner(self):
         self.manifest()

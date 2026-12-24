@@ -13,7 +13,7 @@ const uuid = id => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0
 const exactKeys = (obj, keys) => obj && typeof obj === "object" && !Array.isArray(obj) &&
   Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k))
 
-async function readFile(path, isRegistry) {
+async function readFile(path, isRegistry, bytes = false) {
   if (typeof path !== "string" || resolve(path) !== path || await realpath(path) !== path)
     throw Error("Invalid 9001 file path")
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -22,15 +22,18 @@ async function readFile(path, isRegistry) {
     if (!info.isFile() || info.size > (isRegistry ? 65536 : 128) ||
         (isRegistry && (info.uid !== process.getuid() || info.nlink !== 1 || (info.mode & 0o7777) !== 0o600)))
       throw Error("Invalid 9001 file permissions or size")
-    return await file.readFile("utf8")
+    return await file.readFile(bytes ? undefined : "utf8")
   } finally {
     await file.close()
   }
 }
 
-async function registry(path) {
+async function registry(path, runtime) {
   // Mirror dev9001_registry.py, including safe conversion of MiB to bytes.
-  const raw = await readFile(path, true)
+  const bytes = await readFile(path, true, true)
+  if (runtime && createHash("sha256").update(bytes).digest("hex") !== process.env.NEXPOLY_DEV9001_REGISTRY_SHA256)
+    throw Error("Unexpected 9001 registry digest")
+  const raw = bytes.toString("utf8")
   const data = JSON.parse(raw)
   const keys = ["environment","deployment","backing_uuid","low_mib","recover_mib","max_active","owners"]
   const fields = ["environment","user_id","workspace","uid","gid","filesystem_uuid"]
@@ -145,12 +148,19 @@ async function authority(socketPath, path, options, assistant) {
   return new Response(payload)
 }
 
-// This opt-in profile is for the offline rehearsal only. The registry determines
-// every routable owner and peer. No arbitrary adapter, TCP URL or key path.
-async function assistantProfile(dir, rows, authoritySocket, serviceFile) {
+// The registry determines every routable owner and peer. No arbitrary
+// adapter, TCP URL or key path, including in the real development namespace.
+async function privateCredential(path, runtime) {
+  const raw = await readFile(path, true)
+  const secret = runtime ? raw.replace(/\n$/, "") : raw.trim()
+  if (!/^[a-zA-Z0-9_-]{32,256}$/.test(secret)) throw Error("Invalid assistant credential")
+  return secret
+}
+
+async function assistantProfile(dir, rows, authoritySocket, serviceKey, runtime) {
   const interfaces = (await readSystemFile("/proc/net/dev", "utf8")).trim().split("\n").slice(2)
   if (interfaces.length !== 1 || interfaces[0].split(":")[0].trim() !== "lo")
-    throw Error("Assistant rehearsal requires an offline network namespace")
+    throw Error("Assistant requires an offline network namespace")
   const base = resolve(dir, "assistant"), gateway = resolve(base, "gateway/gateway.sock")
   const peers = resolve(base, "peers")
   for (const root of [base, peers]) {
@@ -162,12 +172,9 @@ async function assistantProfile(dir, rows, authoritySocket, serviceFile) {
     if (await realpath(path) !== path || !(await lstat(path)).isSocket())
       throw Error("Expected local assistant sockets")
   }
-  const credentials = await Promise.all(["model.key","ingress.key"].map(async name => {
-    const path = resolve(base, name), secret = (await readFile(path, true)).trim()
-    if (!/^[a-zA-Z0-9_-]{32,256}$/.test(secret)) throw Error("Invalid assistant credential")
-    return secret
-  }))
-  if (new Set([...credentials, (await readFile(serviceFile, false)).trim()]).size !== 3)
+  const credentials = await Promise.all(["model.key","ingress.key"].map(name =>
+    privateCredential(resolve(base, name), runtime)))
+  if (new Set([...credentials, serviceKey]).size !== 3)
     throw Error("Expected independent assistant credentials")
   const peer_sockets = {}
   for (const row of rows) {
@@ -186,16 +193,27 @@ export async function dev9001Transport(c) {
   const allowed = ["environment","enabled","public_origin","parent_origins","socket_dir",
     "supervisor_socket","service_token_file","ui_root","quota_files","startup_timeout_seconds","registry_json","assistant","mixed_gate"]
   const parent = c.parent_origins?.[0]
+  const runtime = process.env.NEXPOLY_DEV9001_RUNTIME === "1"
+  const dir = c.socket_dir ?? "/run/dev9001"
+  if (!["0","1"].includes(process.env.NEXPOLY_DEV9001_RUNTIME ?? "0") ||
+      (runtime && (process.getuid() === 0 || c.assistant !== true || c.mixed_gate !== true ||
+        dir !== "/run/dev9001" || c.ui_root !== "/srv/dev9001/assistant-ui" || c.registry_json !== dir + "/plan.json" ||
+        c.service_token_file !== dir + "/router.key" ||
+        parent !== process.env.OPENSCIENCE_DEV9001_PARENT_ORIGIN ||
+        c.public_origin !== process.env.OPENSCIENCE_DEV9001_AGENT_ORIGIN ||
+        /\.(test|invalid|localhost):9001$/.test(parent) ||
+        Object.keys(process.env).some(k => process.env[k] && /^(DEV9001_|OPENSCIENCE_|M3_|M4_|NEXPOLY_CAPACITY20_)/.test(k) &&
+          !["OPENSCIENCE_DEV9001_PARENT_ORIGIN","OPENSCIENCE_DEV9001_AGENT_ORIGIN"].includes(k)))))
+    throw Error("Invalid 9001 runtime configuration")
   if (c.environment !== "dev-9001" || c.enabled !== true || c.quota_files !== true ||
       typeof c.registry_json !== "string" || resolve(c.registry_json) !== c.registry_json ||
       (Object.hasOwn(c,"mixed_gate") && (c.mixed_gate !== true || c.assistant !== true)) ||
-      (Object.hasOwn(c,"assistant") && (c.assistant !== true ||
-       c.public_origin !== "https://agent.dev.test:9001" || parent !== "https://app.dev.test:9001")) ||
+      (Object.hasOwn(c,"assistant") && (c.assistant !== true || (!runtime &&
+       (c.public_origin !== "https://agent.dev.test:9001" || parent !== "https://app.dev.test:9001")))) ||
       Object.keys(c).some(key => !allowed.includes(key)) || (c.startup_timeout_seconds ?? 30) !== 30 ||
       !Array.isArray(c.parent_origins) || c.parent_origins.length !== 1 ||
       !domain(parent) || domain(parent) !== domain(c.public_origin) || c.public_origin === parent)
     throw Error("Invalid 9001 router profile")
-  const dir = c.socket_dir ?? "/run/dev9001"
   const listener = resolve(dir, "router.sock")
   const authoritySocket = resolve(dir, "authority.sock")
   if (resolve(dir) !== dir || basename(dir) !== "dev9001" ||
@@ -210,9 +228,11 @@ export async function dev9001Transport(c) {
   if (!secret.isFile() || secret.mode & 0o027 || secret.size > 258 || resolve(c.service_token_file) !== c.service_token_file)
     throw Error("Expected a private 9001 authority credential")
   const host = new URL(c.public_origin).host
-  const {deployment, activeOwners} = await registry(c.registry_json)
+  const {deployment, activeOwners} = await registry(c.registry_json, runtime)
   const routable = new Map(activeOwners.map(row => [row.user_id, row]))
-  const assistant = c.assistant ? await assistantProfile(dir, activeOwners, authoritySocket, c.service_token_file) : null
+  const serviceKey = runtime ? await privateCredential(c.service_token_file, true) :
+    c.assistant ? (await readFile(c.service_token_file, false)).trim() : undefined
+  const assistant = c.assistant ? await assistantProfile(dir, activeOwners, authoritySocket, serviceKey, runtime) : null
   if (c.mixed_gate) {
     if (activeOwners.length !== 20) throw Error("Shared RF requires 20 registered workspaces")
     assistant.mixed_gate = true
@@ -220,6 +240,7 @@ export async function dev9001Transport(c) {
   const active = new Map()
   return {
     listener, assistant, exchangeHeader,
+    authorityCredential:() => serviceKey,
     accepts:req => edgeRequest(req, host),
     auth:(path, options) => authority(authoritySocket, path, options, assistant),
     registered:owner => routable.has(owner),

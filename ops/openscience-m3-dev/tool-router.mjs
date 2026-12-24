@@ -109,6 +109,9 @@ export async function toolRouter(config, auth, validate, services = null, {
 } = {}) {
   const isolated = config.isolated_tg === true;
   const mixed = config.mixed_gate === true;
+  if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && (!mixed || predictionSlots !== 8 ||
+      config.gateway_socket !== "/run/dev9001/assistant/gateway/gateway.sock"))
+    throw Error("The 9001 tool router requires the private shared RF gateway");
   if (mixed && (!isolated || predictionOwners !== 20))
     throw Error("Mixed RF admission requires the offline twenty-owner profile");
   if (isolated && (!services || config.adapters || !config.gateway_socket?.startsWith("/") || !config.ingressCredential ||
@@ -126,7 +129,7 @@ export async function toolRouter(config, auth, validate, services = null, {
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
-  // Mixed CI shares one FIFO with the portal, after native authentication.
+  // Mixed requests share one FIFO with the portal, after native authentication.
   // Keep turn cancellation and single-call checks, without a second queue.
   const schedulePrediction = mixed ? (_owner, _signal, dispatch) => dispatch()
     : predictionOwners ? candidatePredictionQueue(predictionOwners, slots) : null;

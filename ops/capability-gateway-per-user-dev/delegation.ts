@@ -2,13 +2,16 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { redact } from "./log";
+import { gatewayRuntime, requireTg } from "./dev9001.mjs";
 
+const runtime = gatewayRuntime();
 const socket = process.env.OPENSCIENCE_M3_AUTH_SOCKET ?? "/nexpoly/auth.sock";
 const opaque = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{32,256}$/.test(value);
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 export function serviceKey(variable: string): string {
+  if (runtime) return runtime.credential(variable);
   const filename = process.env[variable];
   if (!filename?.startsWith("/")) throw Error("Development service identity file is required");
   const value = readFileSync(filename, "utf8").trim();
@@ -33,10 +36,11 @@ export class ToolDelegation {
   private readonly argumentsHash: string;
 
   constructor(request: Request, private readonly tool: string, args: unknown) {
+    if (runtime) requireTg(tool, args);
     this.operation = request.headers.get("X-OpenScience-Operation");
     this.argumentsHash = sha(canonical(args));
-    const parent = process.env.OPENSCIENCE_M3_PARENT_ORIGIN ?? "https://app.m2.test:18760";
-    if (new URL(parent).origin !== parent || !/^https:\/\/[a-z0-9.-]+\.test(?::\d+)?$/.test(parent))
+    const parent = runtime?.parent ?? process.env.OPENSCIENCE_M3_PARENT_ORIGIN ?? "https://app.m2.test:18760";
+    if (!runtime && (new URL(parent).origin !== parent || !/^https:\/\/[a-z0-9.-]+\.test(?::\d+)?$/.test(parent)))
       throw Error("Expected an independent HTTPS development parent");
     this.frontendOrigin = parent;
   }
@@ -55,6 +59,8 @@ export class ToolDelegation {
     if (!path.startsWith("/api/v1/") || (init.body !== undefined && typeof init.body !== "string"))
       throw Error("Unsupported native request");
     const method = init.method ?? "GET";
+    if (runtime && (path !== "/api/v1/predict" || method !== "POST"))
+      throw Error("Unexpected development prediction route");
     const url = new URL(path, "http://localhost");
     const credential = "Bearer " + serviceKey("OPENSCIENCE_M3_GATEWAY_KEY_FILE");
     const exchange = await fetch("http://localhost/internal/openscience/delegations/exchange", {

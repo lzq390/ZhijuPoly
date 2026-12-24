@@ -144,6 +144,9 @@ async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry) {
   return {boot, index, patchedApp}
 }
 export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
+  if ((process.env.NEXPOLY_DEV9001_RUNTIME ?? "0") !== "0" &&
+      (c.environment !== "dev-9001" || loadUi !== pinnedUi || rehearsalObserver !== undefined))
+    throw Error("Invalid 9001 runtime entry")
   const edge = c.environment === "dev-9001"
     ? await (await import("./dev9001/router.mjs")).dev9001Transport(c) : null
   const assistant = edge?.assistant
@@ -182,9 +185,11 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
       throw Error("Wrong origins, services or authority for the selected candidate")
   }
   if (!edge && (new URL(c.authority_url).port === "9011" || Number(c.listen_port) === 9011)) throw Error("Reserved production port")
-  const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
+  const authorityKey = edge?.authorityCredential() ?? (await readFile(c.service_token_file, "utf8")).trim()
   if (authorityKey.length < 32 || (edge && !/^[A-Za-z0-9_-]{32,256}$/.test(authorityKey))) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
+  if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && uiRoot !== c.ui_root)
+    throw Error("Unexpected 9001 runtime UI path")
   const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation || !!edge,
     !!edge || (c.capacity_twenty === true && c.phased_entry_check === true))
   // Encode only the reviewed, fixed UI entry once, before accepting traffic.

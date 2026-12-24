@@ -43,6 +43,9 @@ export async function services(config, validate, { requeueDelayMs = 500, rehears
     throw Error("Invalid model requeue delay");
   const remote = config.deepseek_capacity_file !== undefined;
   const isolated = config.isolated_tg === true;
+  if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && (!isolated || config.local_queue_owners !== 20 ||
+      config.authority_socket !== "/run/dev9001/authority.sock" || rehearsalObserver !== undefined))
+    throw Error("The 9001 model relay requires the private twenty-owner authority");
   if ((rehearsalObserver && !isolated) || (isolated && (remote || !config.modelCredential ||
       !config.authority_socket?.startsWith("/") || ![2,20].includes(config.local_queue_owners) ||
       config.local_batch_size !== (config.local_queue_owners === 2 ? 1 : 2))))
