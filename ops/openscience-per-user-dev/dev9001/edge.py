@@ -17,6 +17,30 @@ from app.auth.dev9001_origins import validate_origins
 
 VARIANTS = ("closed", "isolated", "rollback")
 TICKET = "/api/v1/openscience/workspace-ticket"
+LEGACY_HOST = "114.214.255.154:9001"
+# Only navigable pages from frontend/src/routing.ts. Never replay a request,
+# copy its authority or accept arbitrary query parameters.
+BOOKMARKS = (
+    "index.html", "research-tools", "help/usage", "overview", "server-monitoring",
+    "account/subscription", "account/usage", "structure-workbench", "homopolymer-property-prediction",
+    "explorer", "md-simulation", "monomer-md-simulation", "monomer-dft", "monomer-polymerization",
+    "monomer-retrosynthesis", "reverse-design", "conditional-generation", "polytao-generation",
+    "conditional-generation/polytao", "database-query", "database-filter", "database/property-filter",
+    "knowledge", "experiment-workflow-demo", "high-throughput-experiment-optimization",
+    "high-throughput-workflow-demo", "lab-data", "lab-data/collect", "lab-data/dashboard",
+    "database", "database/process", "database/property", "database/structure-effect", "database/dft",
+    "database/formulation",
+)
+# Exact task links emitted by the old portal. The HTTPS API must still check
+# ownership. Free text (including knowledge search terms) stays off Location.
+LINK_ID = r"[0-9A-Fa-f]{32}"
+LINK_UUID = r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-5][0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}"
+TASK_LINKS = (
+    f"monomer-md-simulation[?]job={LINK_ID}",
+    f"(?:monomer-dft|md-simulation)[?]job={LINK_UUID}",
+    r"monomer-polymerization[?]mode=(?:single|batch)(?:&job_id=[0-9a-f]{32})?",
+    r"monomer-polymerization[?]job_id=[0-9a-f]{32}(?:&mode=(?:single|batch))?",
+)
 
 
 def entry(origin: str) -> str:
@@ -38,6 +62,8 @@ def render(parent: str, agent: str, variant: str = "closed", *, monitoring: bool
         raise ValueError("Unknown development portal variant")
     enabled = variant == "isolated"
     frames = f"'self' {agent}" if enabled else "'self'"
+    bookmarks = "\n".join(f"        /{path}{suffix} /{path};" for path in BOOKMARKS for suffix in ("", "/"))
+    tasks = "\n".join(f'        "~^/{link}$" $request_uri;' for link in TASK_LINKS)
     ticket = f"""
             if ($request_uri != "{TICKET}") {{ return 404; }}
             if ($request_method != POST) {{ return 405; }}
@@ -98,9 +124,32 @@ http {{
     proxy_pass_header X-Accel-Buffering;
     gzip off;
 
+    map $request_uri $bookmark {{
+        default "";
+        / /;
+{bookmarks}
+{tasks}
+        "~^/knowledge[?](?:q|term)=[^&]*(?:&term=[^&]*)*$" /knowledge;
+    }}
     server {{
         listen 9001 ssl default_server;
         ssl_reject_handshake on;
+        # Plain HTTP on the TLS port reaches 497 before normal request routing.
+        error_page 497 = @bookmark;
+        location @bookmark {{
+            add_header Cache-Control no-store always;
+            add_header Referrer-Policy no-referrer always;
+            if ($scheme != http) {{ return 400; }}
+            if ($http_host != "{LEGACY_HOST}") {{ return 400; }}
+            if ($request !~ "^(GET|HEAD) /") {{ return 400; }}
+            if ($http_content_length !~ "^0?$") {{ return 400; }}
+            if ($http_transfer_encoding != "") {{ return 400; }}
+            if ($http_authorization != "") {{ return 400; }}
+            if ($http_upgrade != "") {{ return 400; }}
+            if ($bookmark = "") {{ return 400; }}
+            # Explicit empty fragment prevents inheritance from the old URL.
+            return 302 "{parent}$bookmark#";
+        }}
         return 421;
     }}
     server {{

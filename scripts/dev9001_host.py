@@ -43,10 +43,46 @@ if response.status != 200:
     sys.exit(1)
 sys.stdout.buffer.write(response.read(65537))"""
 
+# The frozen API already has the auth login. Keep that DSN in its container,
+# and the plan identities off the command line, output and switch checkpoint.
+OLD_ACCOUNTS = '''import json, os, socket, sys
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
+sys.path.insert(0, "/app/backend")
+from app.auth.schema import validate_runtime_role
 
-def command(*args, timeout=25):
+ip, oid, owners = json.load(sys.stdin)
+dsn = os.environ["AUTH_POSTGRES_DSN"]
+args = conninfo_to_dict(dsn)
+if (args.get("dbname") != "nexpoly_dev" or args.get("port", "5432") != "5432"
+        or {"options", "service", "hostaddr"}.intersection(args)
+        or not args.get("user") or not ip or socket.gethostbyname(args["host"]) != ip):
+    sys.exit(1)
+with psycopg.connect(dsn, hostaddr=ip, port=5432, row_factory=dict_row, connect_timeout=4,
+        options="-c default_transaction_read_only=on -c search_path=pg_catalog -c row_security=off "
+                "-c statement_timeout=5000 -c lock_timeout=1500") as conn:
+    target = conn.execute("""SELECT current_database()='nexpoly_dev' AND oid=%s
+        AND host(inet_server_addr())=%s AND inet_server_port()=5432
+        AND current_user=session_user AND current_user=%s
+        AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery() AS ok
+        FROM pg_database WHERE datname=current_database()""", (oid, ip, args["user"])).fetchone()
+    if not target or target["ok"] is not True:
+        sys.exit(1)
+    validate_runtime_role(conn, "nexpoly_auth")
+    result = conn.execute("""SELECT count(*)=21 AND NOT EXISTS (
+        SELECT FROM auth.sessions WHERE user_id=ANY(%s::uuid[])
+            AND revoked_at IS NULL AND expires_at>statement_timestamp()) AS ok
+        FROM auth.users WHERE user_id=ANY(%s::uuid[]) AND status='disabled' AND NOT is_system""",
+        (owners, owners)).fetchone()
+    if result["ok"] is not True:
+        sys.exit(1)
+print("frozen")'''
+
+
+def command(*args, timeout=25, stdin=None):
     env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}
-    return subprocess.run(args, check=True, capture_output=True, text=True, env=env, timeout=timeout).stdout.strip()
+    return subprocess.run(args, input=stdin, check=True, capture_output=True, text=True, env=env, timeout=timeout).stdout.strip()
 
 
 def docker(*args, **kwargs):
@@ -245,6 +281,17 @@ def tls_probe(root, release, role):
         return body
 
     parent = release["parent"]
+    # Never resolve the old public IP or follow a Location from this probe.
+    legacy = http.client.HTTPConnection("127.0.0.1", 9001, timeout=8)
+    try:
+        legacy.request("GET", "/", headers={"Host": r.edge.LEGACY_HOST, "Connection": "close"})
+        with legacy.getresponse() as response:
+            require(response.status == 302 and response.getheader("Location") == parent + "/#"
+                    and response.getheader("Cache-Control") == "no-store"
+                    and response.getheader("Referrer-Policy") == "no-referrer"
+                    and response.getheader("Set-Cookie") is None, "Unsafe legacy bookmark redirect")
+    finally:
+        legacy.close()
     require(fetch(parent, "/index.html", 200) == (root / "web" / role / "index.html").read_text()
             and json.loads(fetch(parent, "/health", 200)) == {"status": "ok"}, "Wrong portal or backend")
     fetch(parent, r.edge.TICKET, 404, "POST")
@@ -335,15 +382,26 @@ class Host:
                 time.sleep(2)
             raise TimeoutError("Container not healthy")
 
+    def database_address(self):
+        return docker("container", "inspect", "--format",
+                      '{{(index .NetworkSettings.Networks "nexpoly_dev_default").IPAddress}}',
+                      r.digest(self.base["dependencies"][scope.DB]["id"]))
+
+    def rollback_accounts(self):
+        pin = self.release["plan_sha256"]
+        owners, control_user = r.runtime.read_roster(r.read(self.root / "inputs/plan.json", pin), pin)
+        data = json.dumps([self.database_address(), self.inventory["database_oid"], sorted(owners) + [control_user]])
+        result = docker("exec", "-i", r.digest(self.ids[scope.API]), "python", "-IB", "-c", OLD_ACCOUNTS,
+                        stdin=data)
+        require(result == "frozen", "Rollback account closure unconfirmed")
+
     @contextmanager
     def connection(self):
         login = r.document(self.root / "control.json", self.inventory["control_sha256"])
         r.fields(login, {"user", "password"})
         require(all(isinstance(v, str) and v for v in login.values()) and
                 not any(key.startswith("PG") for key in os.environ), "Unexpected PostgreSQL environment")
-        ip = docker("container", "inspect", "--format",
-                    '{{(index .NetworkSettings.Networks "nexpoly_dev_default").IPAddress}}',
-                    r.digest(self.base["dependencies"][scope.DB]["id"]))
+        ip = self.database_address()
         with psycopg.connect(host="127.0.0.1", hostaddr="127.0.0.1", port=15532, dbname="nexpoly_dev",
                              connect_timeout=4, row_factory=dict_row, **login) as conn:
             conn.execute("SET LOCAL search_path=pg_catalog,pg_temp")

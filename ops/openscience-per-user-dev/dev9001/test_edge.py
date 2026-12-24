@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 
-from edge import TICKET, render
+from edge import BOOKMARKS, LEGACY_HOST, TICKET, VARIANTS, render
 from test_rollback_bridge import LOGIN, TOKEN, rollback_socket
 
 APP, AGENT = "app.dev.test", "agent.dev.test"
@@ -132,12 +132,12 @@ class Edge(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(2)
             sock.connect(str(self.root / "edge.sock"))
-            with self.ctx.wrap_socket(sock, server_hostname=sni) as client:
+            with (self.ctx.wrap_socket(sock, server_hostname=sni) if sni else sock) as client:
                 lines = [f"{method} {path} HTTP/1.1", f"Host: {host or sni + ':9001'}",
                          "Connection: close", f"Content-Length: {len(body)}"]
                 lines.extend(f"{k}: {v}" for k, v in (headers or {}).items())
                 client.sendall("\r\n".join([*lines, "", body]).encode())
-                with HTTPResponse(client) as response:
+                with HTTPResponse(client, method=method) as response:
                     response.begin()
                     yield response
 
@@ -166,6 +166,59 @@ class Edge(unittest.TestCase):
             self.fetch("/_nexpoly/auth/exchange", 404, method="POST")
             self.fetch(TICKET, 404, sni=AGENT, method="POST")
             self.fetch("/api/v1/auth/session", 404, sni=AGENT)
+
+    def test_bookmarks_cover_portal_routes(self):
+        # Keep the allowlist explicit. A new page must be reviewed before the
+        # plaintext entry will recognize it, and old links must stay covered.
+        frontend = Path(__file__).resolve().parents[3] / "frontend"
+        pages = {"index.html"}
+        for source in ("src/routing.ts", "shared/canvas-routes.ts"):
+            pages.update(re.findall(r"""['"]/([a-z-]+(?:/[a-z-]+)*)['"]""", (frontend / source).read_text()))
+        self.assertEqual(pages, set(BOOKMARKS))
+
+    def test_original_http_bookmarks_only(self):
+        for variant in VARIANTS:
+            with self.subTest(variant=variant), self.nginx(variant):
+                for path in ("", *BOOKMARKS):
+                    headers, _ = self.fetch("/" + path, 302, sni=None, host=LEGACY_HOST,
+                                            headers={"Cookie": "old=unused", "X-Forwarded-Host": "evil.test"})
+                    self.assertEqual(headers["Location"], PARENT + "/" + path + "#")
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+                    self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+                    self.assertNotIn("Set-Cookie", headers)
+                headers, _ = self.fetch("/monomer-md-simulation/", 302, sni=None,
+                                        host=LEGACY_HOST, method="HEAD")
+                self.assertEqual(headers["Location"], PARENT + "/monomer-md-simulation#")
+                job = "a" * 32
+                uid = "08ce20bf-9fdd-4418-bd71-27d974f63d0f"
+                for task in ("/monomer-md-simulation?job=" + job, "/monomer-dft?job=" + uid,
+                             "/md-simulation?job=" + uid, "/monomer-polymerization?mode=single",
+                             "/monomer-polymerization?mode=batch&job_id=" + job,
+                             "/monomer-polymerization?job_id=" + job + "&mode=batch"):
+                    headers, _ = self.fetch(task, 302, sni=None, host=LEGACY_HOST)
+                    self.assertEqual(headers["Location"], PARENT + task + "#")
+                headers, _ = self.fetch("/knowledge?q=sensitive&term=private", 302, sni=None, host=LEGACY_HOST)
+                self.assertEqual(headers["Location"], PARENT + "/knowledge#")
+                for path, options in (
+                    ("/", {"method": "POST"}), ("/", {"body": "test"}),
+                    ("/", {"headers": {"Authorization": "Bearer unused"}}),
+                    ("/", {"headers": {"Upgrade": "websocket"}}),
+                    ("/?token=private", {}), ("/database?next=//other", {}), ("//other", {}),
+                    ("/monomer-md-simulation?job=" + job + "&token=private", {}),
+                    ("/knowledge?q=test&token=private", {}),
+                    ("/monomer-dft?job=" + uid + "&job=" + uid, {}),
+                    ("/monomer-polymerization?mode=batch%0d%0a", {}),
+                    ("/monomer-md-simulation?job=//other", {}),
+                    ("/%64atabase", {}), ("/health", {}), (LOGIN, {}), (TICKET, {}),
+                    ("/_nexpoly/auth/exchange", {}), ("/internal/check", {}), ("/assets/file.js", {}),
+                    ("http://other.test/", {}),
+                ):
+                    headers, _ = self.fetch(path, 400, sni=None, host=LEGACY_HOST, **options)
+                    self.assertNotIn("Location", headers)
+                for host in (LEGACY_HOST.split(":")[0], "114.214.255.154:9000", APP + ":9001",
+                             AGENT + ":9001", "other.test:9001"):
+                    self.fetch("/", 400, sni=None, host=host)
+                self.fetch("/", 421, host=LEGACY_HOST)
 
     def test_routing_and_forwarded_headers(self):
         with self.nginx():

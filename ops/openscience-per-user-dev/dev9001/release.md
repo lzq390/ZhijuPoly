@@ -24,6 +24,10 @@ python -IB scripts/dev9001_disk.py probe --data-bytes "$PEAK" --docker-bytes 0
 
 ## 离线生成关闭配置
 
+原 HTTP/IP 书签共用 9001 入口。切换和回退检查只连回环，携带旧 Host 验证跳转至票据指定的 HTTPS 门户，随后单独验证 HTTPS、SNI 和业务响应。切换前须更新三套 Nginx 配置和对应摘要，不能复用旧版配置。
+
+专用策略使用 `task_usage.entitlements.dev9001_policy_version` 从 20 名所有者和独立 U 计算版本。打包、启动和新配额预约均核实名册。门户与 M3 共用每户每分钟 120 次受计量任务的预算，每户最多 4 笔活动账本操作。A–T 为会员，仅 chemistry_small 每 UTC 月 50 次，其他池为零。U 为免费对照，全部池为零。其他用户继续接受会员校验，保留原计量和历史记录，不进入本策略。普通进程不能加载该专用版本接受新预约，Worker 仍可按原版本结算已受理任务。写入策略库不会开启现用旧 API 的全站额度开关。旧 API 不执行这份专用额度，切换前保管新账号凭据。回退前须冻结这批账号并撤销会话，详见[切换步骤](cutover.md)。
+
 ```bash
 python -IB scripts/dev9001_release.py stage --dev-root "$DEV" \
   --ticket "$TICKET" --ticket-sha256 "$TICKET_SHA" --web "$WEB" --plan "$PLAN" --policy "$POLICY"
