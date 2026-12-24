@@ -60,6 +60,8 @@ class Site:
         assert self.rows[worker]["status"] == "running"
         assert not resumed or self.current is None
         self.events.append(("heartbeat" if resumed else "lease", worker))
+        if resumed and self.failure == "heartbeat":
+            raise TimeoutError
 
     def bridge_up(self, start=False):
         assert self.rows[S.API]["status"] == "running"
@@ -71,7 +73,7 @@ class Site:
         assert start != (role in c.running(self.rows, parking=not start))
         self.rows[role].update(status="running" if start else "exited", started="after")
         self.events.append(("start" if start else "stop", role))
-        c.running(self.rows)
+        c.running(self.rows, parking=not start)
         if self.failure == role:
             raise TimeoutError
 
@@ -148,7 +150,67 @@ def test_closed_cutover_and_rollback_never_overlap_writers(site):
         ("start", h.NEW_API), ("start", h.NEW_WORKER), ("start", h.CLOSED),
         ("stop", h.CLOSED), ("stop", h.NEW_WORKER), ("stop", h.NEW_API),
         ("start", S.API), ("start", S.BATCH), ("bridge", True), ("start", h.BACK)]
-    assert site.events[-1] == ("heartbeat", S.BATCH)
+    assert site.events[-2:] == [("heartbeat", S.BATCH), ("drain", None)]
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("failure", ["resume", "heartbeat", "smoke", None])
+def test_reclose_after_failed_or_unconfirmed_resume(site, rollback, failure):
+    site.prepare()
+    site.do("deploy")
+    if rollback:
+        site.do("freeze-new")
+        site.do("L2")
+    action = "resume-old" if rollback else "resume-new"
+    site.failure = failure
+    if failure:
+        with pytest.raises((TimeoutError, ValueError)):
+            site.do(action)
+    else:
+        site.do(action)
+    assert bool(site.current) == (failure == "smoke")
+    writes = site.events.count(("drain", None))
+    for role in ((S.BATCH, h.BACK) if rollback else (h.NEW_WORKER, h.CLOSED)):
+        site.rows[role]["health"] = "unhealthy"
+    site.active = 1
+    site.do("drain-rollback" if rollback else "drain-new")
+    assert site.current and site.events.count(("drain", None)) == writes + (failure != "smoke")
+    assert site.state["phase"] == ("rollback-draining" if rollback else "new-draining")
+    if not rollback:
+        with pytest.raises(ValueError):
+            site.do("freeze-new")
+        site.active = 0
+        site.do("freeze-new")
+        assert site.state["phase"] == "new-off"
+
+
+def test_interrupted_resume_cannot_adopt_intervening_write_epoch(site, monkeypatch):
+    site.prepare()
+    site.do("deploy")
+    site.failure = "heartbeat"
+    with pytest.raises(TimeoutError):
+        site.do("resume-new")
+    before = deepcopy(site.state)
+    monkeypatch.setattr(site, "current_drain", lambda: {"enabled": False, "updated_at": "other"})
+    with pytest.raises(ValueError):
+        site.do("drain-new")
+    assert site.state == before and site.current is None
+
+
+def test_reclose_allows_only_a_known_worker_exit(site):
+    site.prepare()
+    site.do("deploy")
+    site.do("resume-new")
+    worker = site.rows[h.NEW_WORKER]
+    previous = worker["started"]
+    worker.update(status="exited", started="other")
+    with pytest.raises(ValueError, match="Unrelated exit"):
+        site.do("drain-new")
+    worker["started"] = previous
+    site.do("drain-new")
+    site.do("freeze-new")
+    assert site.current and not site.state["running"]
+    assert ("stop", h.NEW_WORKER) not in site.events
 
 
 def test_drain_waits_for_zero_and_rechecks_owner(site):

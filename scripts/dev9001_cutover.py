@@ -29,9 +29,11 @@ ACTIONS = {
     "freeze-new": ("new-draining", "new-off"),
     "L2": ("new-off", "rollback-held"),
     "resume-old": ("rollback-held", "rollback-live"),
+    "drain-rollback": ("rollback-live", "rollback-draining"),
 }
 START = {"deploy": (NEW_API, NEW_WORKER, CLOSED), "L2": (scope.API, scope.BATCH, BACK)}
 STOP = {"freeze-old": (scope.FRONTEND, scope.BATCH, scope.API), "freeze-new": (CLOSED, NEW_WORKER, NEW_API)}
+REDRAIN = {"drain-new": ("new-held", "resume-new"), "drain-rollback": ("rollback-held", "resume-old")}
 
 
 def validate(inventory, package):
@@ -61,14 +63,15 @@ def validate(inventory, package):
     require(len(set(map(r.digest, ids))) == 8, "Reused target")
 
 
-def running(rows, *, parking=False):
+def running(rows, *, parking=False, rollback=False):
     require(set(rows) == OLD | NEW | {BACK}, "Incomplete inventory")
     result = {}
     for role, row in rows.items():
         require(row["status"] in ("created", "exited", "running"), "Unstable service")
         if row["status"] == "running":
             require(row["health"] == "healthy" or (role in (BACK, CLOSED) and row["health"] is None)
-                    or (parking and role in (CLOSED, NEW_WORKER)),
+                    or (parking and role in (CLOSED, NEW_WORKER))
+                    or (rollback and role in (BACK, scope.BATCH)),
                     "Service not healthy")
             result[role] = row["started"]
     require(len(result.keys() & {scope.API, NEW_API}) <= 1
@@ -143,7 +146,8 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
     park = action == "freeze-new" and state["phase"] in ("new-held", "old-off") and (
         pending in ("deploy", "freeze-new") or (pending is None and state["phase"] == "new-held"))
     attempt = {"action": action, "receipt_sha256": receipt_pin}
-    require((state["phase"] == before and state["pending"] in (None, attempt)) or park,
+    interrupted = action in REDRAIN and REDRAIN[action] == (state["phase"], pending)
+    require((state["phase"] == before and state["pending"] in (None, attempt)) or park or interrupted,
             "Unexpected phase or pending action")
     host.preflight(state["phase"] == "original")
     actor = host.inventory["actor"]
@@ -153,7 +157,16 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
             state["B0"] = scope.digest(receipt["B0"])
 
     def observe():
-        return running(host.containers(), parking=action == "freeze-new")
+        rows = host.containers()
+        # A failed worker/edge may already have exited. A different start
+        # time or a missing API still blocks all recovery operations.
+        if action in REDRAIN:
+            for role in ((CLOSED, NEW_WORKER) if action == "drain-new" else (BACK, scope.BATCH)):
+                if rows[role]["status"] == "exited" and role in state["running"]:
+                    require(rows[role]["started"] == state["running"][role], "Unrelated exit")
+                    del state["running"][role]
+        return running(rows, parking=action in ("drain-new", "freeze-new"),
+                       rollback=action == "drain-rollback")
 
     def check():
         require(observe() == state["running"], "Startup generation or service set changed")
@@ -200,10 +213,26 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
     if park and pending == "deploy":
         require(NEW_API in state["running"], "Missing status authority")
     check()
+    if interrupted:
+        # Resume may have committed before the worker lost its heartbeat.
+        # Persist the new pending action and its starting row together. A
+        # restart must never mistake the resume COMMIT for a drain COMMIT.
+        txn = state.pop("transaction", None)
+        live = host.current_drain()
+        if live == state["drain"] and (not txn or txn["before"] == live):
+            state["transaction"] = {"before": live, "after": live}
+        else:
+            require(txn and state["drain"] == txn["before"] and live == txn["after"]
+                    and live["enabled"] is False, "Unrelated write resumption")
+            state.update(drain=None, opened=live)
+        state["history"].append({"interrupted": pending, "row_sha256": scope.digest(live)})
+        state["phase"] = before
     state["pending"] = attempt
     persist(state)
 
     def checkpoint(old, new):
+        if action in REDRAIN:
+            require(old == state["opened"], "Write control changed before re-drain")
         state["transaction"] = {"before": old, "after": new}
         persist(state)
         check_time(approval)
@@ -214,15 +243,18 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         require(current in (txn["before"], txn["after"]), "Unknown control transaction")
         committed = current == txn["after"]
     if action.startswith("drain-"):
-        api = scope.API if action == "drain-old" else NEW_API
+        api = NEW_API if action == "drain-new" else scope.API
         if not committed:
             status = host.status(api)
             require(status["active_jobs_schema_version"] == 5 and status["drain"]["enabled"] is False,
                     "Existing maintenance")
             r.validated_active_total(status, set())
+            if action in REDRAIN:
+                require(status["drain"] == state["opened"], "Unexpected open epoch")
             check()
             host.fence(None, action="drain", actor=actor, checkpoint=checkpoint)
         state["drain"] = owned(host.status(api), host, state["transaction"]["after"], idle=False)
+        state.pop("opened", None)
     elif action in STOP:
         edge, worker, api = STOP[action]
         require((api in state["running"] or (not state["running"] and "status_sha256" in state))
@@ -267,6 +299,7 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         state["drain"] = None
         require(host.status(api)["drain"] == state["transaction"]["after"]
                 and state["transaction"]["after"]["enabled"] is False, "Unconfirmed write resumption")
+        state["opened"] = state["transaction"]["after"]
         host.worker_ready(worker, resumed=True)
     check()
     host.fence(state["drain"], closed=after not in ("old-draining", "old-off"))
