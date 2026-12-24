@@ -382,7 +382,6 @@ def collect_target_snapshot(*, system_configuration_factory=None) -> TargetSnaps
         claim
         for claim in query_systemd_gpu_claims(
             compute_processes=processes,
-            compute_process_query=query_gpu1_compute_processes,
             compute_process_identities={
                 pid: (
                     declarer.process_start_ticks,
@@ -4601,7 +4600,6 @@ class SessionController:
                         claim
                         for claim in query_systemd_gpu_claims(
                             compute_processes=trailing_process_map,
-                            compute_process_query=query_gpu1_compute_processes,
                             compute_process_identities={
                                 pid: (
                                     declarer.process_start_ticks,

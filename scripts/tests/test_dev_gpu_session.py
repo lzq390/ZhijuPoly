@@ -686,11 +686,11 @@ def patch_full_audit_runtime(
         "query_docker_gpu_claims",
         lambda: trailing_docker,
     )
-    monkeypatch.setattr(
-        server,
-        "query_systemd_gpu_claims",
-        lambda **_kwargs: trailing_systemd,
-    )
+
+    def trailing_claims(*, compute_processes, compute_process_identities, system_configuration_factory=None):
+        return trailing_systemd
+
+    monkeypatch.setattr(server, "query_systemd_gpu_claims", trailing_claims)
     monkeypatch.setattr(
         session,
         "require_gpu1_default_compute_mode",
@@ -1179,7 +1179,6 @@ def test_target_inventory_binds_nvml_pid_to_adjacent_process_identity(
         events.append("systemd")
         assert kwargs == {
             "compute_processes": {session.GPU_UUID: frozenset({7001})},
-            "compute_process_query": session.query_gpu1_compute_processes,
             "compute_process_identities": {
                 7001: (
                     declarer.process_start_ticks,
