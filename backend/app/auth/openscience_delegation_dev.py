@@ -139,6 +139,7 @@ class Delegations:
         self.inspect_handoff = inspect_handoff
         self.environment = environment
         self.runtime = runtime
+        self._inflight_native: set[Identity] = set()
         self.workspaces = workspaces
         self.keys = {"gateway": self.gateway_secret}
         if os.environ.get("OPENSCIENCE_M3_ADAPTERS_ENABLED") == "1":
@@ -341,7 +342,7 @@ class Delegations:
                 raise HTTPException(409, "Prediction not queued")
             return Identity(str(row["owner_id"]), str(row["login_id"]), str(body.operation_id))
 
-    def retire_prediction(self, body):
+    def retire_prediction(self, body, local_request):
         """Close both hops durably after the event loop accepted cancellation."""
         with self.auth.connection() as conn:
             # Exchange takes this same row lock before inserting a native
@@ -359,6 +360,19 @@ class Delegations:
             ).fetchone()
             if not closed:
                 raise HTTPException(409, "Prediction not queued")
+            if not local_request:
+                # After a restart the gate is empty even for work that already
+                # ran. A missing receipt cannot prove that execution stopped.
+                # Serialize with claim, rolling back the gateway update too.
+                native = conn.execute(
+                    """
+                    SELECT used_at, response_status FROM openscience_m3.delegations
+                     WHERE operation_id=%s AND audience='nexpoly-native' FOR UPDATE
+                    """,
+                    (body.operation_id,),
+                ).fetchone()
+                if native and (native["used_at"] is not None or native["response_status"] is not None):
+                    raise HTTPException(409, "Prediction not queued")
             # A queued POST already consumed its token and keeps its own
             # receipt. Only retire a token that has not reached claim yet.
             conn.execute(
@@ -611,8 +625,14 @@ class Delegations:
                 return await send({"type": "http.response.body", "body": b"", "more_body": False})
             await send(message)
 
-        with user_context(identity, self.auth.settings):
-            await app(scope, replay, delivery)
+        if self.runtime:
+            self._inflight_native.add(identity)
+        try:
+            with user_context(identity, self.auth.settings):
+                await app(scope, replay, delivery)
+        finally:
+            if self.runtime:
+                self._inflight_native.discard(identity)
 
 
 def install(app, auth, agent, router_identity, gateway_secret, inspect_handoff, *, environment, workspaces):
@@ -634,7 +654,10 @@ def install(app, auth, agent, router_identity, gateway_secret, inspect_handoff, 
             if gate is None or not gate.cancel_assistant(identity):
                 raise HTTPException(409, "Prediction not queued")
             if runtime:
-                await anyio.to_thread.run_sync(authority.retire_prediction, body)
+                # Snapshot on the gate's event loop before a cancelled waiter
+                # can unwind and remove its local request.
+                local_request = identity in authority._inflight_native
+                await anyio.to_thread.run_sync(authority.retire_prediction, body, local_request)
             return JSONResponse({"state": "cancelled"}, headers=PRIVATE)
     else:
         @app.post(ISSUE, dependencies=[Depends(router_identity)])

@@ -296,13 +296,15 @@ async def test_runtime_requires_unix_listener_and_checks_cancellation(runtime, m
         assert (await client.post(m3.ISSUE, headers=headers, json=wrong)).status_code == 403
         gate.cancel_assistant.assert_not_called()
         conn.execute.assert_not_called()
+        conn.execute.return_value.fetchone.side_effect = [{"operation_id": row["operation_id"]}, None]
         assert (await client.post(m3.ISSUE, headers=headers, json=body)).json() == {"state": "cancelled"}
         gate.cancel_assistant.assert_called_once_with(
             Identity(row["owner_id"], str(row["login_id"]), str(row["operation_id"])))
-        isolation, gateway, native = conn.execute.call_args_list
+        isolation, gateway, lock, native = conn.execute.call_args_list
         assert "READ COMMITTED" in isolation.args[0]
         assert "audience='capability-gateway'" in gateway.args[0]
         assert gateway.args[1] == (m3.token_hash(body["operation_token"]), row["operation_id"])
+        assert "FOR UPDATE" in lock.args[0] and lock.args[1] == (row["operation_id"],)
         assert "audience='nexpoly-native' AND used_at IS NULL" in native.args[0]
         assert native.args[1] == (row["operation_id"],)
 
@@ -333,5 +335,22 @@ async def test_running_prediction_keeps_grant_and_cancellation_waits_for_commit(
         assert (await client.post(m3.ISSUE, headers=headers, json=body)).status_code == 409
         conn.execute.assert_not_called()
         gate.cancel_assistant.return_value = True
+        conn.execute.return_value.fetchone.side_effect = [{"operation_id": UUID(actor.request_id)}, None]
         assert (await client.post(m3.ISSUE, headers=headers, json=body)).status_code == 503
-        assert conn.execute.call_count == 3
+        assert conn.execute.call_count == 4
+
+
+@pytest.mark.parametrize("receipt", [None, 200])
+def test_empty_gate_cannot_confirm_cancel_after_native_claim(runtime, monkeypatch, receipt):
+    module, profile = runtime
+    app = module.create_runtime_authority(profile)
+    conn = Mock()
+    monkeypatch.setattr(app.state.auth, "connection", lambda: nullcontext(conn))
+    body = m3.CancelPrediction(action="cancel", operation_token="x"*43, operation_id=uuid4(),
+                               agent_session="y"*43, agent_origin=AGENT)
+    conn.execute.return_value.fetchone.side_effect = [
+        {"operation_id": body.operation_id}, {"used_at": datetime.now(timezone.utc), "response_status": receipt},
+    ]
+    with pytest.raises(HTTPException, match="Prediction not queued"):
+        app.state.openscience_m3.retire_prediction(body, local_request=False)
+    assert conn.execute.call_count == 3
