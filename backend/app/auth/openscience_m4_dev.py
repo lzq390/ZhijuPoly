@@ -13,15 +13,19 @@ from fastapi import HTTPException, Request
 PREFIX = "/internal/openscience/m4/"
 
 
-def install(app, auth, agent_origin, parent_origin, inspect_handoff, *, environment, workspaces):
-    from app.auth.openscience_m4_knowledge import install_knowledge
+def install(app, auth, agent_origin, parent_origin, inspect_handoff, *, environment, workspaces, model_key=None):
     from app.auth.openscience_m4_model import install_model
 
-    keys = {
-        service: Path(os.environ["M4_" + service.upper() + "_KEY_FILE"]).read_bytes().strip()
-        for service in ("model", "knowledge")
-    }
-    if min(map(len, keys.values())) < 32 or keys["model"] == keys["knowledge"]:
+    if (model_key is not None) != (environment == "dev-9001"):
+        raise ValueError("Unexpected model-only authority")
+    if model_key is not None:
+        keys = {"model": model_key}
+    else:
+        keys = {
+            service: Path(os.environ["M4_" + service.upper() + "_KEY_FILE"]).read_bytes().strip()
+            for service in ("model", "knowledge")
+        }
+    if min(map(len, keys.values())) < 32 or len(keys) != len(set(keys.values())):
         raise ValueError("Distinct M4 service identities required")
     generations = Path("/m3generations")
 
@@ -58,10 +62,14 @@ def install(app, auth, agent_origin, parent_origin, inspect_handoff, *, environm
         owner = grant["workspace_user_id"]
         if not active or grant["valid_until"] <= time.time() or owner not in workspaces:
             raise HTTPException(401, "Workspace login expired")
-        try:
-            current = (generations / owner).read_text().strip()
-        except OSError:
-            current = ""
+        if environment == "dev-9001":
+            from .openscience_dev9001 import generation
+            current = generation(owner) or ""
+        else:
+            try:
+                current = (generations / owner).read_text().strip()
+            except OSError:
+                current = ""
         if not re.fullmatch(r"[0-9a-f]{64}", current) or not hmac.compare_digest(
             current.encode(), single("x-m4-generation").encode()
         ):
@@ -97,5 +105,7 @@ def install(app, auth, agent_origin, parent_origin, inspect_handoff, *, environm
         return {**grant, "scope": scope}
 
     app.state.openscience_m4 = True
-    install_knowledge(app, principal, environment=environment)
+    if "knowledge" in keys:
+        from app.auth.openscience_m4_knowledge import install_knowledge
+        install_knowledge(app, principal, environment=environment)
     install_model(app, principal, request_key=keys["model"], environment=environment)

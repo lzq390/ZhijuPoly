@@ -14,6 +14,14 @@ const names = new Set([
   "dft_job_list",
   "dft_job_result",
 ]);
+const predictionTool = "predict_polymer_properties";
+const tg = "Glass transition temperature";
+function isTgCall(data) {
+  const args = data.arguments;
+  return data.tool === predictionTool && args && Object.keys(args).length === 2 &&
+    typeof args.smiles === "string" && args.smiles.trim() && args.smiles.length <= 4096 &&
+    Array.isArray(args.properties) && args.properties.length === 1 && args.properties[0] === tg;
+}
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const ordered = (value) =>
   Array.isArray(value)
@@ -99,17 +107,29 @@ async function unix(socketPath, method, path, headers, payload) {
 export async function toolRouter(config, auth, validate, services = null, {
   capacityFive = false, predictionOwners = capacityFive ? 5 : 0, predictionSlots,
 } = {}) {
-  if (![0, 5, 10, 20].includes(predictionOwners)) throw Error("Invalid prediction capacity");
+  const isolated = config.isolated_tg === true;
+  const mixed = config.mixed_gate === true;
+  if (mixed && (!isolated || predictionOwners !== 20))
+    throw Error("Mixed RF admission requires the offline twenty-owner profile");
+  if (isolated && (!services || config.adapters || !config.gateway_socket?.startsWith("/") || !config.ingressCredential ||
+      !config.peer_sockets || !Object.values(config.peer_sockets).every(p => p.startsWith("/")) ||
+      ![2, 20].includes(predictionOwners) || predictionOwners !== Object.keys(config.peer_sockets).length))
+    throw Error("Invalid isolated Tg gateway");
+  if (!isolated && ![0, 5, 10, 20].includes(predictionOwners)) throw Error("Invalid prediction capacity");
   if (predictionSlots !== undefined && (predictionOwners !== 20 || !config.gateway_socket ||
       !Number.isInteger(predictionSlots) || predictionSlots < 2 || predictionSlots > 8))
     throw Error("Invalid twenty-owner RF slots");
   const slots = predictionSlots ?? 2;
-  const ingress = config.gateway_socket ? (await readFile(config.ingress_file, "utf8")).trim() : null;
+  const ingress = isolated ? config.ingressCredential :
+    config.gateway_socket ? (await readFile(config.ingress_file, "utf8")).trim() : null;
   const adapters = config.adapters ? await connectAdapters(config.adapters, unix) : null;
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
-  const schedulePrediction = predictionOwners ? candidatePredictionQueue(predictionOwners, slots) : null;
+  // Mixed CI shares one FIFO with the portal, after native authentication.
+  // Keep turn cancellation and single-call checks, without a second queue.
+  const schedulePrediction = mixed ? (_owner, _signal, dispatch) => dispatch()
+    : predictionOwners ? candidatePredictionQueue(predictionOwners, slots) : null;
   const gc = () => {
     for (const [k, t] of turns)
       if (t.until <= Date.now()) {
@@ -154,18 +174,32 @@ export async function toolRouter(config, auth, validate, services = null, {
     });
     return handle;
   }
-  function cancelPredictions(page, session) {
+  function cancelPredictions(page, session, forwardingAbort = false) {
     if (!schedulePrediction) return;
+    const delivery = isolated && forwardingAbort ? Promise.withResolvers() : null;
     for (const t of turns.values()) {
-      if (t.page.owner === page.owner && t.session === session) t.prediction.abort();
+      if (t.page.owner === page.owner && t.session === session && (!isolated || t.page.login === page.login)) {
+        if (delivery) t.abortDelivery ??= delivery.promise;
+        t.prediction.abort();
+      }
+    }
+    if (delivery) {
+      // Never hold a response indefinitely if the instance itself is unavailable.
+      const timer = setTimeout(delivery.resolve, 2000).unref();
+      return () => {
+        clearTimeout(timer);
+        delivery.resolve();
+      };
     }
   }
   async function original(t) {
     if (!t || t.until <= Date.now()) throw deny(401, "turn_expired");
+    if (isolated && t.prediction.signal.aborted) throw deny(409, "turn_cancelled");
     await validate(t.page);
     const current = (await readFile(t.page.route.tokenFile, "utf8")).trim();
     if (sha(current) !== t.credential) throw deny(401, "workspace_generation_changed");
     if (t.until <= Date.now()) throw deny(401, "turn_expired");
+    if (isolated && t.prediction.signal.aborted) throw deny(409, "turn_cancelled");
   }
   async function handle(user, req, res) {
     gc();
@@ -174,7 +208,17 @@ export async function toolRouter(config, auth, validate, services = null, {
       t = typeof h === "string" && h.startsWith("Bearer ") && turns.get(h.slice(7));
     if (!t || t.page.owner !== user) throw deny(401, "workspace_turn_required");
     await original(t);
-    if (services && req.url.startsWith("/v1/")) return services.model(req, res, t, bytes);
+    if (services && req.url.startsWith("/v1/")) {
+      try {
+        return await services.model(req, res, t, bytes);
+      } catch (error) {
+        // services.model has already released any queue place. A queued
+        // cancellation must not preempt the workspace's native abort signal
+        // with a transport error. Never alter a response already in flight.
+        if (isolated && t.abortDelivery && !res.headersSent && !res.destroyed) await t.abortDelivery;
+        throw error;
+      }
+    }
     const data = JSON.parse(await bytes(req, 16384));
     if (req.url === "/form") {
       const form = t.form;
@@ -204,6 +248,10 @@ export async function toolRouter(config, auth, validate, services = null, {
           result.tools.some((x) => !names.has(x.name)))
       )
         throw deny(502, "unexpected_tool_catalog");
+      if (isolated) {
+        await original(t);
+        return { tools: result.tools.filter(x => x.name === predictionTool) };
+      }
       if (adapters) result.tools.push(...(await adapters.catalog()));
       if (services) {
         const kb = await services.knowledge(t, "tools/list", {});
@@ -211,6 +259,7 @@ export async function toolRouter(config, auth, validate, services = null, {
       }
       return result;
     }
+    if (isolated && (req.url !== "/call" || !isTgCall(data))) throw deny(403, "only_tg_allowed");
     if (services && req.url === "/call" && ["kb_search", "kb_read_citation"].includes(data.tool)) {
       const result = await services.knowledge(t, "tools/call", {
         name: data.tool,
@@ -232,6 +281,7 @@ export async function toolRouter(config, auth, validate, services = null, {
     let op = t.calls.get(data.call);
     if (op && (op.hash !== hash || op.tool !== data.tool)) throw deny(409, "tool_call_changed");
     if (!op) {
+      if (isolated && t.calls.size) throw deny(409, "only_one_prediction_per_turn");
       op = { id: randomUUID(), tool: data.tool, hash, turn: t, call: data.call, confirmed: false };
       t.calls.set(data.call, op);
       if (data.tool === "dft_job_submit") approvals.set(op.id, op);
@@ -260,7 +310,7 @@ export async function toolRouter(config, auth, validate, services = null, {
       }
       // Match the native operation by fingerprint, without logging the identity,
       // workspace, material, model output or any delegation credentials.
-      const timing = predictionOwners === 20 ? {arrived: performance.now()} : null;
+      const timing = predictionOwners === 20 || isolated ? {arrived: performance.now()} : null;
       let status = 200;
       try {
         connected();
@@ -320,14 +370,35 @@ export async function toolRouter(config, auth, validate, services = null, {
       if (Date.now() >= grant.valid_until * 1000) throw deny(401, "tool_lease_expired");
     }
     if (timing) timing.send = performance.now();
-    const result = await mcp(
-      "tools/call",
-      { name: data.tool, arguments: data.arguments },
-      grant.operation_token,
-    );
+    // The MCP gateway has its own HTTP connection to the native worker.
+    // A workspace abort must explicitly cancel the same signed operation.
+    const cancel = () => {
+      void auth("delegations", {
+        action: "cancel", agent_session: t.page.grant, operation_id: op.id,
+        operation_token: grant.operation_token,
+      }).catch(() => console.warn("Mixed RF cancellation was not acknowledged"));
+    };
+    if (mixed) t.prediction.signal.addEventListener("abort", cancel, { once: true });
+    let result;
+    try {
+      result = await mcp(
+        "tools/call",
+        { name: data.tool, arguments: data.arguments },
+        grant.operation_token,
+      );
+    } finally {
+      if (mixed) t.prediction.signal.removeEventListener("abort", cancel);
+    }
     if (timing) timing.received = performance.now();
     await original(t);
     if (Date.now() >= grant.valid_until * 1000) throw deny(401, "tool_lease_expired");
+    if (isolated) {
+      connected();
+      const payload = result.structuredContent ?? JSON.parse(result.content?.[0]?.text);
+      if (result.isError || Object.keys(payload.predictions ?? {}).length !== 1 ||
+          !Number.isFinite(payload.predictions[tg]) || payload.units?.[tg] !== "°C")
+        throw deny(502, "invalid_tg_result");
+    }
     return result;
   }
   async function adapterCall(t, op, channel) {

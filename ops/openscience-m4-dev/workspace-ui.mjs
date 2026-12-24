@@ -58,7 +58,30 @@ export function predictionCard(reading, locale) {
   return node;
 }
 
-export async function privateKnowledgeChunk(uiRoot, streamAnswers = false, showPredictions = false) {
+// The offline assistant can return *CC* verbatim in its answer. In Markdown
+// those stars turn into emphasis and silently change the polymer to CC.
+// Keep the original text, including the stars, for this turn only.
+export function literalTgAnswer(session, turn, assistants, parts, text) {
+  if (!session || !turn || !text.includes("*")) return text;
+  for (const message of assistants) {
+    if (message.role !== "assistant" || message.sessionID !== session || message.parentID !== turn ||
+        !["m4local", "m4local-responses"].includes(message.providerID)) continue;
+    for (const part of parts[message.id] ?? []) {
+      const input = part.state?.input;
+      if (part.type !== "tool" || part.tool !== "capability_gateway_predict_polymer_properties" ||
+          !part.callID || part.sessionID !== session || part.messageID !== message.id || part.state?.status !== "completed" ||
+          input?.properties?.length !== 1 || input.properties[0] !== "Glass transition temperature" ||
+          typeof input.smiles !== "string" || !input.smiles.includes("*") || !text.includes(input.smiles)) continue;
+      // Inline/fenced code already renders literal stars. Escape only the
+      // matching material in prose, leaving Markdown and copy text intact.
+      return text.split(/(`+[^`]*`+)/gu).map((section, i) => i % 2 ? section :
+        section.replaceAll(input.smiles, () => input.smiles.replaceAll("*", "\\*"))).join("");
+    }
+  }
+  return text;
+}
+
+export async function privateKnowledgeChunk(uiRoot, streamAnswers = false, showPredictions = false, literalTg = false) {
   const original = await readFile(resolve(uiRoot, "." + knowledgeChunk), "utf8");
   if (
     createHash("sha256").update(original).digest("hex") !==
@@ -83,6 +106,12 @@ export async function privateKnowledgeChunk(uiRoot, streamAnswers = false, showP
     // preceding the live explanation. Keep the card outside both answer slots.
     const cards = showPredictions ? `l(mt,{get each(){return (${turnPredictions})(e.sessionID,p()?.id,I(),r.store.part)},
       children:reading=>(${predictionCard})(reading,n.locale())}),` : "";
+    if (literalTg) {
+      const markdown = '"data-slot":"session-turn-markdown",get"data-diffs"(){return O()},get text(){return ae()??""}';
+      if (source.split(markdown).length !== 2) throw Error("Unexpected native Markdown layout");
+      source = source.replace(markdown, () => markdown.replace('ae()??""', () =>
+        `(${literalTgAnswer})(e.sessionID,p()?.id,I(),r.store.part,ae()??"")`));
+    }
     source = source.replace(finalAnswer, () => cards + liveAnswer + finalAnswer);
   }
   return source;

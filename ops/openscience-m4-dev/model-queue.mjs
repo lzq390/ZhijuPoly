@@ -2,7 +2,7 @@
 const refused = (status, message) => Object.assign(new Error(message), { status });
 
 export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
-                                { backgroundDelayMs = 0, capacityPollMs = 250 } = {}) {
+                                { backgroundDelayMs = 0, capacityPollMs = 250, isolatedTg = false } = {}) {
   if (!Number.isInteger(maxOwners) || maxOwners < 1 || ![1, 2].includes(perOwner))
     throw Error("Invalid local model capacity");
   if (!Number.isSafeInteger(backgroundDelayMs) || backgroundDelayMs < 0 || backgroundDelayMs > 60000)
@@ -10,6 +10,8 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
   if (!Number.isSafeInteger(capacityPollMs) || capacityPollMs < 10 || capacityPollMs > 60000)
     throw Error("Invalid capacity poll interval");
   const dynamic = typeof capacity === "function";
+  if (isolatedTg && (dynamic || perOwner !== 1 || ![2,20].includes(maxOwners) ||
+      capacity !== (maxOwners === 2 ? 1 : 2))) throw Error("Invalid offline model queue");
   function streamLimit() {
     const limit = typeof capacity === "function" ? capacity() : capacity;
     if (!Number.isInteger(limit) || limit < 1 || limit > maxOwners * perOwner)
@@ -169,15 +171,22 @@ export function localModelQueue(maxOwners, capacity = 1, perOwner = 1,
       owners.set(owner, state);
     }
     const count = state.active.size + state.waiting.length;
-    // A pending title can overlap a prior title or turn. Preserve one waiting
-    // place for the user's first foreground request when both jobs are auxiliary.
-    const titlesOnly = [...state.active].every(job => job.background);
-    if (count >= 2 && (background || count > 2 || !titlesOnly || state.waiting.some(job => !job.background)))
+    // Separate admission from dispatch. The offline assistant can concurrently
+    // enqueue a user prompt and three title/summary tasks, including active
+    // work. Each owner still runs at most one model stream.
+    const full = isolatedTg
+      ? [...state.active, ...state.waiting].filter(job => job.background === background).length >= (background ? 3 : 1)
+      : count >= 2 && (background || count > 2 || [...state.active].some(job => !job.background) ||
+          state.waiting.some(job => !job.background));
+    if (full)
       throw Object.assign(refused(429, "model_owner_queue_full"), {owner_jobs: count});
     requests.add(id);
     return wait(owner, state, { id, background, expires, signal, order: state.nextOrder++ },
       background ? backgroundDelayMs : 0);
   }
   acquire.streams = () => slots;
+  // Read-only observation for the offline browser exercise. An active call
+  // or a rejected arrival must never count as a queued cancellation.
+  acquire.isWaiting = (owner, id) => owners.get(owner)?.waiting.some(job => job.id === id) === true;
   return acquire;
 }

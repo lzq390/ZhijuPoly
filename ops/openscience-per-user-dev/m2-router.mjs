@@ -4,10 +4,11 @@ import https from "node:https"
 import net from "node:net"
 import { randomBytes } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { readFile, realpath, stat } from "node:fs/promises"
+import { chmod, readFile, realpath, stat } from "node:fs/promises"
 import { dirname, extname, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { once } from "node:events"
+import { gzipSync } from "node:zlib"
 import { patchUiAsset } from "./m2-ui.mjs"
 import { readDurations, addDuration, timeOperation, sendTimings } from "./request-timing.mjs"
 
@@ -142,15 +143,21 @@ async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry) {
     '<head><script src="/_nexpoly/browser.js"' + entryAttribute + '></script>')
   return {boot, index, patchedApp}
 }
-export async function startRouter(c, loadUi = pinnedUi) {
-  const startupSeconds = c.startup_timeout_seconds ?? 35
+export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
+  const edge = c.environment === "dev-9001"
+    ? await (await import("./dev9001/router.mjs")).dev9001Transport(c) : null
+  const assistant = edge?.assistant
+  if ((c.assistant !== undefined && !assistant) || c.m3?.isolated_tg || c.m4?.isolated_tg ||
+      (rehearsalObserver !== undefined && (!assistant || typeof rehearsalObserver !== "function")))
+    throw Error("Invalid offline assistant configuration")
+  const startupSeconds = c.startup_timeout_seconds ?? (edge ? 30 : 35)
   if (!Number.isInteger(startupSeconds) || startupSeconds < 1 || startupSeconds > 605)
     throw Error("Invalid supervisor startup deadline")
   const origin = new URL(c.public_origin)
   const parents = c.parent_origins
-  if (origin.origin !== c.public_origin || origin.port !== String(c.listen_port) ||
+  if (!edge && (origin.origin !== c.public_origin || origin.port !== String(c.listen_port) ||
       !Array.isArray(parents) || !parents.length || parents.some(p => new URL(p).origin !== p || p === origin.origin) ||
-      !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname)) throw Error("Invalid isolated router configuration")
+      !["127.0.0.1","localhost","[::1]"].includes(new URL(c.authority_url).hostname))) throw Error("Invalid isolated router configuration")
   const capacityProfiles = ["capacity_five", "capacity_ten", "capacity_twenty"].filter(key => c[key] === true)
   if (capacityProfiles.length > 1 || (capacityProfiles.length && c.environment !== "deploy-m6")) throw Error("Invalid capacity environment")
   if (c.m4?.deepseek_capacity_file !== undefined &&
@@ -161,8 +168,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
   if (c.rf_slots !== undefined && (c.capacity_twenty !== true || !c.m3?.gateway_socket))
     throw Error("RF slots require the dedicated twenty-owner native gateway")
   const preparedStation = c.capacity_ten === true || c.capacity_twenty === true
-  let predictionOwners = 0
-  if (c.environment !== "dev-m1") {
+  let predictionOwners = assistant?.local_queue_owners ?? 0
+  if (!edge && c.environment !== "dev-m1") {
     const candidates = JSON.parse(await readFile(new URL("../../backend/app/auth/openscience_candidates.json", import.meta.url), "utf8"))
     if (!Object.hasOwn(candidates, c.environment)) throw Error("Invalid isolated router environment")
     const base = candidates[c.environment]
@@ -174,12 +181,15 @@ export async function startRouter(c, loadUi = pinnedUi) {
         (c.environment === "deploy-m6" && c.quota_files !== true))
       throw Error("Wrong origins, services or authority for the selected candidate")
   }
-  if (new URL(c.authority_url).port === "9011" || Number(c.listen_port) === 9011) throw Error("Reserved production port")
+  if (!edge && (new URL(c.authority_url).port === "9011" || Number(c.listen_port) === 9011)) throw Error("Reserved production port")
   const authorityKey = (await readFile(c.service_token_file, "utf8")).trim()
-  if (authorityKey.length < 32) throw Error("Missing trusted authority identity")
+  if (authorityKey.length < 32 || (edge && !/^[A-Za-z0-9_-]{32,256}$/.test(authorityKey))) throw Error("Missing trusted authority identity")
   const uiRoot = await realpath(c.ui_root)
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation,
-    c.capacity_twenty === true && c.phased_entry_check === true)
+  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation || !!edge,
+    !!edge || (c.capacity_twenty === true && c.phased_entry_check === true))
+  // Encode only the reviewed, fixed UI entry once, before accepting traffic.
+  // No page, auth, private API or streaming response shares these bytes.
+  const mainGzip = edge ? gzipSync(patchedApp, {level:3}) : null
   const developmentAssets = new Map()
   let index = baseIndex
   if (c.m3?.adapters) {
@@ -188,7 +198,11 @@ export async function startRouter(c, loadUi = pinnedUi) {
     }
     index = baseIndex.replace("</head>", '<link rel="stylesheet" href="/assets/m3/results-view.css"><script type="module" src="/assets/m3/results-controller.mjs"></script></head>')
   }
-  if (c.m4) {
+  if (assistant) {
+    const {knowledgeChunk, privateKnowledgeChunk} = await import("../openscience-m4-dev/workspace-ui.mjs")
+    // Enable native streaming answers without mounting a knowledge service.
+    developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot, true, true, true))
+  } else if (c.m4) {
     const {knowledgeChunk, privateKnowledgeChunk} = await import("../openscience-m4-dev/workspace-ui.mjs")
     developmentAssets.set(knowledgeChunk, await privateKnowledgeChunk(uiRoot, c.m4.stream_answers === true,
       c.m4.deepseek_capacity_file !== undefined))
@@ -201,34 +215,46 @@ export async function startRouter(c, loadUi = pinnedUi) {
   }
   const pages = new Map(), profiles = new Map(), startups = new Map()
   const secure = origin.protocol === "https:"
-  const cookieName = key => (secure ? "__Host-" : "") + "np_os_m2_" + key
+  const cookieName = key => edge ? "__Host-np_os_dev9001_" + key : (secure ? "__Host-" : "") + "np_os_m2_" + key
   const cookieAttributes = "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
-  function retire(page) {
+  function retire(page, reason) {
     pages.delete(page.key)
-    for (const cancel of page.active) cancel.abort()
+    for (const cancel of page.active) cancel.abort(reason)
     page.active.clear()
   }
   async function auth(path, data, timing, entry = false) {
     let r
     try {
-      r = await fetch(c.authority_url + "/internal/openscience/" + path, {method:"POST", redirect:"error",
+      const options = {method:"POST", redirect:"error",
         headers:{"Authorization":"Bearer " + authorityKey, "Content-Type":"application/json",
           ...(entry ? {"X-Nexpoly-Entry-Check":"1"} : {}),
           ...(timing ? {"X-Nexpoly-Timing-Id":timing.id} : {})},
-        body:JSON.stringify({...data, agent_origin:c.public_origin}), signal:AbortSignal.timeout(2500)})
+        body:JSON.stringify({...data, agent_origin:c.public_origin}), signal:AbortSignal.timeout(2500)}
+      r = edge ? await edge.auth(path, options) : await fetch(c.authority_url + "/internal/openscience/" + path, options)
     } catch { throw new Refusal(503, "authority_unavailable") }
     if (timing) {
       const prefix = path === "tickets/redeem" ? "redeem_" : "validate_"
       for (const [name, duration] of Object.entries(readDurations(r.headers.get("server-timing"), true)))
         addDuration(timing, prefix + name, duration)
     }
+    if (assistant && path === "sessions/validate" && [401,403].includes(r.status))
+      throw Object.assign(new Refusal(401, "session_expired"), {authorityDenied:true})
     if (!r.ok) throw new Refusal(r.status === 401 || r.status === 403 || r.status === 409 || r.status === 410 ? 401 : 503,
       r.status < 500 ? "session_expired" : "authority_unavailable")
     return r.json()
   }
   function gate(page, fresh = true) {
-    if (!page || pages.get(page.key) !== page || profiles.get(page.profile)?.login !== page.login || Date.now() >= page.expiry || (fresh && Date.now() >= page.until)) {
+    if (!page || pages.get(page.key) !== page || profiles.get(page.profile)?.login !== page.login ||
+        (edge && !edge.current(page.route)) || Date.now() >= page.expiry || (fresh && Date.now() >= page.until)) {
       if (page) retire(page)
+      throw new Refusal(401, "session_expired")
+    }
+  }
+  async function edgeToken(page) {
+    try {
+      return await edge.credential(page.route)
+    } catch {
+      retire(page)
       throw new Refusal(401, "session_expired")
     }
   }
@@ -237,6 +263,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
     try {
       const r = await timeOperation(timing, "validate_call",
         () => auth("sessions/validate", {agent_session:page.grant}, timing, entry))
+      if (edge && page.active.size) await edgeToken(page)
       // Retired pages cannot be revived by a concurrent successful response.
       gate(page, false)
       if (r.user_id !== page.user || r.workspace_user_id !== page.owner || r.session_id !== page.login || r.environment !== c.environment)
@@ -250,7 +277,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
       }
       gate(page)
     } catch (e) {
-      if (e.status === 401) retire(page)
+      if (e.status === 401) retire(page, assistant && e.authorityDenied ? e : undefined)
       throw e
     }
   }
@@ -271,17 +298,25 @@ export async function startRouter(c, loadUi = pinnedUi) {
     }
     return timeOperation(timing, "validate_wait", () => page.check)
   }
-  function workspace(owner) {
+  function workspace(owner, exchangeTiming) {
     if (!startups.has(owner)) {
+      const started = exchangeTiming && performance.now()
       startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:preparedStation ? "attach" : "ensure",environment:c.environment,user_id:owner},
-        startupSeconds * 1000, preparedStation)
+        startupSeconds * 1000, preparedStation || !!edge)
         .then(async r => {
+          if (exchangeTiming) {
+            exchangeTiming.durations.ensure_rpc = performance.now() - started
+            exchangeTiming.ensure = r.ensure_ms
+            return timeOperation(exchangeTiming, "bind", () => edge.bind(owner, r))
+          }
+          if (edge) return edge.bind(owner, r)
           if (r.environment !== c.environment || r.user_id !== owner || r.state !== "running" || !/^[0-9a-f]{32}$/.test(r.workspace))
             throw new Refusal(503,"workspace_unavailable")
           const runtime = resolve(dirname(c.supervisor_socket), r.workspace)
           const socket = resolve(runtime, "transport/api")
           if (!(await stat(socket)).isSocket()) throw new Refusal(503,"workspace_transport_unavailable")
-          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume:["nfs-ext4-user-quota","direct-ext4-user-quota"].includes(r.storage_backend)}
+          const quotaVolume = ["nfs-ext4-user-quota","direct-ext4-user-quota"].includes(r.storage_backend)
+          return {socket, tokenFile:resolve(runtime,"secret/token"), quotaVolume}
         }).finally(() => startups.delete(owner)))
     }
     return startups.get(owner)
@@ -311,6 +346,10 @@ export async function startRouter(c, loadUi = pinnedUi) {
     res.end()
   }
   async function exchange(req, res) {
+    // No timing flag from the browser can enable the offline measurements.
+    // In particular do not send a timing ID or inject an authorization hint.
+    const observed = assistant?.mixed_gate && rehearsalObserver && process.env.DEV9001_CHAIN_PROFILE === "nine"
+      ? {start:performance.now(), durations:{interim_recheck:0}} : null
     const parent = req.headers.origin
     if (!parents.includes(parent) || (req.headers["content-type"] || "").split(";")[0] !== "application/x-www-form-urlencoded")
       throw new Refusal(403, "origin_denied")
@@ -320,10 +359,13 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (!opaque(handoff) || !opaque(profileId) || !opaque(form.get("ticket"))) throw new Refusal(400, "invalid_handoff")
     try {
       const timing = res.workspaceTiming
-      const r = await timeOperation(timing, "redeem", () => auth("tickets/redeem",
+      const clock = observed ?? timing
+      const r = await timeOperation(clock, "redeem", () => auth("tickets/redeem",
         {ticket:form.get("ticket"), handoff_id:handoff, parent_origin:parent}, timing))
       if (r.handoff_id !== handoff || r.environment !== c.environment || !r.workspace_user_id || !r.session_id ||
           !r.agent_session || !Number.isFinite(r.issued_at) || !Number.isFinite(r.login_issued_at)) throw new Refusal(403, "invalid_handoff")
+      if (edge && (r.user_id !== r.workspace_user_id || !edge.registered(r.user_id) ||
+          !(expires(r) > Date.now()))) throw new Refusal(403, "invalid_handoff")
       const profile = parent + "/" + profileId
       const prior = profiles.get(profile)
       // Ticket issuance can race logout/re-login. A delayed ticket from an
@@ -335,8 +377,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
         if (prior && prior.login !== r.session_id)
           for (const page of pages.values()) if (page.profile === profile && page.login !== r.session_id) retire(page)
       }
-      const recheck = async () => {
-        const current = await timeOperation(timing, "final_recheck", () => auth("sessions/validate", {agent_session:r.agent_session}, timing))
+      const recheck = async route => {
+        const current = await timeOperation(clock, observed && !route ? "interim_recheck" : "final_recheck",
+          () => auth("sessions/validate", {agent_session:r.agent_session}, timing))
         if (current.session_id !== r.session_id || current.user_id !== r.user_id || current.workspace_user_id !== r.workspace_user_id ||
             current.environment !== c.environment || profiles.get(profile)?.login !== r.session_id || !(expires(current) > Date.now()))
           throw new Refusal(401,"stale_handoff")
@@ -344,7 +387,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
       }
       // No page or cookie exists while waiting. A shared ensure can finish even
       // when one login expires. Recheck each waiting login on its own deadline.
-      const startup = timeOperation(timing, "attach", () => workspace(r.workspace_user_id)).catch(error => {
+      const startup = timeOperation(clock, "attach", () => workspace(r.workspace_user_id, observed)).catch(error => {
         if (error instanceof Refusal && error.message === "workspace_disk_low_watermark") {
           if (c.quota_files === true) return {cleanupOnly:true}
           throw new Refusal(503,"workspace_capacity")
@@ -358,9 +401,15 @@ export async function startRouter(c, loadUi = pinnedUi) {
           const interval = Math.max(100, Math.min(20000, expires(grant) - Date.now()))
           route = await Promise.race([startup, new Promise(done => {timer = setTimeout(done, interval)})])
         } finally { clearTimeout(timer) }
-        grant = await recheck()
+        grant = await recheck(route)
       }
       const current = grant
+      if (edge && !route.cleanupOnly) {
+        if (observed) await timeOperation(observed, "transport_check", () => edge.credential(route))
+        else await edge.credential(route)
+        if (!edge.current(route) || profiles.get(profile)?.login !== r.session_id || !(expires(current) > Date.now()))
+          throw new Refusal(401,"stale_handoff")
+      }
       const key = id(), cookie = id()
       pages.set(key, {key,cookie,grant:r.agent_session,login:r.session_id,user:r.user_id,owner:r.workspace_user_id,profile,
         checked:Date.now(),until:expires(current),expiry:Number(current.expires_at)*1000,route,active:new Set()})
@@ -371,23 +420,36 @@ export async function startRouter(c, loadUi = pinnedUi) {
       })
       res.setHeader("Set-Cookie", [...expired.map(name => name + "=; Max-Age=0" + cookieAttributes),
         cookieName(key) + "=" + cookie + "; Max-Age=" + Math.max(1, Math.floor(current.expires_at-Date.now()/1000)) + cookieAttributes])
+      // A login joining another handoff's in-flight startup has no separate
+      // RPC to attribute. Do not publish an incomplete breakdown.
+      if (observed && !route.cleanupOnly) {
+        const header = edge.exchangeHeader(observed)
+        if (header) res.setHeader("Server-Timing",header)
+      }
       shell(res,parent,{type:route.cleanupOnly ? "nexpoly:openscience:cleanup" : "nexpoly:openscience:ready",
         handoff_id:handoff,page_context:key},true)
     } catch (e) { shell(res,parent,{type:"nexpoly:openscience:error",handoff_id:handoff,reason:e instanceof Refusal ? e.message : "workspace_unavailable"}) }
   }
   let tools, formAdapter, m4
-  if (c.m4) {
+  const validateTool = assistant ? async page => {
+    await validate(page, undefined, true)
+    if (page.clientClosed || page.route.cleanupOnly) throw new Refusal(401, "session_expired")
+    await edgeToken(page)
+    gate(page)
+  } : validate
+  if (c.m4 || assistant) {
     const { services } = await import("../openscience-m4-dev/services.mjs")
-    m4 = await services(c.m4, validate)
+    m4 = await services(assistant || c.m4, validateTool, {rehearsalObserver})
   }
   if (c.m3 || m4) {
     const { toolRouter } = await import("../openscience-m3-dev/tool-router.mjs")
-    tools = await toolRouter(c.m3 || c.m4, auth, validate, m4, {predictionOwners, predictionSlots:c.rf_slots})
+    tools = await toolRouter(assistant || c.m3 || c.m4, auth, validateTool, m4,
+      {predictionOwners, predictionSlots:assistant && predictionOwners === 20 ? 8 : c.rf_slots})
     if (c.m3?.adapters) ({formAdapter} = await import("../openscience-m3-dev/adapter-router.mjs"))
   }
   async function forward(req, res, url, path, page) {
     const toolRequest = tools && req.method === "POST"
-    const permissionReply = toolRequest && /^\/permission\/per_[a-zA-Z0-9_-]+\/reply$/.test(path)
+    const permissionReply = !assistant && toolRequest && /^\/permission\/per_[a-zA-Z0-9_-]+\/reply$/.test(path)
     const form = toolRequest && formAdapter?.(path)
     const quotaDelete = c.quota_files === true && req.method === "DELETE" && path === "/file/content"
     if (!form && !permissionReply && !quotaDelete && !allows(req.method, path)) throw new Refusal(403, "route_disabled")
@@ -414,9 +476,9 @@ export async function startRouter(c, loadUi = pinnedUi) {
       let submitted = false
       try {
         const checkStarted = res.workspaceTiming ? performance.now() : 0
-        const token = (await readFile(page.route.tokenFile,"utf8")).trim()
-        if (!/^[a-f0-9]{64}$/.test(token)) throw new Refusal(503,"workspace_unavailable")
-        if (!(await stat(page.route.socket)).isSocket()) throw new Refusal(503,"workspace_restarting")
+        const token = edge ? await edgeToken(page) : (await readFile(page.route.tokenFile,"utf8")).trim()
+        if (!edge && !/^[a-f0-9]{64}$/.test(token)) throw new Refusal(503,"workspace_unavailable")
+        if (!edge && !(await stat(page.route.socket)).isSocket()) throw new Refusal(503,"workspace_restarting")
         if (res.workspaceTiming) addDuration(res.workspaceTiming, "transport_check", performance.now() - checkStarted)
         gate(page)
         controller.signal.throwIfAborted()
@@ -431,6 +493,7 @@ export async function startRouter(c, loadUi = pinnedUi) {
           }
           // Validation and transport recovery can outlive a page grant.
           await validate(page, res.workspaceTiming)
+          if (edge) await edgeToken(page)
           gate(page)
           controller.signal.throwIfAborted()
         }
@@ -440,7 +503,15 @@ export async function startRouter(c, loadUi = pinnedUi) {
         if (prompt) headers["x-nexpoly-tool-turn"] = tools.begin(page, prompt[1], token, res)
         if (toolRequest && predictionOwners) {
           const abort = /^\/session\/(ses_[a-zA-Z0-9_-]+)\/abort$/.exec(path)
-          if (abort) tools.cancelPredictions(page, abort[1])
+          if (abort) {
+            // Revoke queued work immediately. Let the actual Abort request reach
+            // the workspace before a refused queue entry can look like an API failure.
+            const delivered = tools.cancelPredictions(page, abort[1], !!assistant)
+            if (delivered) {
+              res.once("finish", delivered)
+              res.once("close", delivered)
+            }
+          }
         }
         const up = http.request({socketPath:page.route.socket,path:path+url.search,method:req.method,
           headers:{...headers,authorization:"Bearer " + token},agent:false,signal:controller.signal})
@@ -455,6 +526,12 @@ export async function startRouter(c, loadUi = pinnedUi) {
       } catch (error) {
         const restarting = error.message === "workspace_restarting" || ["ENOENT","ECONNREFUSED","ECONNRESET","EPIPE"].includes(error.code)
         if (!restarting) throw error
+        // Never re-attach a prior dev-9001 page to a replacement instance.
+        if (edge) {
+          retire(page)
+          if (writing && submitted) throw new Refusal(503,"workspace_write_unconfirmed")
+          throw new Refusal(401, "session_expired")
+        }
         if (!allowRecovery) throw new Refusal(503,"workspace_unavailable")
         gate(page)
         controller.signal.throwIfAborted()
@@ -492,7 +569,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
     for (const [key, value] of profiles) if (Date.now() - value.issued * 1000 > 86400000 && ![...pages.values()].some(p => p.profile === key)) profiles.delete(key)
   }, 500).unref()
   async function handle(req, res) {
-    if (req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//")) throw new Refusal(403,"origin_denied")
+    if ((edge && !edge.accepts(req)) || req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//"))
+      throw new Refusal(403,"origin_denied")
     const url = new URL(req.url, origin), path = url.pathname
     const action = c.capacity_twenty === true && c.chat_action_timing === true &&
       req.headers["x-nexpoly-action-timing"] === "1" && (
@@ -510,7 +588,8 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (path === "/_nexpoly/browser.js" && req.method === "GET") return reply(res,200,boot,MIME[".js"])
     if (path === "/_nexpoly/status" && req.method === "GET") {
       const page = scope(req,url)
-      await validate(page, res.workspaceTiming, preparedStation && req.headers["x-nexpoly-entry-check"] === "1")
+      await validate(page, res.workspaceTiming, (preparedStation || !!edge) && req.headers["x-nexpoly-entry-check"] === "1")
+      if (edge && !page.route.cleanupOnly) await edgeToken(page)
       gate(page)
       if (page.clientClosed) throw new Refusal(401,"session_expired")
       return reply(res,200,{authorized:true,valid_until_ms:page.until})
@@ -557,7 +636,17 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (!fixed) throw new Refusal(404,"not_found")
     if (fixed === "/index.html") return reply(res,200,index,MIME[".html"])
     if (developmentAssets.has(fixed)) return reply(res,200,developmentAssets.get(fixed),MIME[extname(fixed)])
-    if (fixed === mainJs) return reply(res,200,patchedApp,MIME[".js"])
+    if (fixed === mainJs) {
+      if (mainGzip) {
+        res.setHeader("Vary","Accept-Encoding")
+        if (req.headers["accept-encoding"]?.split(",").some(value => value.trim().toLowerCase() === "gzip")) {
+          res.setHeader("Content-Encoding","gzip")
+          res.setHeader("Content-Length",mainGzip.length)
+          return reply(res,200,mainGzip,MIME[".js"])
+        }
+      }
+      return reply(res,200,patchedApp,MIME[".js"])
+    }
     const file = await realpath(resolve(uiRoot, "." + fixed)).catch(() => null)
     if (!file || !file.startsWith(uiRoot + sep) || !MIME[extname(file)] || !(await stat(file)).isFile()) throw new Refusal(404,"not_found")
     res.writeHead(200,{"Content-Type":MIME[extname(file)],"Cache-Control":"public, max-age=300"})
@@ -571,10 +660,21 @@ export async function startRouter(c, loadUi = pinnedUi) {
     if (e.code === "DRAFT_NOT_IN_SESSION" || e.code === "INVALID_ACTION") return reply(res,e.status,{ok:false,error:{code:e.code}})
     reply(res,e.status || 502,{error:e instanceof Refusal ? e.message : "workspace_unavailable"})
   })
-  const srv = secure ? https.createServer({key:await readFile(c.tls_key_file),cert:await readFile(c.tls_cert_file)},handler) : http.createServer(handler)
+  const srv = secure && !edge ? https.createServer({key:await readFile(c.tls_key_file),cert:await readFile(c.tls_cert_file)},handler) : http.createServer(handler)
   srv.on("close",() => {clearInterval(heartbeat); tools?.close(); for (const p of pages.values()) retire(p)})
-  srv.listen(c.listen_port,"127.0.0.1")
-  await once(srv,"listening")
+  try {
+    if (edge) srv.listen(edge.listener)
+    else srv.listen(c.listen_port,"127.0.0.1")
+    await once(srv,"listening")
+  } catch (error) {
+    clearInterval(heartbeat)
+    tools?.close()
+    throw error
+  }
+  if (edge) {
+    try { await chmod(edge.listener, 0o660) }
+    catch (error) { srv.close(); throw error }
+  }
   return srv
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

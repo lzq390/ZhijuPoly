@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -80,6 +81,16 @@ class AdapterContext(BaseModel):
     arguments_sha256: Digest
 
 
+class CancelPrediction(BaseModel):
+    """The mixed CI router cancels only the operation it has already been issued."""
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["cancel"]
+    agent_session: Token
+    agent_origin: str = Field(max_length=256)
+    operation_id: UUID
+    operation_token: Token
+
+
 class Exchange(AdapterContext):
     method: Literal["GET", "POST"]
     path: str = Field(min_length=1, max_length=300)
@@ -142,6 +153,11 @@ class Delegations:
     def current_generation(self, workspace, expected):
         if workspace not in self.workspaces or not isinstance(expected, str):
             return False
+        if self.environment == "dev-9001":
+            from .openscience_dev9001 import generation
+
+            current = generation(workspace)
+            return current is not None and hmac.compare_digest(current, expected)
         try:
             marker = (GENERATIONS / workspace).read_bytes()
         except OSError:
@@ -167,6 +183,11 @@ class Delegations:
         return grant
 
     def issue(self, body):
+        if self.environment == "dev-9001" and (
+            body.tool != "predict_polymer_properties" or body.channel != "model" or body.confirmed
+            or body.draft_id is not None or body.revision is not None or body.job_id is not None
+        ):
+            raise HTTPException(403, "Only delegated prediction is available")
         if body.agent_origin != self.agent or (body.tool == "dft_job_submit" and not body.confirmed):
             raise HTTPException(403, "Tool operation was not authorized")
         family = adapters.service(body.tool)
@@ -290,6 +311,17 @@ class Delegations:
             raise HTTPException(403, "Tool operation scope mismatch")
         return row, deadline
 
+    def cancellation_identity(self, body):
+        if self.environment != "dev-9001" or self.agent != body.agent_origin:
+            raise HTTPException(403, "Wrong cancellation scope")
+        with self.auth.connection() as conn:
+            row, _ = self.lookup(conn, token_hash(body.operation_token), "capability-gateway")
+            grant = self.live_handoff(conn, "agent_hash", token_hash(body.agent_session))
+            if (row["tool"] != "predict_polymer_properties" or row["operation_id"] != body.operation_id
+                    or str(row["handoff_id"]) != grant["handoff_id"]):
+                raise HTTPException(403, "Wrong prediction grant")
+            return Identity(str(row["owner_id"]), str(row["login_id"]), str(body.operation_id))
+
     def context(self, body, service):
         with self.auth.connection() as conn:
             row, deadline = self.checked_operation(conn, body, service)
@@ -330,11 +362,22 @@ class Delegations:
             )
         return {"access_token": access, "operation_id": str(row["operation_id"]), "valid_until": deadline}
 
-    def claim(self, digest, method, path, query, payload_digest, service):
+    def claim(self, digest, method, path, query, payload_digest, service, payload=None):
         with self.auth.connection() as conn:
             row, deadline = self.lookup(conn, digest, "nexpoly-native")
             if adapters.service(row["tool"]) != service:
                 raise HTTPException(403, "Wrong native calling service")
+            if self.environment == "dev-9001":
+                try:
+                    args = json.loads(payload)
+                except (TypeError, ValueError, RecursionError):
+                    raise HTTPException(403, "Invalid prediction payload") from None
+                if (not isinstance(args, dict) or set(args) != {"smiles", "properties"}
+                        or not isinstance(args["smiles"], str) or not re.fullmatch(r"\*C{2,21}\*", args["smiles"])
+                        or args["properties"] != ["Glass transition temperature"]
+                        or token_hash(json.dumps(args, sort_keys=True, separators=(",", ":"))).hex()
+                        != row["arguments_sha256"]):
+                    raise HTTPException(403, "Prediction differs from approved arguments")
             if (row["method"], row["path"], row["query"], row["request_sha256"]) != (
                 method,
                 path,
@@ -358,6 +401,14 @@ class Delegations:
             (row["workspace_user_id"], row["workspace_generation"]),
             row["native_key"],
         )
+
+    def can_deliver(self, digest):
+        try:
+            with self.auth.connection() as conn:
+                self.lookup(conn, digest, "nexpoly-native")
+            return True
+        except HTTPException:
+            return False
 
     def receipt(self, digest, status, request_id, usage_id):
         with self.auth.connection() as conn:
@@ -400,20 +451,24 @@ class Delegations:
                 query = scope["query_string"].decode("ascii")
             except UnicodeDecodeError:
                 raise HTTPException(400, "Invalid native query") from None
+            assistant = self.environment == "dev-9001"
+            if assistant and await Request(scope, receive).is_disconnected():
+                return
+            body = bytes(request_body)
             identity, deadline, generation, native_key = await anyio.to_thread.run_sync(
                 self.claim,
                 digest,
                 scope["method"],
                 scope["path"],
                 query,
-                hashlib.sha256(request_body).hexdigest(),
+                hashlib.sha256(body).hexdigest(),
                 service,
+                body,
             )
         except HTTPException as e:
             return await JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=PRIVATE)(
                 scope, receive, send
             )
-        body = bytes(request_body)
         offered = False
 
         async def replay():
@@ -446,6 +501,9 @@ class Delegations:
             },
             auth_token=None,
         )
+        if assistant and getattr(scope["app"].state, "mixed_gate", None) is not None:
+            # Only this private, verified ASGI hop can supply the recheck.
+            scope["state"]["revalidate_delegation"] = lambda: self.can_deliver(digest)
         denied = False
 
         async def delivery(message):
@@ -461,7 +519,8 @@ class Delegations:
                     native_headers.get("x-usage-request-id"),
                     native_headers.get("x-usage-operation-id"),
                 )
-                if time.time() >= deadline or not self.current_generation(*generation):
+                if (time.time() >= deadline or not self.current_generation(*generation)
+                        or (assistant and not await anyio.to_thread.run_sync(self.can_deliver, digest))):
                     denied = True
                     return await JSONResponse(
                         {"detail": "Native authorization expired", "code": "native_response_withheld"},
@@ -494,9 +553,21 @@ def install(app, auth, agent, router_identity, gateway_secret, inspect_handoff, 
     )
     app.state.openscience_m3 = authority
 
-    @app.post(ISSUE, dependencies=[Depends(router_identity)])
-    def issue(body: Operation):
-        return JSONResponse(authority.issue(body), headers=PRIVATE)
+    if (environment == "dev-9001" and getattr(app.state, "assistant_ci", False)
+            and os.getenv("DEV9001_CHAIN_MIXED") == "1"):
+        @app.post(ISSUE, dependencies=[Depends(router_identity)])
+        async def issue_or_cancel(body: Operation | CancelPrediction):
+            if isinstance(body, Operation):
+                return JSONResponse(await anyio.to_thread.run_sync(authority.issue, body), headers=PRIVATE)
+            identity = await anyio.to_thread.run_sync(authority.cancellation_identity, body)
+            gate = getattr(app.state, "mixed_gate", None)
+            if gate is None or not gate.cancel_assistant(identity):
+                raise HTTPException(409, "Prediction not queued")
+            return JSONResponse({"state": "cancelled"}, headers=PRIVATE)
+    else:
+        @app.post(ISSUE, dependencies=[Depends(router_identity)])
+        def issue(body: Operation):
+            return JSONResponse(authority.issue(body), headers=PRIVATE)
 
     def gateway_identity(request: Request):
         if authority.service_identity(request.headers) != "gateway":
