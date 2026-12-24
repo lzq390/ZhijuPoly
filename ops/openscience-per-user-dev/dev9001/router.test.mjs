@@ -99,7 +99,9 @@ test("the router and supervisor require the same private two- or twenty-slot reg
   const plan = registry(2), {a,b} = plan.owners
   const write = data => writeFile(file, typeof data === "string" ? data : JSON.stringify(data), {mode:0o600})
   await write(plan)
-  assert.ok((await dev9001Transport(config)).registered(a.user_id))
+  const pair = await dev9001Transport(config)
+  assert.ok(pair.registered(a.user_id))
+  assert.ok(pair.registered(b.user_id))
   for (const registry_json of [undefined, "relative.json", file.replace("/plan", "/./plan")])
     await assert.rejects(dev9001Transport({...config, registry_json}))
   await symlink(file, alias)
@@ -126,6 +128,22 @@ test("the router and supervisor require the same private two- or twenty-slot reg
     await write(raw)
     await assert.rejects(dev9001Transport(config), /Invalid 9001 registry/)
   }
+
+  // Role names, not JSON insertion order, select the twenty routable owners.
+  const full = registry(21), control = full.owners.u
+  full.owners = Object.fromEntries(Object.entries(full.owners).reverse())
+  await write(full)
+  const edge = await dev9001Transport(config)
+  for (const [role, row] of Object.entries(full.owners))
+    assert.equal(edge.registered(row.user_id), role !== "u", role)
+  await assert.rejects(edge.bind(control.user_id, {
+    ...control, deployment:full.deployment, storage_backend:"direct-ext4-user-quota",
+    quota:{filesystem_uuid:control.filesystem_uuid}, state:"running", generation:1,
+  }), /Wrong 9001 workspace/)
+  // The control must still have its own unique disk in the storage registry.
+  control.filesystem_uuid = full.owners.a.filesystem_uuid
+  await write(full)
+  await assert.rejects(dev9001Transport(config), /Invalid 9001 registry/)
 })
 
 test("dev-9001 edge, authority, supervisor and twenty private workspace sockets", async t => {
@@ -241,6 +259,13 @@ test("dev-9001 edge, authority, supervisor and twenty private workspace sockets"
   const mixed = await exchange(issue(randomUUID(), randomUUID()).form)
   assert.match(mixed.text, /invalid_handoff/)
   assert.match((await exchange(issue(randomUUID()).form)).text, /invalid_handoff/)
+  // Even a mistaken grant for the capacity control must never reach ensure
+  // or issue a cleanup page when storage reports low water.
+  const control = plan.owners.u.user_id
+  instances.set(control, {low:true})
+  const blocked = await exchange(issue(control).form)
+  assert.match(blocked.text, /invalid_handoff/)
+  assert.equal(blocked.headers["set-cookie"], undefined)
   assert.equal(ensures, 0)
   const pages = await Promise.all(Object.values(plan.owners).slice(0,20).map(async row => {
     const owner = row.user_id

@@ -44,19 +44,21 @@ async function registry(path) {
       ![2,20].includes(data.max_active) || !exactKeys(data.owners, roles) ||
       /:\s*\d+[.eE]/.test(raw) || raw.split(":").length - 1 !== keys.length + roles.length * (1 + fields.length))
     throw Error("Invalid 9001 registry")
-  const owners = new Map(), volumes = new Set([data.backing_uuid]), uids = new Set(), workspaces = new Set()
+  const users = new Set(), volumes = new Set([data.backing_uuid]), uids = new Set(), workspaces = new Set()
   for (const row of Object.values(data.owners)) {
     if (!exactKeys(row, fields) || row.environment !== data.environment || !uuid(row.user_id) ||
         !hex32(row.workspace) || !uuid(row.filesystem_uuid) || !Number.isInteger(row.uid) ||
         row.uid < 210000 || row.uid >= 100210000 || row.gid !== row.uid ||
-        owners.has(row.user_id) || volumes.has(row.filesystem_uuid) || uids.has(row.uid) || workspaces.has(row.workspace))
+        users.has(row.user_id) || volumes.has(row.filesystem_uuid) || uids.has(row.uid) || workspaces.has(row.workspace))
       throw Error("Invalid 9001 registry owner")
-    owners.set(row.user_id, row)
+    users.add(row.user_id)
     volumes.add(row.filesystem_uuid)
     uids.add(row.uid)
     workspaces.add(row.workspace)
   }
-  return {deployment:data.deployment, owners, activeOwners:roles.slice(0, data.max_active).map(k => data.owners[k])}
+  // Validate every disk above, including the capacity control. Only the
+  // active role set may enter a workspace, obtain cleanup access or use tools.
+  return {deployment:data.deployment, activeOwners:roles.slice(0, data.max_active).map(k => data.owners[k])}
 }
 
 async function credential(route) {
@@ -208,7 +210,8 @@ export async function dev9001Transport(c) {
   if (!secret.isFile() || secret.mode & 0o027 || secret.size > 258 || resolve(c.service_token_file) !== c.service_token_file)
     throw Error("Expected a private 9001 authority credential")
   const host = new URL(c.public_origin).host
-  const {deployment, owners, activeOwners} = await registry(c.registry_json)
+  const {deployment, activeOwners} = await registry(c.registry_json)
+  const routable = new Map(activeOwners.map(row => [row.user_id, row]))
   const assistant = c.assistant ? await assistantProfile(dir, activeOwners, authoritySocket, c.service_token_file) : null
   if (c.mixed_gate) {
     if (activeOwners.length !== 20) throw Error("Shared RF requires 20 registered workspaces")
@@ -219,11 +222,11 @@ export async function dev9001Transport(c) {
     listener, assistant, exchangeHeader,
     accepts:req => edgeRequest(req, host),
     auth:(path, options) => authority(authoritySocket, path, options, assistant),
-    registered:owner => owners.has(owner),
+    registered:owner => routable.has(owner),
     current:route => route.cleanupOnly || active.get(route.owner) === route,
     credential,
     async bind(owner, result) {
-      const row = owners.get(owner)
+      const row = routable.get(owner)
       if (!row || result.deployment !== deployment || result.environment !== row.environment ||
           result.user_id !== owner || result.uid !== row.uid || result.gid !== row.gid ||
           result.workspace !== row.workspace || result.storage_backend !== "direct-ext4-user-quota" ||
