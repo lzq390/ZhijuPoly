@@ -657,8 +657,10 @@ def workbench_status(request: Request):
     size = min(settings.assistant_image_max_bytes, TG_ASSISTANT_DEFAULT_IMAGE_MAX_BYTES)
     return TgAssistantStatusResponse(
         enabled=True,
-        configured=tg_assistant_configured(api_key=settings.assistant_api_key,
-                                          base_url=settings.assistant_base_url, model=settings.assistant_model),
+        # Both intent classification and answers require the Responses API.
+        configured=(getattr(settings, "assistant_transport", None) == "responses"
+                    and tg_assistant_configured(api_key=settings.assistant_api_key,
+                                                base_url=settings.assistant_base_url, model=settings.assistant_model)),
         image={"supported": True, "max_files": 2, "max_canvas_snapshots": 1, "max_user_upload_files": 1,
                "max_bytes": size, "max_total_bytes": 2 * size, "accepted_mime_types": list(TG_ASSISTANT_IMAGE_MIME_TYPES)},
     )

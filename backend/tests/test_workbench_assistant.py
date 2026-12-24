@@ -29,7 +29,8 @@ def client(monkeypatch):
     monkeypatch.setattr("app.task_control._start_checker", lambda _: True)
     app = FastAPI()
     app.state.settings = SimpleNamespace(assistant_api_key="fixture", assistant_base_url="https://fixture.test/v1",
-                                         assistant_model="fixture", assistant_image_max_bytes=50000)
+                                         assistant_model="fixture", assistant_image_max_bytes=50000,
+                                         assistant_transport="responses")
     app.include_router(routes.router)
     with user_context(Identity("11111111-1111-1111-1111-111111111111")), TestClient(app) as client:
         yield client
@@ -208,6 +209,47 @@ def metered(client, monkeypatch):
     client.app.state.entitlement_policy = json.loads(policy.read_text())
     client.app.state.entitlement_repository = Repository()
     return client.app.state.entitlement_repository
+
+
+@pytest.mark.parametrize("transport", ["chat_completions", None])
+def test_workbench_requires_explicit_responses_before_reserving_or_calling(client, metered, monkeypatch, transport):
+    settings = client.app.state.settings
+    if transport is None:
+        del settings.assistant_transport
+    else:
+        settings.assistant_transport = transport
+    monkeypatch.setattr(routes, "workbench_events", lambda *_: pytest.fail("unexpected provider dispatch"))
+    base = "/api/v1/assistant/workbench"
+    assert client.get(base + "/status").json()["configured"] is False
+    png = BytesIO()
+    Image.new("RGB", (8, 8)).save(png, "PNG")
+    text = client.post(base + "/chat/stream", json=request_body(), headers={"Idempotency-Key": "unavailable-text"})
+    image = client.post(base + "/chat/image-stream", data={"payload": json.dumps(request_body())},
+                        files={"image": ("sample.png", png.getvalue(), "image/png")},
+                        headers={"Idempotency-Key": "unavailable-image"})
+    assert text.status_code == image.status_code == 503
+    assert not metered.rows and not metered.calls
+
+
+def test_workbench_existing_receipt_survives_transport_change(client, metered, monkeypatch):
+    def answer(*_):
+        mark_assistant_result(local_result=True)
+        yield "done", {"message": "saved"}
+
+    monkeypatch.setattr(routes, "workbench_events", answer)
+    url = "/api/v1/assistant/workbench/chat/stream"
+    headers = {"Idempotency-Key": "saved-answer"}
+    first = client.post(url, json=request_body(), headers=headers)
+    assert first.status_code == 200 and "event: done" in first.text
+    op_id = first.headers["x-usage-operation-id"]
+    assert metered.rows[op_id]["state"] == "succeeded"
+    calls = list(metered.calls)
+    client.app.state.settings.assistant_transport = "chat_completions"
+    monkeypatch.setattr(routes, "workbench_events", lambda *_: pytest.fail("replay must not dispatch"))
+    replay = client.post(url, json=request_body(), headers=headers)
+    assert replay.status_code == 200 and replay.headers["x-usage-operation-id"] == op_id
+    assert "event: done" in replay.text and "saved" in replay.text
+    assert metered.calls == calls
 
 
 @pytest.mark.parametrize("same_owner", [True, False])
