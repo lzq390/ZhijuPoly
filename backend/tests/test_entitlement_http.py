@@ -1,10 +1,13 @@
 from __future__ import annotations
+import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import anyio
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
@@ -14,6 +17,8 @@ from app.auth.context import Identity, user_context
 from app.entitlement_middleware import EntitlementAccessMiddleware, RequestRateGuard
 from app.services.entitlement_sync import entitled_sync, _facts
 from task_usage import entitlements as core
+from task_usage import native_entitlements as native
+from task_usage.entitlement_config import configured_policy
 from task_usage.entitlement_policy import load_policy
 
 OWNER = "00000000-0000-4000-8000-000000000011"
@@ -84,6 +89,131 @@ def mount(app, action=None, sync=False):
 def post(client, body=None, key="test-key-001"):
     return client.post("/api/v1/predict",json=body or {"smiles":"CC","properties":["Tg"]},
                        headers={} if key is None else {"Idempotency-Key":key})
+
+
+@pytest.fixture
+def dedicated(setup, monkeypatch, tmp_path):
+    _, repo = setup
+    quota = core.Dev9001Quota(frozenset([OWNER, *(str(uuid4()) for _ in range(19))]), str(uuid4()))
+    repo.policy.update(example=False, version=quota.version)
+    for name, tier in repo.policy["tiers"].items():
+        tier["pools"] = {pool: 50 if (name, pool) == ("member", "chemistry_small") else 0
+                         for pool in tier["pools"]}
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(repo.policy))
+    monkeypatch.setenv("USAGE_ENTITLEMENTS_POLICY_FILE", str(path))
+    monkeypatch.setenv("NEXPOLY_DEV9001_RUNTIME", "1")
+    guard = RequestRateGuard()
+    apps = FastAPI(), FastAPI()
+    for app in apps:
+        app.state.entitlement_repository = repo
+        app.state.entitlement_policy = repo.policy
+        app.add_middleware(EntitlementAccessMiddleware, repository=repo, policy=repo.policy,
+                           quota=quota, rate_guard=guard)
+    return quota, repo, *apps
+
+
+def test_dedicated_policy_rejects_wrong_roster_and_ordinary_process(dedicated, monkeypatch):
+    from app import entitlement_cli
+
+    quota, repo, *_ = dedicated
+    with quota.bind():
+        assert configured_policy() == repo.policy
+    with quota.bind(quota.control):
+        assert configured_policy() == repo.policy
+        with pytest.raises(core.EntitlementPolicyError, match="Reservation outside"):
+            core.validate_live_policy(quota.version, reservation_owner=quota.control)
+    # Even a warm configuration cache cannot authorize a different control.
+    other = core.Dev9001Quota(quota.owners - {OWNER} | {quota.control}, OWNER)
+    with other.bind(), pytest.raises(core.EntitlementPolicyError):
+        configured_policy()
+    with pytest.raises(core.EntitlementPolicyError):
+        EntitlementAccessMiddleware(None, repository=repo, policy=repo.policy)
+    with pytest.raises(core.EntitlementPolicyError):
+        configured_policy()
+    monkeypatch.delenv("NEXPOLY_DEV9001_RUNTIME")
+    with pytest.raises(core.EntitlementPolicyError):
+        configured_policy()
+    with pytest.raises(core.EntitlementPolicyError), quota.bind():
+        pytest.fail("ordinary process accepted a dedicated quota")
+    import os
+    assert entitlement_cli.read_policy(os.environ["USAGE_ENTITLEMENTS_POLICY_FILE"]) == repo.policy
+
+
+def test_dedicated_budget_is_shared_across_listeners_and_excludes_ordinary_users(dedicated):
+    from app.routers.entitlements import router
+
+    quota, repo, portal, private = dedicated
+    portal.include_router(router)
+    calls = mount(portal)
+    private_calls = mount(private)
+    with TestClient(portal) as first, TestClient(private) as second:
+        with user_context(Identity(OWNER)):
+            for i in range(120):
+                # Replay consumes the request rate budget but only one receipt.
+                assert post(first if i % 2 == 0 else second).status_code == 200
+            limited = post(second)
+            assert limited.status_code == 429
+            assert limited.json()["detail"]["code"] == "usage_request_rate_limited"
+        assert len(repo.ops) == len(calls) == 1 and not private_calls
+        assert next(iter(repo.ops.values()))["state"] == "succeeded"
+        with user_context(Identity(next(iter(quota.owners - {OWNER})))):
+            assert post(second).status_code == 200
+        count = len(repo.calls)
+        with user_context(Identity(OTHER)):
+            response = post(first, key=None)
+            assert response.status_code == 200 and "x-usage-request-id" not in response.headers
+            assert first.get("/api/v1/usage/entitlements").json()["enabled"] is False
+            repo.tier = "free"
+            assert post(first, key=None).status_code == 403
+        assert len(repo.calls) == count
+        with user_context(Identity(quota.control)):
+            repo.tier = "member"  # A stale billing restore cannot upgrade the control.
+            response = post(first, key=None)
+            assert response.status_code == 403 and "x-usage-request-id" in response.headers
+        assert len(repo.ops) == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_quota_context_covers_native_threads_and_resets_on_cancel(dedicated):
+    quota, _, portal, _ = dedicated
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    @portal.get("/api/v1/usage/entitlements")
+    async def inspect_quota():
+        from app.auth.context import current_owner_id
+        owner = current_owner_id()
+        if owner == OTHER:
+            entered.set()
+            await release.wait()
+        assert core.enabled() == (owner == OWNER)
+        assert await anyio.to_thread.run_sync(native.enabled) == (owner == OWNER)
+        if owner == OTHER:
+            assert configured_policy() is None
+            raise asyncio.CancelledError
+        assert configured_policy()["version"] == quota.version
+        return {"ok": True}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=portal), base_url="http://test") as client:
+        async def ordinary():
+            with user_context(Identity(OTHER)), pytest.raises(asyncio.CancelledError):
+                await client.get("/api/v1/usage/entitlements")
+            assert core.enabled()
+            with pytest.raises(core.EntitlementPolicyError):
+                configured_policy()
+
+        old = asyncio.create_task(ordinary())
+        await asyncio.wait_for(entered.wait(), 3)
+        try:
+            with user_context(Identity(OWNER)):
+                assert (await client.get("/api/v1/usage/entitlements")).status_code == 200
+        finally:
+            release.set()
+            await old
+        with pytest.raises(core.EntitlementPolicyError):
+            configured_policy()
+
 
 def test_resolved_fastapi_signature_and_replay_without_current_policy(setup):
     app,repo=setup;calls=mount(app)

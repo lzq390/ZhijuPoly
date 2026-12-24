@@ -81,6 +81,11 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
         prepare()
     policy.update(example=False, version="unit-test-v1")
     args["policy_file_sha256"] = private(tmp_path/"policy", policy)
+    with pytest.raises(ValueError, match="roster or control"):
+        prepare()
+    owners = [row["user_id"] for row in plan["owners"].values()]
+    policy["version"] = r.dev9001_policy_version(owners=owners[:-1], control=owners[-1])
+    args["policy_file_sha256"] = private(tmp_path/"policy", policy)
     output = prepare()
     assert seen[-1] == (tmp_path / "web", args["parent"], args["agent"], PIN)
     assert output["default"] == "closed" and not output["gpu_granted"] and not output["activation_permitted"]
@@ -90,6 +95,11 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
     assert all("NVIDIA_VISIBLE_DEVICES" in env and env["NVIDIA_VISIBLE_DEVICES"] == "void"
                for env in output["environment_fragments"].values())
     assert not any(item["user_id"] in json.dumps(output) for item in plan["owners"].values())
+    assert output["policy_sha256"] == r.policy_sha256(policy)
+    policy["version"] = r.dev9001_policy_version(owners=owners[1:], control=owners[0])
+    args["policy_file_sha256"] = private(tmp_path/"policy", policy)
+    with pytest.raises(ValueError, match="roster or control"):
+        prepare()
     args["images"]["worker"] = "latest"
     with pytest.raises(ValueError, match="Mutable"):
         prepare()

@@ -39,10 +39,16 @@ class RequestRateGuard:
             return True
 
 class EntitlementAccessMiddleware:
-    def __init__(self, app, *, repository, policy=None, admission_timer=None):
+    def __init__(self, app, *, repository, policy=None, admission_timer=None, quota=None, rate_guard=None):
         self.app, self.repository, self.policy = app, repository, policy
         self.admission_timer = admission_timer or nullcontext
-        self.rate = RequestRateGuard()
+        version = (policy or {}).get("version", "")
+        if quota is not None or version.startswith(core.DEV9001_POLICY_PREFIX):
+            if (not isinstance(quota, core.Dev9001Quota) or version != quota.version
+                    or not isinstance(rate_guard, RequestRateGuard)):
+                raise core.EntitlementPolicyError("Dedicated quota requires its roster and shared rate guard")
+        self.quota = quota
+        self.rate = rate_guard if rate_guard is not None else RequestRateGuard()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or is_service_context():
@@ -50,6 +56,12 @@ class EntitlementAccessMiddleware:
         identity = current_identity(required=False)
         if identity is None:
             return await self.app(scope, receive, send)
+        # The scope wraps the whole application call, including native admissions,
+        # streams and receipt completion. Membership checks below always run.
+        with self.quota.bind(identity.user_id) if self.quota else nullcontext():
+            return await self._dispatch(identity, scope, receive, send)
+
+    async def _dispatch(self, identity, scope, receive, send):
         path, method = scope["path"], scope["method"]
         state = scope.setdefault("state", {})
         route = match_usage_route(method, path)
@@ -154,6 +166,9 @@ class EntitlementAccessMiddleware:
                 # switching collection off must not upgrade a free account.
                 with self.admission_timer("admission_total"):
                     tier = await call("resolve_access_tier", owner_user_id=identity.user_id)
+            # A restored billing override cannot upgrade the negative control.
+            if self.quota and identity.user_id == self.quota.control:
+                tier = "free"
             state["entitlement_tier"] = tier
             private = route_policy(path,method) == "member"
             account_route = path.startswith(("/api/v1/auth/", "/api/v1/usage/"))

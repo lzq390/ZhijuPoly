@@ -454,7 +454,9 @@ def batch_pg(entitlement_db, isolated_flags, tmp_path, monkeypatch):
         conn.execute("INSERT INTO auth.users(user_id,username,password_hash,must_change_password) VALUES (%s,%s,'!',false)",
                      (owner, "batch-entitlement-test-" + owner))
     installed = policy(entitlement_db, owner)
-    monkeypatch.setattr(entitlement_config, "configured_policy", lambda: installed)
+    write_json(tmp_path / "policy.json", installed)
+    monkeypatch.setenv("USAGE_ENTITLEMENTS_POLICY_FILE", str(tmp_path / "policy.json"))
+    monkeypatch.setenv("USAGE_ENTITLEMENTS_ALLOW_EXAMPLE", "true")
     service = service_module.BatchService(entitlement_db, BatchSettings(enabled=True, storage_root=tmp_path, result_bytes=1024))
     service.repository.connection = lambda: pg_connection(entitlement_db, owner, "nexpoly_service")
     import_id, revision = uuid4().hex, uuid4().hex
@@ -539,6 +541,34 @@ def pg_batch_to_export(case, job_id):
         assert op["state"] == "running" and op["generation"] == 2
         assert summary["execution_attempts"] == 1
     raise AssertionError("synthetic batch has unexpectedly many chunks")
+
+
+def test_postgres_batch_worker_completes_old_job_with_dedicated_policy_file(batch_pg, monkeypatch):
+    from app.monomer_polymerization_batch_worker import BatchWorker
+
+    case = batch_pg
+    job_id = pg_batch_create(case)["job_id"]
+    policy_file = case.root / "dev9001.json"
+    live = deepcopy(case.policy)
+    live.update(example=False, version=entitlement_core.dev9001_policy_version(
+        owners=[str(uuid4()) for _ in range(20)], control=str(uuid4())))
+    for name, tier in live["tiers"].items():
+        tier["pools"] = {pool: 50 if (name, pool) == ("member", "chemistry_small") else 0
+                         for pool in tier["pools"]}
+    write_json(policy_file, live)
+    monkeypatch.setenv("USAGE_ENTITLEMENTS_POLICY_FILE", str(policy_file))
+    monkeypatch.setenv("USAGE_ENTITLEMENTS_ALLOW_EXAMPLE", "false")
+    monkeypatch.delenv("NEXPOLY_DEV9001_RUNTIME", raising=False)
+    with pytest.raises(entitlement_core.EntitlementPolicyError):
+        entitlement_config.configured_policy()
+    worker = BatchWorker(case.dsn, BatchSettings(enabled=True, storage_root=case.root))
+    worker.repository.connection = case.repo.connection
+    case.repo = worker.repository
+    job, chunk = pg_batch_to_export(case, job_id)
+    with service_context():
+        assert case.repo.finish_unit(job, chunk, {}, 0.001, export=pg_batch_export(case))
+    op, _, _ = pg_batch_state(case, job_id)
+    assert op["policy_version"] == case.policy["version"] and op["state"] == "succeeded"
 
 
 @pytest.mark.parametrize("partial", [False, True])

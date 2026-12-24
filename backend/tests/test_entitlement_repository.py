@@ -120,6 +120,42 @@ def test_success_result_and_exact_retry(entitlement_db,owner):
         assert (s["operation_count"],s["execution_attempts"],pool["success_used"],pool["reserved"])==(1,1,1,0)
         assert ent.lookup(c,owner_user_id=owner,module="predict",idempotency_key="stable",request_fingerprint=hashlib.sha256(b"stable").hexdigest())["result_json"]=={"value":1}
 
+
+def test_dedicated_admission_limits_and_worker_completion(entitlement_db, owner, monkeypatch):
+    quota = ent.Dev9001Quota(frozenset([owner, *(str(uuid4()) for _ in range(19))]), str(uuid4()))
+    p = example_policy()
+    p.update(example=False, version=quota.version)
+    for name, tier in p["tiers"].items():
+        tier["pools"] = {pool: 50 if (name, pool) == ("member", "chemistry_small") else 0
+                         for pool in tier["pools"]}
+    with connection(entitlement_db, owner, "nexpoly_service") as c:
+        assert ent.install_policy(c, p)["installed"]
+    with connection(entitlement_db, owner) as c:
+        assert ent.get_policy(c, policy_version=p["version"]) == p
+        with pytest.raises(ent.EntitlementPolicyError):
+            reserve(c, owner, p)
+        monkeypatch.setenv("NEXPOLY_DEV9001_RUNTIME", "1")
+        with quota.bind(quota.control), pytest.raises(ent.EntitlementPolicyError):
+            reserve(c, owner, p)
+        with quota.bind(owner):
+            tasks = [reserve(c, owner, p)["operation"] for _ in range(4)]
+            with pytest.raises(ent.EntitlementLimitExceeded), c.transaction():
+                reserve(c, owner, p)
+        # Worker completion has no live HTTP context or 9001 server flag.
+        monkeypatch.delenv("NEXPOLY_DEV9001_RUNTIME")
+        for task in tasks:
+            assert settle(c, advance(c, task))["transitioned"]
+        monkeypatch.setenv("NEXPOLY_DEV9001_RUNTIME", "1")
+        with quota.bind(owner):
+            for _ in range(46):
+                assert settle(c, advance(c, reserve(c, owner, p)["operation"]))["transitioned"]
+            with pytest.raises(ent.EntitlementLimitExceeded), c.transaction():
+                reserve(c, owner, p)
+        report = ent.summary(c, owner_user_id=owner, policy_version=p["version"])
+        pool = next(row for row in report["pools"] if row["pool_id"] == "chemistry_small")
+        assert (pool["success_used"], pool["reserved"]) == (50, 0)
+
+
 def test_duplicate_key_different_request_conflicts(entitlement_db,owner):
     p=policy(entitlement_db,owner)
     with connection(entitlement_db,owner) as c:

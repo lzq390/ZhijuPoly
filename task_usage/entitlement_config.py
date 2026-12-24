@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from task_usage.entitlements import enabled, EntitlementPolicyError
+from task_usage.entitlements import enabled, EntitlementPolicyError, validate_live_policy
 
 @lru_cache(maxsize=4)
 def _load(path: str, allow_example: bool):
@@ -30,7 +30,10 @@ def configured_policy():
     if not path:
         raise EntitlementPolicyError("USAGE_ENTITLEMENTS_POLICY_FILE is required")
     allow_example = os.environ.get("USAGE_ENTITLEMENTS_ALLOW_EXAMPLE", "").lower() in {"1","true","yes","on"}
-    return deepcopy(_load(path, allow_example))
+    policy = _load(path, allow_example)
+    # File contents can be cached. Authorization to use the version cannot.
+    validate_live_policy(policy["version"])
+    return deepcopy(policy)
 
 def clear_configuration_cache():
     _load.cache_clear()

@@ -3,8 +3,14 @@ Callers must never execute again unless created/transitioned is explicitly true.
 No function commits, opens connections, or reads identity/auth credentials.
 """
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+import hashlib
+import json
 import os
 from typing import Any
+from uuid import UUID
 
 MIGRATION_VERSION = "0022_usage_entitlements"
 STATES = frozenset({"reserved", "dispatching", "running", "unknown", "succeeded", "released"})
@@ -25,8 +31,72 @@ class EntitlementLimitExceeded(EntitlementError):
 class EntitlementPolicyError(EntitlementError):
     code = "entitlement_policy_invalid"
 
+
+DEV9001_POLICY_PREFIX = "dev9001-21-"
+
+
+def dev9001_policy_version(*, owners, control):
+    owners = sorted(owners)
+    if (len(owners) != 20 or len(set(owners)) != 20 or control in owners
+            or any(not isinstance(v, str) or str(UUID(v)) != v or UUID(v).int <= 1
+                   for v in (*owners, control))):
+        raise ValueError("Expected twenty development owners and one separate control")
+    raw = json.dumps({"control": control, "owners": owners}, sort_keys=True, separators=(",", ":")).encode()
+    return DEV9001_POLICY_PREFIX + hashlib.sha256(raw).hexdigest()[:48]
+
+
+@dataclass(frozen=True)
+class Dev9001Quota:
+    """Bound by the two-socket server from its verified registry, never from HTTP."""
+    owners: frozenset[str] = field(repr=False)
+    control: str = field(repr=False)
+    version: str = field(init=False)
+
+    def __post_init__(self):
+        if type(self.owners) is not frozenset:
+            raise ValueError("Expected an immutable development registry")
+        object.__setattr__(self, "version", dev9001_policy_version(owners=self.owners, control=self.control))
+
+    @contextmanager
+    def bind(self, owner=None):
+        # None is used for app assembly only. No reservation can be made there.
+        if os.environ.get("NEXPOLY_DEV9001_RUNTIME") != "1":
+            raise EntitlementPolicyError("Development quotas require the dedicated 9001 server")
+        token = _quota_context.set((self, owner))
+        try:
+            yield
+        finally:
+            _quota_context.reset(token)
+
+
+_quota_context: ContextVar[tuple[Dev9001Quota, str | None] | None] = ContextVar(
+    "dev9001_quota", default=None)
+
+
+def validate_live_policy(version, *, reservation_owner=None):
+    """Scope new admissions only. Existing receipts, CLI and worker settlement remain readable."""
+    context = _quota_context.get()
+    if context is None:
+        if isinstance(version, str) and version.startswith(DEV9001_POLICY_PREFIX):
+            raise EntitlementPolicyError("Dedicated policy requires the development registry")
+        return
+    quota, actor = context
+    if version != quota.version:
+        raise EntitlementPolicyError("Dedicated policy does not match the development registry")
+    # The control can inspect its free balance, but a missing tier row must
+    # never grant it the database's default member allowance.
+    if reservation_owner is not None and (reservation_owner != actor or actor not in quota.owners):
+        raise EntitlementPolicyError("Reservation outside the development owners")
+
+
 def enabled() -> bool:
-    return os.environ.get("USAGE_ENTITLEMENTS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get("USAGE_ENTITLEMENTS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return False
+    context = _quota_context.get()
+    if context is None:
+        return True
+    quota, actor = context
+    return actor is None or actor == quota.control or actor in quota.owners
 
 entitlements_enabled = enabled
 
