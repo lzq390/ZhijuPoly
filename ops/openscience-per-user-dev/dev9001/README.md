@@ -1,15 +1,15 @@
 # 9001 隔离候选的本地检查
 
-本目录只提供离线校验和显式启用的组件。未提供开发站切换命令。默认的门户构建、旧站路由和监控启动参数保持原值，不能把它们直接用作 9001 隔离部署配置。
+本目录提供离线校验和显式启用的组件。[9001 切换执行器](cutover.md)仅适用于已冻结的开发站 CPU 基线，默认只检查。默认的门户构建、旧站路由和监控启动参数保持原值，不能把它们直接用作 9001 隔离部署配置。
 
-本地交接工具见[9001 更新和回退交接](release.md)、[紧急全闭](close_access.md)与[写入硬限额](disk.md)。
+本地交接工具见[9001 更新和回退交接](release.md)、[紧急全闭](close_access.md)、[旧 API 适配](rollback.md)、[写入硬限额](disk.md)和 [M4 与 GPU1 清单](gpu.md)。
 
 ## 离线复现
 
 从仓库根运行。需要 Python 3.11 及 backend/requirements-ci.lock、Node 22、frontend 中已安装的 Playwright 和 Chromium、完整 npm 离线缓存、Nginx、OpenSSL 和 Linux bubblewrap。回退包依赖旧工作台 Git 对象 `e06ca81ae088350a146e6eefbe98e4b750ab2880`。输出目录必须位于仓库外且尚不存在。下列 .test 域名仅用于测试。
 
 ```bash
-python -m pytest scripts/tests/test_build_dev9001_web.py scripts/tests/test_dev9001_{scope,registry,water}.py ops/openscience-per-user-dev/dev9001/
+python -m pytest scripts/tests/test_build_dev9001_web.py scripts/tests/test_dev9001_{scope,registry,water,release,cutover,disk,workspace,gpu}.py ops/openscience-per-user-dev/dev9001/
 node --test ops/openscience-per-user-dev/dev9001/router.test.mjs
 python ops/openscience-per-user-dev/dev9001/check_edge_nginx.py
 python ops/openscience-per-user-dev/dev9001/check_edge_nginx.py --monitoring

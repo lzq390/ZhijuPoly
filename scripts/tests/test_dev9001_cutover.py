@@ -1,0 +1,467 @@
+"""Exercise the actual switch state machine with no engine, user service or database."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import time
+
+import pytest
+
+from scripts import dev9001_cutover as c
+import dev9001_host as h
+from scripts.tests import test_dev9001_release as fixtures
+
+PIN = fixtures.PIN
+S = c.scope
+T = fixtures.REV
+
+
+class Site:
+    def __init__(self):
+        self.package = fixtures.package()
+        self.package.update(activation_permitted=False, gpu_granted=False)
+        self.package["old"]["network_id"] = PIN
+        self.release = self.package["release"]
+        self.base = dict(project=S.PROJECT, mode="cpu", network_id=PIN,
+                         targets={k: {"started": "original", "id": v} for k, v in fixtures.OLD.items()},
+                         dependencies={S.DB: {"id": fixtures.DB}})
+        self.release["scope_sha256"] = S.digest(self.base)
+        self.inventory = dict(scope=self.base, dev_root="/test", actor="release", package_sha256=PIN,
+                              worker_login="unit_worker",
+                              ca_sha256=PIN, control_sha256=PIN, database_oid=12, api_mounts={},
+                              protected={"9000": PIN, "9011": PIN},
+                              candidates={k: str(i)*64 for i, k in enumerate(h.SERVICES, 5)})
+        c.validate(self.inventory, self.package)
+        self.rows = {k: dict(status="running" if k in c.OLD else "created", started="original", health="healthy")
+                     for k in c.OLD | c.NEW | {h.BACK}}
+        self.events = []
+        self.bridge = {"adapter": "unit"}
+        self.current = None
+        self.failure = None
+        self.active = 0
+        self.state = c.initial(self, PIN)
+
+    def preflight(self, first):
+        pass
+
+    def containers(self):
+        return self.rows
+
+    def smoke(self, edge):
+        assert self.rows[edge]["status"] == "running"
+        self.events.append(("test", edge))
+        if self.failure == "smoke":
+            raise ValueError("smoke")
+
+    def worker_stopped(self):
+        assert not c.running(self.rows).keys() & {h.NEW_WORKER, S.BATCH}
+
+    def worker_ready(self, worker, resumed=False):
+        assert self.rows[worker]["status"] == "running"
+        assert not resumed or self.current is None
+        self.events.append(("heartbeat" if resumed else "lease", worker))
+
+    def bridge_up(self, start=False):
+        assert self.rows[S.API]["status"] == "running"
+        self.events.append(("bridge", start))
+
+    def change(self, role, start):
+        assert self.current
+        assert role != S.DB and not (start and role == S.FRONTEND)
+        assert start != (role in c.running(self.rows, parking=not start))
+        self.rows[role].update(status="running" if start else "exited", started="after")
+        self.events.append(("start" if start else "stop", role))
+        c.running(self.rows)
+        if self.failure == role:
+            raise TimeoutError
+
+    def current_drain(self):
+        return deepcopy(self.current) or {"enabled": False}
+
+    def fence(self, expected, *, action=None, actor=None, closed=False, checkpoint=None):
+        before = self.current_drain()
+        if expected != self.current:
+            raise ValueError("Lost drain")
+        if action == "drain":
+            self.current = dict(activated_at="time", updated_at="change", activated_by=actor, release_sha=T,
+                                enabled=True)
+        if action == "resume":
+            assert closed and self.current
+            self.current = None
+        if action:
+            checkpoint(before, self.current_drain())
+            self.events.append((action, None))
+            if self.failure == action:
+                raise TimeoutError
+
+    def status(self, role):
+        assert self.rows[role]["status"] == "running"
+        status = fixtures.receipt("deploy")["status"]
+        status["drain"] = deepcopy(self.current) or {"enabled": False}
+        status["active_total"] = self.active
+        status["active_jobs"]["inflight_api_writes"] = self.active
+        return status
+
+    def receipt(self, action):
+        evidence = fixtures.receipt(action)
+        evidence.update(status=deepcopy(self.frozen), scope_sha256=self.release["scope_sha256"])
+        if action == "deploy":
+            self.b0 = fixtures.backup("B0", self.state["frozen_us"])
+        else:
+            evidence.update(B1=fixtures.backup("B1", self.state["frozen_us"]),
+                            legacy_socket_check_sha256=S.digest(self.bridge), parent_b0_sha256=S.digest(self.b0))
+        evidence["B0"] = deepcopy(self.b0)
+        return evidence
+
+    def do(self, action, evidence=None):
+        if action.startswith("freeze"):
+            self.frozen = self.status(S.API if action == "freeze-old" else h.NEW_API)
+        if action in c.START and evidence is None:
+            evidence = self.receipt(action)
+        pin = S.digest(evidence) if evidence else None
+        auth = dict(action=action, state_sha256=S.digest(self.state), inventory_sha256=PIN, receipt_sha256=pin,
+                    expires=int(time.time())+300)
+        c.authorize(auth, action, self.state, pin, PIN)
+        c.execute(self, deepcopy(self.state), action, auth, evidence, pin, lambda s: setattr(self, "state", deepcopy(s)))
+
+    def prepare(self):
+        self.do("drain-old")
+        self.do("freeze-old")
+        return self.receipt("deploy")
+
+
+@pytest.fixture
+def site(monkeypatch):
+    monkeypatch.setattr(c.r.disk, "admit", lambda **kw: None)
+    return Site()
+
+
+def test_closed_cutover_and_rollback_never_overlap_writers(site):
+    for action in c.ACTIONS:
+        site.do(action)
+        assert site.state["phase"] == c.ACTIONS[action][1]
+        assert site.state["pending"] is None
+        assert bool(site.current) == (not action.startswith("resume-"))
+    assert site.state["running"].keys() == c.ROLLBACK
+    assert [entry for entry in site.events if entry[0] in ("stop", "start", "bridge")] == [
+        ("stop", S.FRONTEND), ("stop", S.BATCH), ("stop", S.API),
+        ("start", h.NEW_API), ("start", h.NEW_WORKER), ("start", h.CLOSED),
+        ("stop", h.CLOSED), ("stop", h.NEW_WORKER), ("stop", h.NEW_API),
+        ("start", S.API), ("start", S.BATCH), ("bridge", True), ("start", h.BACK)]
+    assert site.events[-1] == ("heartbeat", S.BATCH)
+
+
+def test_drain_waits_for_zero_and_rechecks_owner(site):
+    site.active = 1
+    site.do("drain-old")
+    with pytest.raises(ValueError):
+        site.do("freeze-old")
+    site.active = 0
+    site.current["activated_at"] = "another"
+    with pytest.raises(ValueError):
+        site.do("freeze-old")
+    assert site.events == [("drain", None)]
+
+
+@pytest.mark.parametrize("bad", ["epoch", "owner", "work", "drain", "activation"])
+def test_rejects_unrelated_evidence(site, bad):
+    row = site.prepare()
+    if bad == "epoch":
+        row["B0"] = fixtures.backup("B0", 1)
+    if bad == "owner":
+        row["actor"] = row["status"]["drain"]["activated_by"] = "unknown"
+    if bad == "work":
+        row["inflight"]["batch_unsettled"] = 1
+    if bad == "drain":
+        row["status"]["drain"]["activated_at"] = "other"
+    if bad == "activation":
+        row["all_closed"] = False
+    with pytest.raises(ValueError):
+        site.do("deploy", row)
+    assert not site.state["running"] and site.current
+
+
+def test_interrupted_start_only_adopts_intended_step(site):
+    row = site.prepare()
+    site.failure = h.NEW_API
+    with pytest.raises(TimeoutError):
+        site.do("deploy", row)
+    site.failure = None
+    site.rows[S.BATCH].update(status="running")
+    with pytest.raises(ValueError):
+        site.do("deploy", row)
+    site.rows[S.BATCH].update(status="exited")
+    site.do("deploy", row)
+    assert site.events.count(("start", h.NEW_API)) == 1
+    assert site.current
+
+
+def test_failed_smoke_stays_drained_and_b1_binds_original_backup_and_bridge(site):
+    row = site.prepare()
+    site.failure = "smoke"
+    with pytest.raises(ValueError, match="smoke"):
+        site.do("deploy", row)
+    with pytest.raises(ValueError):
+        site.do("resume-new")
+    site.do("freeze-new")
+    site.failure = None
+    evidence = site.receipt("L2")
+    for key in ("B0", "adapter", "cpu"):
+        invalid = deepcopy(evidence)
+        if key == "adapter":
+            invalid["legacy_socket_check_sha256"] = PIN
+        if key == "B0":
+            invalid["B0"]["domains"]["files"]["sha256"] = "a"*64
+            invalid["parent_b0_sha256"] = S.digest(invalid["B0"])
+        if key == "cpu":
+            invalid["accept_cpu_degradation"] = False
+        with pytest.raises(ValueError):
+            site.do("L2", invalid)
+    assert not c.running(site.rows)
+    site.do("L2", evidence)
+    assert site.current and site.state["running"].keys() == c.ROLLBACK
+
+
+def test_resume_cannot_ignore_generation_change(site):
+    site.prepare()
+    site.do("deploy")
+    site.rows[h.NEW_API]["started"] = "other"
+    with pytest.raises(ValueError):
+        site.do("resume-new")
+    assert site.current
+
+
+def test_control_commit_retries_without_repeating_write(site):
+    for action in ("drain-old", "freeze-old", "deploy", "resume-new"):
+        sql = action.split("-")[0]
+        if sql in ("drain", "resume"):
+            site.failure = sql
+            with pytest.raises(TimeoutError):
+                site.do(action)
+            assert site.current_drain() == site.state["transaction"]["after"]
+            site.failure = None
+        site.do(action)
+        if sql in ("drain", "resume"):
+            assert site.events.count((sql, None)) == 1
+    assert site.state["phase"] == "new-live" and not site.current
+
+
+def test_intervening_drain_never_adopted(site):
+    site.failure = "drain"
+    with pytest.raises(TimeoutError):
+        site.do("drain-old")
+    site.current["activated_at"] = "unrelated"
+    with pytest.raises(ValueError):
+        site.do("drain-old")
+    assert len(site.events) == 1
+
+
+@pytest.mark.parametrize("failed", [h.NEW_WORKER, h.CLOSED])
+def test_failed_candidate_can_be_parked_with_healthy_api(site, failed):
+    row = site.prepare()
+    site.failure = failed
+    with pytest.raises(TimeoutError):
+        site.do("deploy", row)
+    site.failure = None
+    site.rows[failed]["health"] = "unhealthy"
+    site.do("freeze-new")
+    assert site.current and not c.running(site.rows)
+    site.do("L2")
+    assert site.state["phase"] == "rollback-held"
+
+
+@pytest.mark.parametrize("key,value", [("action", "resume-new"), ("state_sha256", "b"*64),
+                                       ("inventory_sha256", "b"*64), ("expires", 1), ("expires", 10**12),
+                                       ("receipt_sha256", PIN)])
+def test_approvals_are_narrow_and_expire(site, key, value):
+    approval = dict(action="drain-old", state_sha256=S.digest(site.state), inventory_sha256=PIN,
+                    receipt_sha256=None, expires=int(time.time())+300)
+    approval[key] = value
+    with pytest.raises(ValueError):
+        c.authorize(approval, "drain-old", site.state, None, PIN)
+
+
+def test_checkpoint_is_private_and_cli_never_applies_implicitly(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    c.save(path, {"phase": "start"})
+    c.save(path, {"phase": "last"})
+    assert json.loads(c.r.runtime._private(path, 65536)) == {"phase": "last"}
+    assert list(tmp_path.iterdir()) == [path]
+    argv = ["--directory", str(tmp_path), "--inventory-sha256", PIN]
+    monkeypatch.setattr(c, "execute", lambda *args: pytest.fail("unauthorized execution"))
+    mask = os.umask(0o077)
+    try:
+        assert c.main(argv + ["--apply", "deploy"]) == 1
+        assert c.main(argv + ["--approval-sha256", PIN]) == 1
+    finally:
+        os.umask(mask)
+
+
+def test_switch_limits_legacy_actions_and_old_status_to_loopback(site, monkeypatch):
+    driver = object.__new__(h.Host)
+    driver.ids = {**fixtures.OLD, **site.inventory["candidates"]}
+    commands = []
+
+    def docker(*args, **kwargs):
+        commands.append(args)
+        if args[0] == "exec":
+            return '{"fixture":true}'
+        if args[0] == "container":
+            return "running healthy"
+        return args[-1]
+
+    monkeypatch.setattr(h, "docker", docker)
+    for role in (S.FRONTEND, S.DB, "backend-prefix"):
+        with pytest.raises(ValueError):
+            driver.change(role, True)
+    assert commands == []
+    driver.change(S.API, False)
+    driver.change(S.API, True)
+    assert commands[:2] == [("stop", "--time", "-1", fixtures.OLD[S.API]), ("start", fixtures.OLD[S.API])]
+    assert driver.status(S.API) == {"fixture": True}
+    assert commands[-1][0:2] == ("exec", fixtures.OLD[S.API]) and '"127.0.0.1", 8000' in commands[-1][-1]
+    assert "9011" not in repr(commands) and fixtures.DB not in repr(commands)
+    driver.root = Path("/private")
+    monkeypatch.setattr(h, "request", lambda path, host, **kw: (path, host, kw))
+    assert driver.status(h.NEW_API) == ("/internal/deployment/status", "maintenance",
+                                       {"uds": Path("/private/control/status.sock"), "forward": False})
+
+
+def test_identity_does_not_allow_shared_database_or_gpu(site):
+    candidate = site.inventory["candidates"]
+    candidate[h.CLOSED] = fixtures.DB
+    with pytest.raises(ValueError):
+        c.validate(site.inventory, site.package)
+    candidate[h.CLOSED] = "f"*64
+    site.package["gpu_granted"] = True
+    with pytest.raises(ValueError):
+        c.validate(site.inventory, site.package)
+
+
+def test_edge_accepts_only_https_and_minimal_mounts(site, tmp_path):
+    role = h.BACK
+    site.package["environment_fragments"] = {"edge": {}}
+    flags = h.flags(role, site.package, site.inventory)
+    paths = {"/run/dev9001": "rollback", "/run/dev9001/tls": "tls", "/srv/dev9001/www": "web",
+             "/etc/nginx/nginx.conf": "rollback.conf"}
+    for item in paths.values():
+        (tmp_path/item).mkdir()
+    binds = [dict(Destination=dest, Type="bind", Source=str(tmp_path/name), RW=False, Propagation="rprivate")
+             for dest, name in paths.items()]
+    row = dict(id=site.inventory["candidates"][role], image=site.release["images"]["edge"],
+               user=f"{os.getuid()}:{os.getgid()}", role=role, pin=PIN, restarts=0, drop=["ALL"],
+               name="/dev9001-" + PIN[:12] + "-rollback", command_ok=True, invalid=False,
+               flags=[*(f'{k}={v}' for k,v in flags.items()), None], mode="bridge", ports=h.HTTPS,
+               nets={"bridge": {}}, status="running", live=h.HTTPS, mounts=binds,
+               tmpfs={"/tmp": "rw,nosuid,nodev,size=256m,mode=1777"}, pg_extra="")
+    def check(**change):
+        return h.check_candidate({**row, **change}, role, site.inventory, site.package, tmp_path)
+
+    assert check() == "running"
+    for bad in (dict(mode="host"), dict(live=S.PORTS[S.FRONTEND]), dict(ports={"9000/tcp": []}),
+                dict(mounts=binds + [binds[0]]), dict(mounts=[{**m, "RW": True} for m in binds]),
+                dict(mounts=[{**m, "Source": "/var/run/docker.sock"} for m in binds]),
+                dict(invalid=True), dict(command_ok=False), dict(role=h.CLOSED), dict(tmpfs=None),
+                dict(pg_extra="x"), dict(flags=["NVIDIA_VISIBLE_DEVICES=all", None])):
+        with pytest.raises(ValueError):
+            check(**bad)
+
+
+def test_smoke_pins_local_tls_and_forbids_assistant_and_internal_routes(site, monkeypatch, tmp_path):
+    page = tmp_path / "web/rollback/index.html"
+    page.parent.mkdir(parents=True)
+    page.write_text("fixture\n")
+    visits = []
+
+    def fetch(*args):
+        assert args[:2] == ("/usr/bin/curl", "-q")
+        assert "--insecure" not in args and "-k" not in args
+        assert args[args.index("--resolve")+1].endswith(":9001:127.0.0.1")
+        visits.append(args[-1])
+        if args[-1].endswith("/index.html"):
+            return "fixture\n\n200"
+        if args[-1].endswith("/health"):
+            return '{"status":"ok"}\n200'
+        return "\n404"
+
+    monkeypatch.setattr(h, "command", fetch)
+    h.tls_probe(tmp_path, site.release, h.BACK)
+    assert len(visits) == 5 and visits[-1] == site.release["agent"] + "/"
+    page.write_text("different")
+    with pytest.raises(ValueError):
+        h.tls_probe(tmp_path, site.release, h.BACK)
+
+
+def test_worker_cannot_borrow_another_process_lock(site, monkeypatch):
+    from contextlib import nullcontext
+    driver = object.__new__(h.Host)
+    driver.ids = site.inventory["candidates"]
+    driver.connection = lambda: nullcontext(None)
+    driver.worker_lease = lambda _: 1
+    driver.lock_holders = lambda: {100}
+    monkeypatch.setattr(h.time, "sleep", lambda _: None)
+    calls = []
+
+    def docker(*args):
+        calls.append(args)
+        return "PID\n200\n"
+
+    monkeypatch.setattr(h, "docker", docker)
+    with pytest.raises(TimeoutError):
+        driver.worker_ready(h.NEW_WORKER)
+    assert not any(call[0]=="exec" for call in calls)
+    driver.lock_holders = lambda: {200}
+    driver.worker_ready(h.NEW_WORKER)
+    assert calls[-1][:2] == ("exec", driver.ids[h.NEW_WORKER])
+
+
+def test_cli_read_only_then_one_authorized_transition(site, tmp_path, monkeypatch, capsys):
+    tmp_path.chmod(0o700)
+    site.inventory["package_sha256"] = fixtures.private(tmp_path/"package.json", site.package)
+    pin = fixtures.private(tmp_path/"inventory.json", site.inventory)
+    args = ["--directory", str(tmp_path), "--inventory-sha256", pin]
+    monkeypatch.setattr(c, "lock_path", lambda: tmp_path/"lock")
+    monkeypatch.setattr(c, "Host", lambda *_: site)
+    mask = os.umask(0o077)
+    try:
+        assert c.main(args) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["applied"] is None and not site.events and not (tmp_path/"state.json").exists()
+        approval = {"action": "drain-old", "state_sha256": data["state_sha256"], "inventory_sha256": pin,
+                    "receipt_sha256": None, "expires": int(time.time())+300}
+        args += ["--apply", "drain-old", "--approval-sha256", fixtures.private(tmp_path/"approval.json", approval)]
+        assert c.main(args) == 0
+        assert json.loads(capsys.readouterr().out)["phase"] == "old-draining"
+        assert c.main(args) == 1
+        assert site.events == [("drain", None)]
+    finally:
+        os.umask(mask)
+
+
+def test_bridge_socket_checks_peer_before_sending_http():
+    import socket
+    import tempfile
+    from threading import Thread
+    with tempfile.TemporaryDirectory(dir="/tmp") as root, socket.socket(socket.AF_UNIX) as sock:
+        path = Path(root)/"platform.sock"
+        sock.bind(str(path))
+        sock.settimeout(5)
+        sock.listen(2)
+        received = []
+
+        def reply():
+            for _ in range(2):
+                conn, _ = sock.accept()
+                with conn:
+                    body = conn.recv(4096)
+                    received.append(body)
+                    if body:
+                        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{"status":"ok"}')
+
+        thread = Thread(target=reply)
+        thread.start()
+        with pytest.raises(ValueError):
+            h.request("/health", "portal.lab:9001", uds=path, peer_pid=os.getpid()+1)
+        assert h.request("/health", "portal.lab:9001", uds=path, peer_pid=os.getpid()) == {"status":"ok"}
+        thread.join(5)
+        assert received[0] == b"" and b"X-Forwarded-Proto: https" in received[1]

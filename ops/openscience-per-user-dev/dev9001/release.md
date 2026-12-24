@@ -1,6 +1,6 @@
 # 9001 更新和回退交接
 
-这组工具分别处理原站身份、发布配置、停写证据、紧急撤权和单文件写入。只适用于 9001。发布工具只向标准输出写 JSON，不启动服务，不执行数据库迁移，不修改入口或解除停写。L1 的数据库操作是独立且有写入效果的 API。任何检查失败均不得据此恢复流量。
+这组工具分别处理原站身份、发布配置、停写证据、紧急撤权和受限写入。只适用于 9001。dev9001_release.py 只向标准输出写 JSON，不启动服务，不执行数据库迁移，不修改入口或解除停写。[切换执行器](cutover.md)与 L1 的数据库操作具有独立的写入效果。任何检查失败均不得据此恢复流量。
 
 ## 先固定范围
 
@@ -63,4 +63,4 @@ deploy 与 L2 均需 environment、operation、package_sha256、scope_sha256、a
 
 B0 和 B1 分别有 kind、revision、cutoff、domains 和 volumes。cutoff 为同一停写截止点的 UTC 微秒整数。domains 中 database、roles、files、objects、jobs、receipts、config、versions 每项含同一 cutoff 与 sha256。volumes 为按 a 到 u 排列的对象，每项另含 filesystem_uuid、generation。只有首次安装的 B0 允许明确传空对象。已追平的增量要纳入各域的受信清单。工具核对摘要字段与一致性关系，原件校验和还原能力另行核实。
 
-L2 另需更晚的 B1、parent_b0_sha256（按 dev9001_scope.digest 对 B0 计算）、compatible、new_writers_stopped、legacy_api_id、rollback_web_sha256（三包清单摘要）及 legacy_socket_check_sha256（独立复核旧 API 适配结果的记录摘要）。CPU 回退还需显式 accept_cpu_degradation 为 true。测试中的合成回执仅用于格式与失败路径检查，不可用于实际切换。
+L2 另需更晚的 B1、parent_b0_sha256（按 dev9001_scope.digest 对 B0 计算）、compatible、new_writers_stopped、legacy_api_id、rollback_web_sha256（三包清单摘要）及 legacy_socket_check_sha256（独立复核的[旧 API 接线契约](rollback.md)摘要，运行健康需另验）。CPU 回退还需显式 accept_cpu_degradation 为 true。测试中的合成回执仅用于格式与失败路径检查，不可用于实际切换。
