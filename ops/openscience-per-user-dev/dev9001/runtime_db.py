@@ -85,7 +85,7 @@ def _preflight(conn, roster, create):
         raise ValueError("Expected 21 existing active non-system users with completed login setup")
 
 
-def _check(conn, owners, control, *, create):
+def _check(conn, owners, control, *, create, restore_acl=False):
     roster = _roster(owners, control)
     scripts = _scripts()
     if conn.info.transaction_status != TransactionStatus.IDLE:
@@ -105,6 +105,17 @@ def _check(conn, owners, control, *, create):
         conn.execute("""LOCK TABLE openscience_m2.dev9001_migrations, openscience_m2.environments,
             openscience_m2.workspace_bindings, openscience_m2.handoffs, openscience_m3.operations,
             openscience_m3.delegations, openscience_m4.model_requests IN SHARE MODE""")
+        if restore_acl:
+            # pg_dump omits an explicit owner-only ACL equal to the default.
+            # Replay only the original REVOKE on a fresh default ACL. All
+            # existing digests and the closed-roster checks still apply below.
+            if conn.execute("""
+                SELECT relacl IS NULL AND relowner=current_user::regrole AND relkind='r'
+                  FROM pg_class WHERE oid='openscience_m2.dev9001_migrations'::regclass
+            """).fetchone() != (True,):
+                raise ValueError("Expected the restored ledger with a default ACL")
+            conn.execute("""REVOKE ALL ON openscience_m2.dev9001_migrations
+                          FROM PUBLIC, nexpoly_auth, nexpoly_api, nexpoly_service""")
         digest = reviewed._catalog_digest(conn)
         ledger = [(name, checksum, digest) for name, checksum in (*EXTENSIONS, RUNTIME)]
         if create:
@@ -129,3 +140,12 @@ def install(conn, owners: frozenset[str], control: str) -> None:
 def verify_closed(conn, owners: frozenset[str], control: str) -> None:
     """Recheck the installed catalog and disabled bindings without modifying them."""
     _check(conn, owners, control, create=False)
+
+
+def restore_ledger_acl(conn, owners: frozenset[str], control: str) -> None:
+    """Only on an independently verified, offline restore, before verify_closed.
+
+    Do not edit the recorded fingerprints. Any remaining drift, enabled switch
+    or roster mismatch rolls the ACL change back with the transaction.
+    """
+    _check(conn, owners, control, create=False, restore_acl=True)

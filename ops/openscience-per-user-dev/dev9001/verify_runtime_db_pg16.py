@@ -30,6 +30,12 @@ IMAGE = "postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a
 
 @contextmanager
 def _cluster():
+    with _recoverable_cluster() as (dsn, _):
+        yield dsn
+
+
+@contextmanager
+def _recoverable_cluster():
     uid, gid = os.getuid(), os.getgid()
     if not uid:
         raise RuntimeError("Run this check as the unprivileged CI user")
@@ -70,7 +76,18 @@ def _cluster():
                     if monotonic() > deadline:
                         raise
                     sleep(0.1)
-            yield dsn
+            def restore_ledger():
+                # This fixture owns the server and the only client socket.
+                # Never accept an external target for the clean restore.
+                prefix = ["docker", "exec", "-i", container]
+                target = ["-h", "/pgsocket", "-U", "offline", "-d", "nexpoly_dev", "--no-password"]
+                archive = subprocess.check_output([
+                    *prefix, "pg_dump", *target, "-Fc", "-t", "openscience_m2.dev9001_migrations",
+                ], stdin=subprocess.DEVNULL)
+                subprocess.run([*prefix, "pg_restore", *target, "--clean", "--exit-on-error"],
+                               input=archive, check=True)
+
+            yield dsn, restore_ledger
         finally:
             subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL)
 
@@ -149,7 +166,37 @@ def _scope_guards(conn, owner, control):
                 """, (uuid4(), owner, uuid4(), owner, os.urandom(32)))
 
 
-def _exercise(dsn):
+def _verify_restore(conn, restore_ledger, owners, control):
+    def ledger():
+        return conn.execute("SELECT * FROM openscience_m2.dev9001_migrations ORDER BY version").fetchall()
+
+    original = ledger()
+    with _reject(ValueError):
+        runtime_db.restore_ledger_acl(conn, owners, control)
+    restore_ledger()
+    with _reject(ValueError):
+        runtime_db.verify_closed(conn, owners, control)
+    conn.execute("ALTER TABLE openscience_m3.operations NO FORCE ROW LEVEL SECURITY")
+    with _reject(ValueError):
+        runtime_db.restore_ledger_acl(conn, owners, control)
+    if conn.execute("""SELECT relacl IS NULL FROM pg_class
+                      WHERE oid='openscience_m2.dev9001_migrations'::regclass""").fetchone() != (True,):
+        raise AssertionError("Recovery committed despite unrelated drift")
+    conn.execute("ALTER TABLE openscience_m3.operations FORCE ROW LEVEL SECURITY")
+    runtime_db.restore_ledger_acl(conn, owners, control)
+    runtime_db.verify_closed(conn, owners, control)
+    if ledger() != original:
+        raise AssertionError("Recovery changed the migration ledger")
+    conn.execute("GRANT SELECT ON openscience_m2.dev9001_migrations TO nexpoly_api")
+    with _reject(ValueError):
+        runtime_db.restore_ledger_acl(conn, owners, control)
+    with _reject(ValueError):
+        runtime_db.verify_closed(conn, owners, control)
+    conn.execute("REVOKE SELECT ON openscience_m2.dev9001_migrations FROM nexpoly_api")
+    runtime_db.verify_closed(conn, owners, control)
+
+
+def _exercise(dsn, restore_ledger):
     users = [str(uuid4()) for _ in range(21)]
     owners, control = frozenset(users[:20]), users[20]
     _standard_database(dsn, users)
@@ -173,6 +220,7 @@ def _exercise(dsn):
             raise AssertionError("Extension transaction did not roll back")
         runtime_db.install(conn, owners, control)
         runtime_db.verify_closed(conn, owners, control)
+        _verify_restore(conn, restore_ledger, owners, control)
         with _reject(ValueError):
             runtime_db.install(conn, owners, control)
         dev9001_runtime.check_database(profile)
@@ -223,9 +271,9 @@ def main():
                             "M3_", "M4_", "RF_PREDICTION_", "USAGE_", "DATABASE_"))
                 or key.endswith("_DSN")):
             del os.environ[key]
-    with _cluster() as dsn:
+    with _recoverable_cluster() as (dsn, restore_ledger):
         try:
-            _exercise(dsn)
+            _exercise(dsn, restore_ledger)
         finally:
             dev9001_runtime.close_runtime_pools()
     print("Offline PG16 extension, rollback, roster, three-role preflight, sessions, M2/M3 and M4 usage passed")
