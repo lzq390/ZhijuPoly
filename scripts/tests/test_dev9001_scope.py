@@ -219,6 +219,116 @@ class ScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(fence.ScopeError, "changed during inspection"):
             fence.snapshot(self.root, mode="cpu")
 
+    def test_repair_changes_both_layout_and_scope_and_cannot_disappear_between_reads(self):
+        self.cpu_installation()
+        clean = fence.snapshot(self.root, mode="cpu")
+        source = {key: clean[key] for key in ("revision", "tree")}
+        updated = dict(source, legacy_navigation_sha256="7" * 64)
+        with patch.object(fence, "live_source", return_value=updated):
+            repaired = fence.snapshot(self.root, mode="cpu")
+            self.assertNotEqual(clean["layout_sha256"], repaired["layout_sha256"])
+            self.assertEqual(repaired["legacy_navigation_sha256"], "7" * 64)
+            with self.assertRaisesRegex(fence.ScopeError, "frozen scope"):
+                fence.verify(self.root, fence.digest(clean), mode="cpu")
+        with patch.object(fence, "live_source", side_effect=[updated, source]):
+            with self.assertRaisesRegex(fence.ScopeError, "changed during inspection"):
+                fence.snapshot(self.root, mode="cpu")
+
+
+class LegacyNavigationTests(unittest.TestCase):
+    """Exercise real index/worktree semantics without requiring local-only rollback commits."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.git("init", "-q")
+        self.paths = [self.root / "frontend" / name for name in fence.nav.NAV_FILES]
+        self.extra = self.root / "tracked"
+        self.extra.write_bytes(b"unrelated")
+        for path in self.paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"base")
+        self.git("add", ".")
+        self.git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-qm", "base")
+        self.rev, self.tree = self.git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+        hashes = {name: (hashlib.sha256(b"base").hexdigest(), hashlib.sha256(name.encode()).hexdigest())
+                  for name in fence.nav.NAV_FILES}
+        pins = patch.multiple(fence.nav, OLD_API=self.rev, OLD_TREE=self.tree, NAV_FILES=hashes)
+        pins.start()
+        self.addCleanup(pins.stop)
+        self.clean = self.source()
+        for path, name in zip(self.paths, hashes, strict=True):
+            path.write_bytes(name.encode())
+
+    def git(self, *args):
+        return fence.git(self.root, *map(str, args))
+
+    def source(self):
+        return fence.live_source(self.root, "cpu", fence.nav.OLD_UI)
+
+    def test_only_the_frozen_api_tree_overlay_and_cpu_mode_accept_the_complete_repair(self):
+        self.assertEqual(self.clean, dict(revision=self.rev, tree=self.tree))
+        expected = fence.digest({name: pair[1] for name, pair in fence.nav.NAV_FILES.items()})
+        self.assertEqual(self.source(), dict(self.clean, legacy_navigation_sha256=expected))
+        for key in ("OLD_TREE", "OLD_API"):
+            with patch.object(fence.nav, key, "0" * 40), self.assertRaises(fence.ScopeError):
+                self.source()
+        for mode, revision in (("gpu", fence.nav.OLD_UI), ("cpu", "0" * 40)):
+            with self.assertRaises(fence.ScopeError):
+                fence.live_source(self.root, mode, revision)
+
+    def test_rejects_staged_partial_extra_and_tampered_edits(self):
+        p = self.paths[0]
+        data = p.read_bytes()
+        p.write_bytes(data + b"\n")
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        p.write_bytes(b"base")
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        p.write_bytes(data)
+        other = self.root / "untracked"
+        other.write_bytes(b"x")
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        other.unlink()
+        self.git("add", p)
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+
+    def test_rejects_hidden_fifth_change(self):
+        self.extra.write_bytes(b"change")
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        for option in ("skip-worktree", "assume-unchanged"):
+            self.git("update-index", "--" + option, self.extra)
+            with self.assertRaises(fence.ScopeError):
+                self.source()
+            self.git("update-index", "--no-" + option, self.extra)
+
+    def test_hidden_navigation_repair_cannot_pass_as_clean_on_gpu_or_another_overlay(self):
+        self.git("update-index", "--assume-unchanged", *self.paths)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        for mode, revision in (("gpu", fence.nav.OLD_UI), ("cpu", "0" * 40)):
+            with self.assertRaisesRegex(fence.ScopeError, "index flags"):
+                fence.live_source(self.root, mode, revision)
+
+    def test_rejects_links_and_executable_even_with_matching_contents(self):
+        p = self.paths[1]
+        p.chmod(0o755)
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        p.chmod(0o644)
+        other = self.root / ".git" / "copy"
+        os.link(p, other)
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+        p.unlink()
+        p.symlink_to(other)
+        with self.assertRaises(fence.ScopeError):
+            self.source()
+
 
 class InspectionCommandTests(unittest.TestCase):
     def test_fixed_local_engine_and_exact_names_only(self):
