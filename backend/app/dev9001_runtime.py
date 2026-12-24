@@ -5,12 +5,14 @@ import argparse
 import asyncio
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 import os
+from pathlib import Path
 import signal
 import socket
 import stat
 
 import anyio
 from starlette.middleware import Middleware
+from starlette.requests import Request
 import uvicorn
 
 from app import dev9001_config as config
@@ -269,7 +271,28 @@ def listener(path):
 
 class _Server(uvicorn.Server):
     def capture_signals(self):
-        return nullcontext()  # one signal handler for both listeners
+        return nullcontext()  # one signal handler for all listeners
+
+
+def maintenance_status(portal):
+    """Expose the existing read-only counter on a separate private UDS only."""
+    from fastapi import FastAPI, HTTPException
+    from app.auth.context import service_context
+    from app.routers.deployment_status import deployment_status
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    app.state = portal.state
+
+    @app.get("/internal/deployment/status")
+    def status(request: Request):
+        if (request.client is not None or request.scope.get("server") is not None
+                or request.headers.get("host") != "maintenance"
+                or any(k.startswith("x-forwarded-") or k in {"forwarded", "x-real-ip"} for k in request.headers)):
+            raise HTTPException(403)
+        with service_context(portal.state.auth.settings):
+            return deployment_status(request)
+
+    return app
 
 
 async def serve(apps, sockets, stop):
@@ -314,6 +337,15 @@ async def run(check_only=False):
                        for name in ("platform.sock", "authority.sock")]
         stack.callback(close_runtime_pools)
         apps = compose(profile)
+        if os.getenv("NEXPOLY_DEV9001_STATUS_SOCKET") == "1":
+            directory = Path("/run/dev9001-control")
+            info = directory.lstat()
+            if (directory.resolve(strict=True) != directory or not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700):
+                raise RuntimeError("Expected private development control directory")
+            if not check_only:
+                sockets.append(stack.enter_context(listener(directory / "status.sock")))
+            apps = (*apps, maintenance_status(apps[0]))
         from app.services.predictor import PROPERTY_MODELS, get_available_properties
         if set(get_available_properties(apps[0].state.settings.model_dir_path)) != set(PROPERTY_MODELS):
             raise RuntimeError("Expected all nine portal prediction properties")

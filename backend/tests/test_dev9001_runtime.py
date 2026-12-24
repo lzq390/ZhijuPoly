@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -124,6 +126,10 @@ async def build():
     assert portal.state.settings.lab_data_postgres_dsn == os.environ["LAB_DATA_POSTGRES_DSN"]
     assert portal.state.settings.lab_data_postgres_dsn != portal.state.settings.app_postgres_dsn
     assert portal.state.inflight_api_writes is private.state.inflight_api_writes
+    status = runtime.maintenance_status(portal)
+    assert status.state is portal.state
+    assert [route.path for route in status.routes] == ["/internal/deployment/status"]
+    status.build_middleware_stack()
     assert portal.state.usage_collector is private.state.usage_collector
     assert portal.state.entitlement_repository is private.state.entitlement_repository
     assert private.state.openscience_m4 and private.state.openscience_m3
@@ -188,6 +194,126 @@ async def test_two_real_unix_listeners_enter_and_exit_both_lifespans():
                 await asyncio.wait_for(task, timeout=5)
         assert not a.exists() and not b.exists()
     assert events == ["start-portal", "start-authority", "end-authority", "end-portal"]
+
+
+@pytest.mark.asyncio
+async def test_maintenance_status_private_uds_tracks_live_portal_writes(monkeypatch):
+    from app import postgres_pool
+    from app.auth import context
+    from app.deployment_drain_middleware import DeploymentDrainMiddleware
+    from app.postgres_database import runtime_postgres_connection
+    from app.services import deployment_control as control, predictor
+
+    endpoint = "/internal/deployment/status"
+    portal, authority = FastAPI(), FastAPI()
+    auth = SimpleNamespace(service_dsn="service-db", application_dsn="app-db")
+    state = portal.state
+    state.auth = SimpleNamespace(settings=auth)
+    state.settings = SimpleNamespace(app_postgres_dsn="app-db", deployment_drain_enabled=True, model_dir_path="offline")
+    state.deployment_control_connection_factory = runtime_postgres_connection
+    state.inflight_api_writes = authority.state.inflight_api_writes = control.InflightApiWriteTracker()
+    for name in ("conditional_generation", "reverse_design", "polytao", "retrosynthesis"):
+        setattr(state, name + "_job_manager", SimpleNamespace(active_jobs=0, active_executions=0))
+    state.gpu_runtime_registry = SimpleNamespace(active_inferences=0, waiting_inferences=0)
+    portal.add_middleware(DeploymentDrainMiddleware)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    @portal.middleware("http")
+    async def signed_in(request, call_next):
+        with context.user_context(context.Identity(str(uuid4())), auth):
+            return await call_next(request)
+
+    @portal.post("/api/write")
+    async def write():
+        entered.set()
+        await release.wait()
+
+    # Keep the native service context, DSN selection, drain reader and all
+    # process counters. Only replace the database and model/worker startup.
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = dict(drain_enabled=False, reason=None, release_sha=None,
+        activated_at=None, activated_by=None, updated_at=datetime.now(timezone.utc))
+    checkouts = []
+
+    @contextmanager
+    def connection(role, dsn):
+        assert context.database_settings() is auth
+        assert context.is_service_context() == (role == "service")
+        assert (context.current_owner_id(required=False) is None) == (role == "service")
+        checkouts.append((role, dsn))
+        yield conn
+
+    persistent = dict.fromkeys(("monomer_md", "online_knowledge", "monomer_dft",
+                                "polymerization_batch", "polymer_md", "retrosynthesis"), 0)
+    monkeypatch.setattr(postgres_pool, "runtime_connection", connection)
+    monkeypatch.setattr(control, "count_active_postgres_jobs", lambda _: control.ActiveJobSummary(persistent, 5))
+    monkeypatch.setattr(predictor, "get_available_properties", lambda _: predictor.PROPERTY_MODELS)
+    monkeypatch.setattr(config, "load_profile", object)
+    monkeypatch.setattr(server, "compose", lambda _: (portal, authority))
+    monkeypatch.setattr(server, "check_database", lambda _: None)
+    monkeypatch.setattr(server, "close_runtime_pools", lambda: None)
+    loop = asyncio.get_running_loop()
+    for name in ("add_signal_handler", "remove_signal_handler"):
+        monkeypatch.setattr(loop, name, lambda *_: None)
+    serve = server.serve
+
+    def client(path):
+        return httpx.AsyncClient(base_url="http://maintenance",
+                                 transport=httpx.AsyncHTTPTransport(uds=str(path), retries=4))
+
+    async def exercise(apps, sockets, stop):
+        assert apps[2].state is state
+        assert [s.getsockname() for s in sockets] == [str(root / "platform.sock"),
+            str(root / "authority.sock"), str(directory / "status.sock")]
+        # Simulate a TCP peer without opening any TCP listener.
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=apps[2])) as tcp:
+            assert (await tcp.get("http://maintenance" + endpoint)).status_code == 403
+        task = asyncio.create_task(serve(apps, sockets, stop))
+        try:
+            async with client(directory / "status.sock") as status, client(root / "platform.sock") as public:
+                for name in ("Host", "Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Port",
+                             "X-Forwarded-Host", "X-Forwarded-Prefix", "X-Real-IP"):
+                    assert (await status.get(endpoint, headers={name: "untrusted"})).status_code == 403
+                for path in (endpoint + "/", "/internal/deployment/monomer-md-canary", "/health",
+                             "/docs", "/openapi.json", "/api/v1/auth/session"):
+                    assert (await status.get(path)).status_code == 404
+                assert (await status.post(endpoint)).status_code == 405
+                assert not checkouts
+                pending = asyncio.create_task(public.post("/api/write"))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=3)
+                    summary = (await status.get(endpoint)).json()
+                    assert summary["active_jobs_schema_version"] == 5 and len(summary["active_jobs"]) == 13
+                    assert summary["active_jobs"]["inflight_api_writes"] == summary["active_total"] == 1
+                    assert checkouts == [("app", "app-db"), ("service", "service-db")]
+                finally:
+                    release.set()
+                    await pending
+                assert (await status.get(endpoint)).json()["active_total"] == 0
+                state.gpu_runtime_registry.waiting_inferences = 2
+                assert (await status.get(endpoint)).json()["active_jobs"]["gpu_waiting"] == 2
+                del state.gpu_runtime_registry
+                assert (await status.get(endpoint)).status_code == 503
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=5)
+
+    monkeypatch.setattr(server, "serve", exercise)
+    with TemporaryDirectory(dir="/tmp") as folder:
+        root = Path(folder)
+        directory = root / "control"
+        directory.mkdir(mode=0o700)
+        monkeypatch.setattr(config, "ROOT", root)
+        monkeypatch.setattr(server, "Path", lambda path: directory if path == "/run/dev9001-control" else Path(path))
+        directory.chmod(0o750)
+        monkeypatch.delenv("NEXPOLY_DEV9001_STATUS_SOCKET", raising=False)
+        await server.run(check_only=True)  # Optional and disabled outside the dedicated cutover.
+        monkeypatch.setenv("NEXPOLY_DEV9001_STATUS_SOCKET", "1")
+        with pytest.raises(RuntimeError, match="control directory"):
+            await server.run()
+        directory.chmod(0o700)
+        await server.run()
+        assert not list(root.rglob("*.sock"))
 
 
 @pytest.mark.asyncio
