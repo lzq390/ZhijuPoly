@@ -189,6 +189,24 @@ async function assistantProfile(dir, rows, authoritySocket, serviceKey, runtime)
     local_queue_owners:rows.length, local_batch_size:rows.length === 20 ? 2 : 1}
 }
 
+// Match the synchronous preload used in the joint browser run. The release
+// may contain the upstream theme or our exact prepared copy, never a stale hook.
+const loginPins = {
+  index:"98d73cc0ab6b6504ec0ee2f9bba49f5a98f78486f2ca16fa37aa97ce6eb5fe71",
+  theme:"72fdb9ad513c9411991c08261cb2b461d8b76f045946f83f335ab7610194582c",
+}
+export function prepareLoginTheme(index, theme, script, pins) {
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+  const marker = Buffer.from("\n// NexPoly isolated login preparation\n")
+  const offset = theme.indexOf(marker)
+  const original = offset === -1 ? theme : theme.subarray(0, offset)
+  if (digest(index) !== pins.index || digest(original) !== pins.theme || !script.length)
+    throw Error("Unexpected 9001 login UI release")
+  const prepared = Buffer.concat([original, marker, script])
+  if (offset !== -1 && !theme.equals(prepared)) throw Error("Unexpected 9001 login preparation")
+  return prepared
+}
+
 export async function dev9001Transport(c) {
   const allowed = ["environment","enabled","public_origin","parent_origins","socket_dir",
     "supervisor_socket","service_token_file","ui_root","quota_files","startup_timeout_seconds","registry_json","assistant","mixed_gate"]
@@ -240,6 +258,9 @@ export async function dev9001Transport(c) {
   const active = new Map()
   return {
     listener, assistant, exchangeHeader,
+    loginTheme:runtime ? async index => prepareLoginTheme(index,
+      await readSystemFile(resolve(c.ui_root, "openscience-theme-preload.js")),
+      await readSystemFile(new URL("../login-ready.js", import.meta.url)), loginPins) : undefined,
     authorityCredential:() => serviceKey,
     accepts:req => edgeRequest(req, host),
     auth:(path, options) => authority(authoritySocket, path, options, assistant),

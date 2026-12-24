@@ -106,7 +106,7 @@ PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_
 | 后端、主管、路由 | 各自只读同一 `/run/dev9001/plan.json` 的原始字节，`NEXPOLY_DEV9001_REGISTRY_SHA256` 使用独立确认的 64 位小写十六进制 SHA-256。21 户完整登记，A–T 可获权，U 仅供对照。 |
 | 后端、路由、M3 网关 | `OPENSCIENCE_DEV9001_PARENT_ORIGIN` 与 `OPENSCIENCE_DEV9001_AGENT_ORIGIN` 分别是已核验的门户和助手 HTTPS 源。必须是两个不同的同级 DNS 名及端口 9001，不接受 `.test`、`.invalid`、`.localhost`。 |
 | 主管 | 仅主管访问本地 Docker Unix 套接字，使用与 Docker 一致的 PID 视图核验常驻中继。持久目录 `/run/dev9001/workspaces` 为 0700。主管独占写入 `/run/dev9001/assistant/generations`，目录 0755，代次摘要文件 0444。后端将该目录只读挂为 `/m3generations`。 |
-| 路由 | 冻结的助手 UI 只读挂为 `/srv/dev9001/assistant-ui`。工作区注册目录和凭据只读。路由读取 `router.key`、`assistant/model.key`、`assistant/ingress.key`，创建 `router.sock` 及各户 `assistant/peers/<workspace>/tools.sock`。主管与 Docker 宿主的工作区、工具通道路径需相同。 |
+| 路由 | 冻结的助手 UI 只读挂为 `/srv/dev9001/assistant-ui`。路由启动时核验首页和主题预加载脚本摘要，在内存中为原版主题追加同版本的 `login-ready.js`。已追加的副本须逐字节一致，旧版或重复追加会导致启动失败。工作区注册目录和凭据只读。路由读取 `router.key`、`assistant/model.key`、`assistant/ingress.key`，创建 `router.sock` 及各户 `assistant/peers/<workspace>/tools.sock`。主管与 Docker 宿主的工作区、工具通道路径需相同。 |
 | M3 网关 | 只读授权套接字及下述两把密钥，仅 `assistant/gateway` 可写。按 `ops/capability-gateway-per-user-dev/build_image.py` 离线构建并验证新镜像，固定镜像摘要。原生六工具目录校验保留，工作区仅获得单 Tg 工具，每轮限一笔，网关仅允许 `POST /api/v1/predict`。门户与助手使用后端同一 RF 队列，8 个计算位、12 个排队位。 |
 | M4 模型进程 | 仅本地 Qwen2.5-7B-Instruct，单张已审核的 BF16 GPU。只读挂载已校验权重 `/model` 和公共提示文件 `/m4-public-research.txt`。独立 0700 目录 `/m4provider` 与 `/m4receipts`，后端仅获得模型套接字通道，路由的模型请求仍须经过授权。 |
 

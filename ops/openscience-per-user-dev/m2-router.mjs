@@ -136,13 +136,15 @@ function staticPath(path) {
     if (directory === "/openscience/files/general" || directory.startsWith("/openscience/files/projects/")) return "/index.html"
   }
 }
-async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry) {
+async function pinnedUi(uiRoot, parents, prioritizeSessions, phasedEntry, loginTheme) {
   const boot = await readFile(resolve(HERE, "m2-browser.js"))
   const patchedApp = patchUiAsset(mainJs, await readFile(resolve(uiRoot, "." + mainJs), "utf8"), parents, prioritizeSessions)
   const entryAttribute = phasedEntry ? ' data-np-phased-entry="1"' : ""
-  const index = (await readFile(resolve(uiRoot, "index.html"), "utf8")).replace("<head>",
+  const source = await readFile(resolve(uiRoot, "index.html"))
+  const theme = await loginTheme?.(source)
+  const index = source.toString("utf8").replace("<head>",
     '<head><script src="/_nexpoly/browser.js"' + entryAttribute + '></script>')
-  return {boot, index, patchedApp}
+  return {boot, index, patchedApp, theme}
 }
 export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
   if ((process.env.NEXPOLY_DEV9001_RUNTIME ?? "0") !== "0" &&
@@ -191,12 +193,13 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
   const uiRoot = await realpath(c.ui_root)
   if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && uiRoot !== c.ui_root)
     throw Error("Unexpected 9001 runtime UI path")
-  const {boot, index:baseIndex, patchedApp} = await loadUi(uiRoot, parents, preparedStation || !!edge,
-    !!edge || (c.capacity_twenty === true && c.phased_entry_check === true))
+  const {boot, index:baseIndex, patchedApp, theme} = await loadUi(uiRoot, parents, preparedStation || !!edge,
+    !!edge || (c.capacity_twenty === true && c.phased_entry_check === true), edge?.loginTheme)
   // Encode only the reviewed, fixed UI entry once, before accepting traffic.
   // No page, auth, private API or streaming response shares these bytes.
   const mainGzip = edge ? gzipSync(patchedApp, {level:3}) : null
   const developmentAssets = new Map()
+  if (edge?.loginTheme) developmentAssets.set("/openscience-theme-preload.js", theme)
   let index = baseIndex
   if (c.m3?.adapters) {
     for (const file of ["results-controller.mjs","results-view.mjs","results-view.css"]) {

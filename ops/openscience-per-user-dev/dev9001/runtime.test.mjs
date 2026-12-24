@@ -9,7 +9,7 @@ import {syncBuiltinESMExports} from "node:module"
 import net from "node:net"
 import test from "node:test"
 import {startRouter} from "../m2-router.mjs"
-import {dev9001Transport} from "./router.mjs"
+import {dev9001Transport, prepareLoginTheme} from "./router.mjs"
 import {gatewayRuntime, requireTg} from "../../capability-gateway-per-user-dev/dev9001.mjs"
 import {toolRouter} from "../../openscience-m3-dev/tool-router.mjs"
 import {services} from "../../openscience-m4-dev/services.mjs"
@@ -132,10 +132,27 @@ test("runtime enforces real sibling origins, fixed UDS and separate launch optio
   await assert.rejects(startRouter(config),/router profile/)
 })
 
+test("runtime prepares the pinned synchronous login hook exactly once", async () => {
+  const index = Buffer.from('<head><script src="/openscience-theme-preload.js"></script></head>')
+  const theme = Buffer.from("/* upstream theme */")
+  const script = await fsp.readFile(new URL("../login-ready.js", import.meta.url))
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex")
+  const pins = {index:digest(index), theme:digest(theme)}
+  const suffix = Buffer.concat([Buffer.from("\n// NexPoly isolated login preparation\n"),script])
+  const expected = Buffer.concat([theme,suffix])
+  for (const input of [theme,expected])
+    assert.deepEqual(prepareLoginTheme(index,input,script,pins),expected)
+  for (const input of [Buffer.from("changed"), Buffer.concat([expected,suffix]), Buffer.concat([expected,Buffer.from("stale")])])
+    assert.throws(() => prepareLoginTheme(index,input,script,pins),/Unexpected 9001 login/)
+  assert.throws(() => prepareLoginTheme(Buffer.from("<head>"),theme,script,pins),/login UI release/)
+  assert.throws(() => prepareLoginTheme(index,theme,Buffer.alloc(0),pins),/login UI release/)
+})
+
 test("runtime requires the raw pinned plan, twenty private peers and independent identities", async t => {
   runtimeEnv(t)
   const {keys, plan, write, pin, external} = await fixture(t)
   const edge = await dev9001Transport(config)
+  assert.equal(typeof edge.loginTheme,"function")
   assert.equal(edge.authorityCredential(),keys.router)
   assert.equal(edge.listener,dir + "/router.sock")
   assert.equal(edge.assistant.gateway_socket,gateway.OPENSCIENCE_M3_GATEWAY_SOCKET)
