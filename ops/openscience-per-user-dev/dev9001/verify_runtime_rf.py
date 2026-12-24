@@ -221,7 +221,8 @@ def main():
         seeds["write_sample_csv"](root / "filter.csv")
         os.environ["PROPERTY_FILTER_CSV_PATH"] = str(root / "filter.csv")
         policy = json.loads((BASE / "config/examples/entitlements-example-v1.json").read_text())
-        policy.update(example=False, version="local-only-test")
+        policy.update(example=False, version=entitlements.dev9001_policy_version(
+            owners=profile.owners, control=profile.control))
         (root / "policy.json").write_text(json.dumps(policy))
         with psycopg.connect(local["offline"], autocommit=True) as conn:
             runtime_db.install(conn, profile.owners, profile.control)

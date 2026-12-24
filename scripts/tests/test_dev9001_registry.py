@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "ops/openscience-per-user-dev")]
@@ -155,6 +155,7 @@ class Enrollment(unittest.TestCase):
               patch.object(media, "_prepare") as prepare):
             media.prepare(self.source, self.registry.root)
             backing.assert_called_once()
+            self.assertIsNone(backing.call_args.kwargs["reserved"])
             prepare.assert_called_once()
             _, _, _, claim, policy = prepare.call_args.args
             self.assertEqual(policy, dev.watermark(self.plan))
@@ -165,6 +166,183 @@ class Enrollment(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     media.prepare(path, self.registry.root)
             prepare.assert_called_once()
+
+    def test_in_place_capacity_counts_metadata_without_charging_images_twice(self):
+        import dev9001_disk as disk
+
+        gib = 1024**3
+        profile = dev.plan(roster(21), str(uuid4()), 76 * 1024, 80 * 1024)
+        data = dict(dev9001=profile, capacity=manager.TWENTY_CAPACITY)
+        policy = dev.watermark(profile)
+        margin = disk._budget(63 * gib, 0)
+        self.assertGreater(margin, 0)
+        docker = SimpleNamespace(f_bavail=100, f_frsize=gib)
+        with (patch.object(manager, "local_engine"), patch.object(manager, "docker_data_root"),
+              patch.object(os, "statvfs", return_value=docker),
+              patch.object(manager, "host_available_mib", return_value=128 * 1024)):
+            def check(available, *, in_place=True):
+                media._check_capacity(data, policy, "8:2", available, in_place=in_place)
+
+            check(110 * gib)
+            check(80 * gib + margin)
+            with self.assertRaisesRegex(ValueError, "recovery floor"):
+                check(80 * gib + margin - 1)
+            with self.assertRaisesRegex(ValueError, "recovery floor"):
+                check(143 * gib - 1, in_place=False)
+            check(143 * gib, in_place=False)
+            # A lower plan watermark cannot relax the supervisor's own floors.
+            policy["recover_bytes"] = 36 * gib
+            with self.assertRaisesRegex(manager.CapacityRefusal, "workspace media"):
+                check(76 * gib + margin - 1)
+            docker.f_bavail = 75
+            with self.assertRaisesRegex(manager.CapacityRefusal, "Docker"):
+                check(110 * gib)
+
+    def reservations(self):
+        import dev9001_disk as disk
+        self.setup_profile(21)
+        self.args.max_active = 20
+        self.args.memory_profile = "interactive"
+        self.init()
+        self.base = self.root / "private"
+        self.base.mkdir(mode=0o700)
+        self.source = self.base / "media"
+        self.blank = self.base / "reserve"
+        self.blank.mkdir(mode=0o700)
+        self.ledger = self.base / "reservations.json"
+        self.claim = self.registry.root / "dev9001-source.json"
+        self.rows = {}
+        for effect in (patch.object(disk, "DATA", self.root), patch.object(media, "IMAGE_BYTES", 128 * 1024),
+                       patch.object(media, "RESERVED_MEDIA", self.source),
+                       patch.object(media, "_image_device", return_value=self.base.stat().st_dev),
+                       patch.object(media, "check_backing")):
+            effect.start()
+            self.addCleanup(effect.stop)
+        for r in dev.ROLES:
+            path = self.blank / (r + ".raw")
+            path.touch(mode=0o600)
+            with path.open("r+b") as f:
+                os.posix_fallocate(f.fileno(), 0, media.IMAGE_BYTES)
+            s = path.stat()
+            self.rows[r] = dict(path=str(path), future_ext4_path=str(self.source / "images" / (r + ".ext4")),
+                                role=r.upper(), purpose="denied_control" if r == "u" else "tenant",
+                                allocated_bytes=s.st_blocks * 512, ctime_ns=s.st_ctime_ns,
+                                device=s.st_dev, inode=s.st_ino, size_bytes=s.st_size)
+        ledger = dict(kind="blank_capacity_reservations_only", environment=dev.ENV, reserved=self.rows,
+                      paths=[[p.stat().st_dev, p.stat().st_ino] for p in (self.base, self.blank)],
+                      backing_uuid=self.plan["backing_uuid"], media_root_must_remain_absent=str(self.source),
+                      max_active=20, accounts_bound=0, volumes_enrolled=0, quota_enabled=False,
+                      deployment_authorized=False, intended_per_user_quota_bytes=2_000_000_000)
+        dev.create_exclusive(self.ledger, ledger)
+        return dict(plan=self.args.dev9001_plan, plan_sha256=hashlib.sha256(self.args.dev9001_plan.read_bytes()).hexdigest(),
+                    reservations_sha256=hashlib.sha256(self.ledger.read_bytes()).hexdigest())
+
+    def test_reservations_never_fall_back_or_allow_modified_blank_media(self):
+        pins = self.reservations()
+        with patch.object(media, "run") as run:
+            for bad in ({}, dict(pins, plan_sha256="0"*64), dict(pins, reservations_sha256="0"*64)):
+                with self.assertRaises(ValueError):
+                    media.prepare(self.source, self.registry.root, **bad)
+            last = self.blank / "u.raw"
+            last.chmod(0o640)
+            with self.assertRaises(ValueError):
+                media.prepare(self.source, self.registry.root, **pins)
+            last.chmod(0o600)
+            # A written zero block must be refused even when the ledger matches its new stat.
+            with last.open("r+b") as f:
+                f.write(bytes(4096))
+                f.flush()
+                os.fsync(f.fileno())
+            ledger = dev.read(self.ledger)
+            ledger["reserved"]["u"].update(ctime_ns=last.stat().st_ctime_ns, allocated_bytes=last.stat().st_blocks * 512)
+            self.ledger.write_text(json.dumps(ledger))
+            pins["reservations_sha256"] = hashlib.sha256(self.ledger.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "fully unwritten"):
+                media.prepare(self.source, self.registry.root, **pins)
+            run.assert_not_called()
+        self.assertFalse(self.claim.exists())
+        self.assertFalse(self.source.exists())
+
+    def test_reserved_images_keep_original_inodes_claim_before_move_and_never_retry(self):
+        pins = self.reservations()
+        def format_image(*args, pass_fds, stdin):
+            self.assertEqual(dev.read(self.claim), dev.source_record(self.source, self.plan))
+            self.assertFalse(list(self.blank.iterdir()))
+            self.assertIn("quotatype=usrquota:grpquota,nodiscard", args)
+            fd, = pass_fds
+            self.assertEqual(args[-1], f"/proc/self/fd/{fd}")
+            sb = bytearray(1024)
+            sb[56:58] = b"\x53\xef"
+            sb[101] = 1
+            sb[104:120] = UUID(args[args.index("-U")+1]).bytes
+            sb[120:136] = args[args.index("-L")+1].encode()
+            struct.pack_into("<II", sb, 0x240, 3, 4)
+            # Reopen as mkfs does. The file lease probe must have been released.
+            self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETLEASE), fcntl.F_UNLCK)
+            with open(args[-1], "r+b") as out:
+                os.pwrite(out.fileno(), sb, 1024)
+        with patch.object(media, "run", side_effect=format_image) as run:
+            media.prepare(self.source, self.registry.root, **pins)
+            self.assertIsInstance(media.check_backing.call_args.kwargs["reserved"], media.ReservedImages)
+            cfg = dev.read(self.source / "admin/config.json")
+            for r, expected in self.rows.items():
+                row = cfg["workspaces"][r]
+                self.assertEqual(row["file"], expected["future_ext4_path"])
+                self.assertEqual(row["inode"], expected["inode"])
+                self.assertEqual(row["filesystem_uuid"], self.plan["owners"][r]["filesystem_uuid"])
+            with self.assertRaises(ValueError):
+                media.prepare(self.source, self.registry.root, **pins)
+            self.assertEqual(run.call_count, 21)
+
+    def test_reserved_rejects_open_writer_and_inode_replacement_before_claim(self):
+        pins = self.reservations()
+        path = self.blank / "u.raw"
+        with patch.object(media, "run") as run:
+            with path.open("r+b"), self.assertRaises(BlockingIOError):
+                media.prepare(self.source, self.registry.root, **pins)
+            displaced = self.base / "old.raw"
+            path.rename(displaced)
+            path.touch(mode=0o600)
+            with path.open("r+b") as f:
+                os.posix_fallocate(f.fileno(), 0, media.IMAGE_BYTES)
+            with self.assertRaisesRegex(ValueError, "reservation identity"):
+                media.prepare(self.source, self.registry.root, **pins)
+            self.assertEqual(displaced.stat().st_ino, self.rows["u"]["inode"])
+            self.assertFalse(self.claim.exists())
+            self.assertFalse(self.source.exists())
+            run.assert_not_called()
+
+    def test_reserved_mkfs_failure_keeps_images_and_claim_without_config_or_retry(self):
+        pins = self.reservations()
+        with patch.object(media, "run", side_effect=OSError("mkfs interrupted")) as run:
+            with self.assertRaisesRegex(OSError, "mkfs interrupted"):
+                media.prepare(self.source, self.registry.root, **pins)
+            self.assertTrue(self.claim.exists())
+            self.assertFalse((self.source / "admin/config.json").exists())
+            for row in self.rows.values():
+                self.assertEqual(Path(row["future_ext4_path"]).stat().st_ino, row["inode"])
+            with self.assertRaises(ValueError):
+                media.prepare(self.source, self.registry.root, **pins)
+            run.assert_called_once()
+
+    def test_reserved_image_racing_destination_never_replaced_and_partial_claim_retained(self):
+        pins = self.reservations()
+        destination = self.source / "images/b.ext4"
+        move = media._rename_new
+        def race(src, original, dst, name):
+            if name == destination.name:
+                destination.write_bytes(b"existing")
+            move(src, original, dst, name)
+        with patch.object(media, "_rename_new", side_effect=race), patch.object(media, "run") as run:
+            with self.assertRaises(FileExistsError):
+                media.prepare(self.source, self.registry.root, **pins)
+            self.assertTrue(self.claim.exists())
+            self.assertEqual(destination.read_bytes(), b"existing")
+            self.assertEqual((self.blank / "b.raw").stat().st_ino, self.rows["b"]["inode"])
+            self.assertEqual((self.source / "images/a.ext4").stat().st_ino, self.rows["a"]["inode"])
+            with self.assertRaises(ValueError):
+                media.prepare(self.source, self.registry.root, **pins)
+            run.assert_not_called()
 
     def test_initial_layout_is_private_and_never_reused(self):
         pin = self.plan["owners"]["a"]

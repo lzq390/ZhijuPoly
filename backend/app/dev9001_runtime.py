@@ -20,15 +20,20 @@ from app.postgres_pool import close_runtime_pools, runtime_connection
 
 
 def compose(profile):
+    from task_usage import entitlements
+
     # Import after validating environment. Queue configuration is import-time.
+    quota = entitlements.Dev9001Quota(profile.owners, profile.control)
     token = config.assembling.set(True)
     try:
-        from app.main import app as portal
+        with quota.bind():
+            from app.main import app as portal
+            entitlements.validate_live_policy(portal.state.entitlement_policy["version"])
     finally:
         config.assembling.reset(token)
     from app.auth.openscience_dev import create_runtime_authority
     from app.deployment_drain_middleware import DeploymentDrainMiddleware
-    from app.entitlement_middleware import EntitlementAccessMiddleware
+    from app.entitlement_middleware import EntitlementAccessMiddleware, RequestRateGuard
     from app.postgres_database import runtime_postgres_connection
     from app.routers import predict
     from app.services import dev9001_rf
@@ -57,10 +62,15 @@ def compose(profile):
     route, = (r for r in predict.router.routes if r.endpoint is predict.predict)
     authority.router.routes.append(route)
     authority.add_exception_handler(EntitlementError, entitlement_exception_handler)
+    # The portal and the private M3 listener run in a single process.
+    # A task submitted through either entry must consume the same rate budget.
+    limits = {"quota": quota, "rate_guard": RequestRateGuard()}
+    access, = (m for m in portal.user_middleware if m.cls is EntitlementAccessMiddleware)
+    access.kwargs.update(limits)
     authority.user_middleware.extend((
         Middleware(DeploymentDrainMiddleware),
         Middleware(EntitlementAccessMiddleware, repository=state.entitlement_repository,
-                   policy=state.entitlement_policy),
+                   policy=state.entitlement_policy, **limits),
         Middleware(UsageMeteringMiddleware, collector=state.usage_collector),
     ))
     dev9001_rf.install(portal, authority, owners=profile.owners, check_portal=authority.state.check_dev9001_portal)

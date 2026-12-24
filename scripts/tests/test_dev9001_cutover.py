@@ -86,6 +86,12 @@ class Site:
         assert self.rows[S.API]["status"] == "running"
         self.events.append(("bridge", start))
 
+    def rollback_accounts(self):
+        assert self.current and self.rows[S.API]["status"] == "running"
+        self.events.append(("accounts", None))
+        if self.failure == "accounts":
+            raise ValueError("accounts")
+
     def change(self, role, start):
         assert self.current
         assert role != S.DB and not (start and role == S.FRONTEND)
@@ -170,6 +176,98 @@ def test_closed_cutover_and_rollback_never_overlap_writers(site):
         ("stop", h.CLOSED), ("stop", h.NEW_WORKER), ("stop", h.NEW_API),
         ("start", S.API), ("start", S.BATCH), ("bridge", True), ("start", h.BACK)]
     assert site.events[-2:] == [("heartbeat", S.BATCH), ("drain", None)]
+    assert site.events.count(("accounts", None)) == 2
+
+
+def test_rollback_rechecks_disabled_accounts_before_bridge_and_resumption(site):
+    site.prepare()
+    site.do("deploy")
+    site.do("freeze-new")
+    evidence = site.receipt("L2")
+    site.failure = "accounts"
+    with pytest.raises(ValueError, match="accounts"):
+        site.do("L2", evidence)
+    assert site.current and ("bridge", True) not in site.events and h.BACK not in site.state["running"]
+    site.failure = h.BACK
+    with pytest.raises(TimeoutError):
+        site.do("L2", evidence)
+    # Reconciling a timed-out edge start must not reuse a previous read.
+    site.failure = "accounts"
+    with pytest.raises(ValueError, match="accounts"):
+        site.do("L2", evidence)
+    site.failure = None
+    site.do("L2", evidence)
+    assert site.events.count(("bridge", True)) == 1
+    site.failure = "accounts"
+    with pytest.raises(ValueError, match="accounts"):
+        site.do("resume-old")
+    assert site.current and ("resume", None) not in site.events
+    site.failure = None
+    site.do("resume-old")
+    assert site.current is None and site.events.count(("resume", None)) == 1
+
+
+def test_rollback_uses_only_pinned_api_database_and_stdin_roster(site, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    driver = object.__new__(h.Host)
+    driver.root, driver.base, driver.inventory = tmp_path, site.base, site.inventory
+    driver.ids, driver.release = fixtures.OLD, site.release
+    owners, control = list(fixtures.MEDIA.values())[:-1], fixtures.MEDIA["u"]
+    monkeypatch.setattr(h.r, "read", lambda path, pin: (path, pin))
+
+    def read_roster(raw, pin):
+        assert raw == (tmp_path / "inputs/plan.json", PIN) and pin == PIN
+        return frozenset(owners), control
+
+    monkeypatch.setattr(h.r.runtime, "read_roster", read_roster)
+    docker = Mock(side_effect=["172.22.0.12", "frozen", "172.22.0.12", ""])
+    monkeypatch.setattr(h, "docker", docker)
+    driver.rollback_accounts()
+    lookup, probe = docker.call_args_list
+    assert lookup.args[-1] == fixtures.DB
+    assert probe.args == ("exec", "-i", fixtures.OLD[S.API], "python", "-IB", "-c", h.OLD_ACCOUNTS)
+    assert json.loads(probe.kwargs["stdin"]) == ["172.22.0.12", 12, sorted(owners) + [control]]
+    with pytest.raises(ValueError, match="closure"):
+        driver.rollback_accounts()
+
+
+@pytest.mark.parametrize("target,closed", [(False, True), (True, False), (True, True)])
+def test_rollback_auth_probe_is_read_only_and_fails_closed(monkeypatch, capsys, target, closed):
+    import io
+    import sys
+    from unittest.mock import MagicMock, Mock
+    from app.auth import schema
+
+    owners = list(fixtures.MEDIA.values())
+    ip = "172.22.0.12"
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps([ip, 12, owners])))
+    monkeypatch.setenv("AUTH_POSTGRES_DSN", "host=lab-postgres dbname=nexpoly_dev user=auth_login")
+    monkeypatch.setattr(h.socket, "gethostbyname", lambda _: ip)
+    connect, validate = MagicMock(), Mock()
+    monkeypatch.setattr(h.psycopg, "connect", connect)
+    monkeypatch.setattr(schema, "validate_runtime_role", validate)
+    db = connect.return_value.__enter__.return_value
+    db.execute.return_value.fetchone.side_effect = [{"ok": target}, {"ok": closed}]
+    if target and closed:
+        exec(h.OLD_ACCOUNTS, {})
+    else:
+        with pytest.raises(SystemExit, match="1"):
+            exec(h.OLD_ACCOUNTS, {})
+    assert capsys.readouterr().out == ("frozen\n" if target and closed else "")
+    assert connect.call_args.kwargs["hostaddr"] == ip
+    assert "default_transaction_read_only=on" in connect.call_args.kwargs["options"]
+    assert db.execute.call_args_list[0].args[1] == (12, ip, "auth_login")
+    if target:
+        validate.assert_called_once_with(db, "nexpoly_auth")
+        sql, params = db.execute.call_args.args
+        assert params == (owners, owners)
+        assert "count(*)=21" in sql and "status='disabled'" in sql and "NOT is_system" in sql
+        assert "NOT EXISTS" in sql and "revoked_at IS NULL" in sql and "expires_at>statement_timestamp()" in sql
+    else:
+        validate.assert_not_called()
+        assert db.execute.call_count == 1
 
 
 @pytest.mark.parametrize("rollback", [False, True])
@@ -449,6 +547,8 @@ def test_edge_accepts_only_https_and_minimal_mounts(site, tmp_path):
 
 
 def test_smoke_pins_local_tls_and_forbids_assistant_and_internal_routes(site, monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
     page = tmp_path / "web/rollback/index.html"
     page.parent.mkdir(parents=True)
     page.write_text("fixture\n")
@@ -466,8 +566,22 @@ def test_smoke_pins_local_tls_and_forbids_assistant_and_internal_routes(site, mo
         return "\n404"
 
     monkeypatch.setattr(h, "command", fetch)
+    http = MagicMock()
+    response = http.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 302
+    headers = {"Location": site.release["parent"] + "/#", "Cache-Control": "no-store",
+               "Referrer-Policy": "no-referrer"}
+    response.getheader.side_effect = headers.get
+    monkeypatch.setattr(h.http.client, "HTTPConnection", http)
     h.tls_probe(tmp_path, site.release, h.BACK)
+    http.assert_called_once_with("127.0.0.1", 9001, timeout=8)
+    http.return_value.request.assert_called_once_with(
+        "GET", "/", headers={"Host": "114.214.255.154:9001", "Connection": "close"})
     assert len(visits) == 5 and visits[-1] == site.release["agent"] + "/"
+    with monkeypatch.context() as patch:
+        patch.setitem(headers, "Location", site.release["agent"] + "/#")
+        with pytest.raises(ValueError, match="bookmark"):
+            h.tls_probe(tmp_path, site.release, h.BACK)
     page.write_text("different")
     with pytest.raises(ValueError):
         h.tls_probe(tmp_path, site.release, h.BACK)

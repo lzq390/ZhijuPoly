@@ -274,17 +274,23 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         api, worker, edge = START[action]
         require(state["running"].keys() <= set(START[action]), "Unexpected writer")
         for role in (api, worker, edge):
-            if role not in state["running"]:
-                if role != api:
-                    owned(host.status(api), host, state["drain"])
-                if role == edge:
-                    host.worker_ready(worker)
-                if role == BACK:
+            starting = role not in state["running"]
+            if starting and role != api:
+                owned(host.status(api), host, state["drain"])
+            if starting and role == edge:
+                host.worker_ready(worker)
+            if role == BACK:
+                # Recheck even when reconciling an interrupted edge start.
+                # The old API cannot enforce the dedicated quota.
+                check()
+                host.rollback_accounts()
+                if starting:
                     check()
                     host.fence(state["drain"], closed=True)
                     host.bridge_up(start=not state.get("bridge"))
                     state["bridge"] = scope.digest(host.bridge)
                     persist(state)
+            if starting:
                 change(role, True)
         host.smoke(edge)
         owned(host.status(api), host, state["drain"])
@@ -294,6 +300,8 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         host.smoke(edge)
         if not committed:
             owned(host.status(api), host, state["drain"])
+            if action == "resume-old":
+                host.rollback_accounts()
             check()
             host.fence(state["drain"], action="resume", closed=True, checkpoint=checkpoint)
         state["drain"] = None

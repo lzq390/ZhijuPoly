@@ -24,6 +24,7 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 
 ## 演练组件约定
 
+- 三种入口均保留 `http://114.214.255.154:9001` 及已列出的页面书签。Nginx 在同一 TLS 监听上处理明文首跳，只允许该 Host 的页面 GET/HEAD，返回禁止缓存的 302，目标固定为门户 HTTPS 源。仅保留格式匹配的 MD、DFT 和单体聚合任务编号或模式，知识搜索书签仅进入知识页。拒绝未知参数、接口、授权头、升级和带正文的请求。跳转清除片段，浏览器需在新门户重新登录。访客进入模块时原门户会清除任务参数，登录后需重开任务书签。不要在明文首跳发送凭据。助手仍由门户内嵌，两个 HTTPS 名称需独立解析并通过证书验证。
 - `edge.py` 只渲染配置，默认 closed。门户静态目录为 /srv/dev9001/www/{closed,isolated,rollback}，两域使用同一可信证书的不同 DNS 名。精确签票 POST 只在 isolated 转发，平台业务走 platform.sock，助手走 router.sock。监控参数默认关闭。原 Vite 的 MCP 代理尚无替代。
 - 仅受信边缘和对应进程可访问 /run/dev9001。限制目录属主与组，禁止向工作区挂载该目录。Uvicorn 必须走专用 UDS 并关闭通用代理头信任。边缘覆盖 Host 相关转发头和客户地址。两个服务使用同一开发会话、专属 Secure Cookie nexpoly_dev_9001、仅门户的 ALLOWED_ORIGINS 和相同的 OPENSCIENCE_DEV9001_PARENT_ORIGIN、OPENSCIENCE_DEV9001_AGENT_ORIGIN。旧 HTTP 例外不能继承。
 - 一次性演练中的独立票据服务使用 OPENSCIENCE_M2_ENVIRONMENT=dev-9001，设置独立 OPENSCIENCE_M2_ROUTER_TOKEN_FILE，禁止传 seed、管理 DSN、M3/M4 旧启动项。只处理签票、兑换、复核。登录提示不授予权限。监控需单独配置 dev9001.parent_origin 与 dev9001.agent_origin，原三人白名单保持有效，启用时必须传独立配置、--dev9001 和匹配的边缘 --monitoring。
@@ -39,6 +40,20 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 4. `candidate_direct_volumes.py` 仅接受全新介质目录。通过挂载与容量检查后独占写入 dev9001-source.json，再创建固定 UUID 的独立盘。中断时保留现场，严禁删掉占用记录自动重试。独立守护和看门狗必须先确认全部卷与配额。主管 `register-quota-direct` 进入格式 7 后仍需闭写。首次建盘、特权挂载和重挂均需在授权的独立影子机验证。
 5. 先初始化 `oncall_receiver.py --dev9001-registry <主管根目录> init`，用专属 systemd 套接字向同参数的 `serve` 传入 `host-watermark/oncall.sock`，权限 0600。启动专属主管轮询后按计划配置水位和该告警地址。验证回执、磁盘异常闭写及恢复后再放行。冷重挂先停流并清空租约与实例，保留介质、计划与注册表，旧守护退出，替换守护保持全部组配额门关闭。显式 `--reattach` 核对持久身份并清除原水位放行，须重新配置及复核。
 6. 基础模式下实例仅转发私有 Unix 通道，不启动示例模型，也拒绝继承旧 M3 配置。工作区模型与 Tg 工具由下述开发模式单独启用。平台结构工作台助手另需 Responses 通道。繁忙时只有服务端确认未派发且额度已释放，才提示用户重新提交，新提交需重新选择图片。未知结果仍复用原请求键。
+
+### 已预留的 21 户介质
+
+可在正式库扩展安装前完成离线存储预绑定。以已核验的新普通账号 UUID 生成只含身份的存储名册和计划。格式 6 的主管不能启动实例。后续安装开发扩展时，用同一份计划和 U 身份执行 `runtime_db.verify_closed`，确认总开关与全部 21 个授权均关闭。离线名册不能代替数据库核对。
+
+仅当目标目录尚未创建且同级 `reserve` 仍是完整的 21 份空白预分配文件时使用下列一次性操作。先从独立记录取得计划和原始预留清单的文件摘要。
+
+```bash
+python -B ops/openscience-per-user-dev/candidate_direct_volumes.py prepare \
+  --root /data/lzq/dev9001-output-workspaces/media --registry "$REGISTRY" \
+  --plan "$PLAN" --plan-sha256 "$PLAN_SHA" --reservations-sha256 "$RESERVATIONS_SHA"
+```
+
+工具锁定原目录、主管和全部文件，核对设备、inode、FIEMAP 空白区间和物理分配，独占登记后在同一文件系统内原位改名并以 `nodiscard` 格式化，不新增第二批镜像。原始预留清单仅保留为来源凭据。中断时保留现状和占用记录。禁止重复格式化、退回普通建盘或清理未知文件。格式化创建配额元数据。实际 UID 硬限额要单独设置并核验。若已离线写入，守护首挂仍需核对同一限额，在初始化工作区后设置组配额闭写并由看门狗复核。
 
 上线前仍要核实独立站点 DNS 与证书、可信镜像及冻结资产、开发库迁移与恢复、用户到卷和运行身份的映射、按户资源上限、原业务计量和受控真实任务。这里的登录及路由测试不能作为真实 20 户性能证据。
 
@@ -58,7 +73,7 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 | 会话 | `AUTH_COOKIE_SECURE=true`、`AUTH_COOKIE_NAME=nexpoly_dev_9001`、`ALLOWED_ORIGINS` 仅等于下文的门户源。禁止生产 HTTP、临时登录和旧授权例外。登录检查上限 8，保留真实 IP 限速 |
 | 数据库 | `AUTH_POSTGRES_DSN`、`APP_POSTGRES_DSN`、`APP_SERVICE_POSTGRES_DSN` 分别为专用登录身份。仅连接 `lab-postgres:5432/nexpoly_dev`，分别继承 nexpoly_auth、nexpoly_api、nexpoly_service。PI 复用应用 DSN，实验数据使用独立的 `LAB_DATA_POSTGRES_DSN`。禁止管理员、跨角色及服务重定向 |
 | 连接池 | `NEXPOLY_DB_POOL_ENABLED=1`、`NEXPOLY_DB_POOL_TIMEOUT_SECONDS=3`、`NEXPOLY_DB_POOL_AUTH_MAX=8`、`NEXPOLY_DB_POOL_APP_MAX=24`、`NEXPOLY_DB_POOL_SERVICE_MAX=8`。认证 8、通用应用 22、Lab 2、服务 8。Lab 从应用预算 24 内划分，不另设上限。四池合计 40，其他进程和非池化任务须另算 |
-| 权益与计量 | `USAGE_METERING_ENABLED=true`、`USAGE_ENTITLEMENTS_ENABLED=true`、`USAGE_ENTITLEMENTS_ALLOW_EXAMPLE=false`，`USAGE_ENTITLEMENTS_POLICY_FILE` 指向已审核的私有策略。文件与库中不可变版本的摘要须匹配。关闭支付。禁止照搬测试配额或模拟账本 |
+| 权益与计量 | `USAGE_METERING_ENABLED=true`、`USAGE_ENTITLEMENTS_ENABLED=true`、`USAGE_ENTITLEMENTS_ALLOW_EXAMPLE=false`，`USAGE_ENTITLEMENTS_POLICY_FILE` 指向与 A–T 和 U 名册绑定的专用策略。通用版本不得用于 9001，文件与库中不可变版本的摘要须匹配。关闭支付。禁止照搬测试配额或模拟账本 |
 | RF | `RF_PREDICTION_NUMERIC_PROCESSES=8`、`RF_PREDICTION_DISPATCH_LIMIT=8`、`RF_PREDICTION_QUEUE_CAPACITY=12`、`RF_PREDICTION_QUEUE_TIMEOUT_SECONDS=120`。以下同前缀参数均设为 1，分别为 `SPLIT`、`EARLY_HANDOFF`、`SINGLE_ROW`、`REUSE_IPC_POLYNOMIAL`、`TREE_KERNEL`、`PARALLEL_METERING`。模型目录与原平台数据源、性质筛选 CSV、分析快照均需就绪 |
 | M4 | `M4_LOCAL_MODEL=qwen2.5-7b-instruct`、`M4_MODEL_SOCKET=/m4provider/model.sock`。密钥从下文规定的文件读取。不要继承单独票据服务的令牌路径、旧网关变量、模型工作进程参数或演练开关 |
 

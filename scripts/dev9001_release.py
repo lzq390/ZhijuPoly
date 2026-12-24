@@ -21,6 +21,7 @@ import edge
 from app import dev9001_config as runtime
 from release_controller import ReleaseError, validated_active_total
 from task_usage.entitlement_policy import load_policy, policy_sha256
+from task_usage.entitlements import dev9001_policy_version
 
 ENV = "dev-9001"
 SERVICES = {"backend", "worker", "edge", "supervisor", "router", "gateway", "m4"}
@@ -99,10 +100,12 @@ def assemble(ticket, dev_root, bundles, plan, policy):
     # The plan has to identify A-T and the distinct, permanently closed control.
     roster = read(plan, ticket["plan_sha256"])
     require(len(roster) <= 65536, "Oversized roster")
-    runtime.read_roster(roster, ticket["plan_sha256"])
+    owners, control = runtime.read_roster(roster, ticket["plan_sha256"])
     media = {role: v["filesystem_uuid"] for role, v in json.loads(roster)["owners"].items()}
     reviewed = load_policy(document(policy, ticket["policy_file_sha256"]))
     require(reviewed["example"] is False, "Example policy")
+    require(reviewed["version"] == dev9001_policy_version(owners=owners, control=control),
+            "Policy differs from the 9001 roster or control")
     require(live == scope.verify(dev_root, ticket["scope_sha256"], mode=ticket["mode"]), "Baseline drift")
     old = {k: live["targets"][k]["id"] for k in scope.TARGETS}
     dependency = live["dependencies"][scope.DB]["id"]

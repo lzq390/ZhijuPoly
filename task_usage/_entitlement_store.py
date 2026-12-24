@@ -7,7 +7,7 @@ import re
 from uuid import UUID, uuid4
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from task_usage.entitlements import EntitlementConflict, EntitlementLimitExceeded, EntitlementPolicyError
+from task_usage.entitlements import EntitlementConflict, EntitlementLimitExceeded, EntitlementPolicyError, validate_live_policy
 from task_usage.entitlement_policy import load_policy, normalize_spec, policy_sha256
 
 _FIELDS = ["owner_user_id","operation_id","module","key_hash","request_fingerprint","policy_version","tier","pool_id","spec_id","spec","period_start","period_end","generation","native_task_id","executor_id","state","outcome","qualified","result_json","result_ref","created_at","updated_at","settled_at"]
@@ -179,6 +179,7 @@ def _emit(connection, operation, *, action, generation, proof=None):
 
 def reserve(connection,*,owner_user_id,module,idempotency_key,request_fingerprint,policy_version,spec,native_task_id=None,now=None):
     owner,key_hash=_identity(owner_user_id,module,idempotency_key,request_fingerprint)
+    validate_live_policy(policy_version, reservation_owner=owner)
     # Before policy/capacity: a retained old key remains valid across policy changes.
     existing=lookup(connection,owner_user_id=owner,module=module,idempotency_key=idempotency_key,request_fingerprint=request_fingerprint)
     if existing: return {"created":False,"operation":existing}

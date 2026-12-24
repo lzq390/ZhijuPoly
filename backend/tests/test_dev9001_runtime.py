@@ -89,7 +89,8 @@ def test_pinned_roster_and_control_cannot_be_substituted():
         server._check_bindings(conn, profile)
 
 
-def test_native_composition_from_clean_interpreter(tmp_path):
+@pytest.mark.parametrize("dedicated", [False, True])
+def test_native_composition_from_clean_interpreter(tmp_path, dedicated):
     # Do not inherit a runner's real service configuration, cached settings,
     # prior app.main import, worker pool or test-process authentication state.
     root = tmp_path.resolve()
@@ -102,6 +103,13 @@ def test_native_composition_from_clean_interpreter(tmp_path):
         (root / name).chmod(0o600)
     policy = json.loads((BASE / "config/examples/entitlements-example-v1.json").read_bytes())
     policy.update(example=False, version="unit-test-only")
+    if dedicated:
+        owners, control = config.read_roster(plan, sha256(plan).hexdigest())
+        raw = json.dumps({"control": control, "owners": sorted(owners)}, sort_keys=True, separators=(",", ":"))
+        policy["version"] = "dev9001-21-" + sha256(raw.encode()).hexdigest()[:48]
+        for name, tier in policy["tiers"].items():
+            tier["pools"] = {pool: 50 if (name, pool) == ("member", "chemistry_small") else 0
+                             for pool in tier["pools"]}
     (root / "policy.json").write_text(json.dumps(policy))
     env = dict(settings(), PYTHONPATH=os.pathsep.join([str(BASE / "backend"), str(BASE)]),
                PYTHONDONTWRITEBYTECODE="1", HOME=str(root), PATH=os.environ["PATH"],
@@ -132,6 +140,14 @@ async def build():
     status.build_middleware_stack()
     assert portal.state.usage_collector is private.state.usage_collector
     assert portal.state.entitlement_repository is private.state.entitlement_repository
+    from app.entitlement_middleware import EntitlementAccessMiddleware
+    layers = [m.kwargs for app in (portal, private) for m in app.user_middleware
+              if m.cls is EntitlementAccessMiddleware]
+    assert len(layers) == 2
+    assert layers[0]["rate_guard"] is layers[1]["rate_guard"]
+    assert layers[0]["quota"] is layers[1]["quota"]
+    assert layers[0]["quota"].owners == profile.owners
+    assert layers[0]["quota"].control == profile.control
     assert private.state.openscience_m4 and private.state.openscience_m3
     assert len(portal.routes) > 100
     for app in (portal, private):
@@ -141,7 +157,10 @@ async def build():
     assert not any('/internal/openscience/' in r.path for r in portal.routes)
 asyncio.run(build())
 """
-    subprocess.run([sys.executable, "-c", code], cwd=BASE, env=env, timeout=60, check=True)
+    run = subprocess.run([sys.executable, "-c", code], cwd=BASE, env=env, timeout=60,
+                         check=dedicated, capture_output=not dedicated)
+    if not dedicated:
+        assert run.returncode and b"Dedicated policy does not match the development registry" in run.stderr
     blocked = subprocess.run([sys.executable, "-c", "import app.main"], cwd=BASE, env=env,
                              timeout=60, capture_output=True)
     assert blocked.returncode and b"python -m app.dev9001_runtime" in blocked.stderr
