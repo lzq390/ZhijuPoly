@@ -16,6 +16,7 @@ import time
 import unittest
 
 from edge import TICKET, render
+from test_rollback_bridge import LOGIN, TOKEN, rollback_socket
 
 APP, AGENT = "app.dev.test", "agent.dev.test"
 PARENT, WORKSPACE = f"https://{APP}:9001", f"https://{AGENT}:9001"
@@ -30,6 +31,17 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+            return
+        if self.path == LOGIN and self.headers.get("Origin") == f"http://{APP}:9001":
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"nexpoly_dev_session={TOKEN}; HttpOnly; Max-Age=3600; Path=/; SameSite=lax")
+            self.end_headers()
+            self.wfile.write(self.rfile.read(int(self.headers["Content-Length"])))
+            return
         if self.path in (EVENT, CHAT):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -82,7 +94,7 @@ class Edge(unittest.TestCase):
             threading.Thread(target=service.serve_forever, args=(0.05,), daemon=True).start()
 
     @contextmanager
-    def nginx(self, variant="isolated", monitoring=False):
+    def nginx(self, variant="isolated", monitoring=False, *, platform=None):
         site = self.root / variant
         assets = site / "assets/ketcher/v1"
         assets.mkdir(parents=True, exist_ok=True)
@@ -91,6 +103,8 @@ class Edge(unittest.TestCase):
         config = render(PARENT, WORKSPACE, variant, monitoring=monitoring)
         self.assertEqual(config.count("listen 9001 ssl"), 3)
         self.assertNotRegex(config, r"proxy_pass (?!http://unix:/run/dev9001/)")
+        if platform:
+            config = config.replace("/run/dev9001/platform.sock", str(platform))
         listener = self.root / "edge.sock"
         listener.unlink(missing_ok=True)
         config = (config.replace("/tmp/dev9001", f"{self.root}/temp").replace("/run/dev9001", str(self.root))
@@ -222,6 +236,49 @@ class Edge(unittest.TestCase):
                 self.fetch("/_nexpoly/auth/exchange", 404, sni=AGENT, method="POST")
                 _, session = self.fetch("/api/v1/auth/session")
                 self.assertEqual(json.loads(session)["service"], "platform")
+
+    def test_rollback_legacy_session(self):
+        from dev9001_host import request
+
+        with rollback_socket(self.root) as path:
+            self.assertEqual(request("/health", APP + ":9001", uds=path), {"status": "ok"})
+            with self.nginx("rollback", platform=path):
+                self.check_rollback_session()
+
+    def check_rollback_session(self):
+        self.assertEqual(self.fetch("/health")[1], b'{"status":"ok"}')
+        self.fetch(TICKET, 404, method="POST")
+        self.fetch("/", 404, sni=AGENT)
+        for headers in ({}, {"Origin": WORKSPACE}, {"Origin": "http://" + APP + ":9001"},
+                        {"Origin": PARENT, "origin": PARENT}):
+            self.fetch(LOGIN, 403 if len(headers) < 2 else 400, method="POST", headers=headers)
+        headers, body = self.fetch(LOGIN, method="POST", headers={"Origin": PARENT}, body="test")
+        self.assertEqual(body, b"test")
+        cookie = f"nexpoly_dev_9001={TOKEN}"
+        self.assertEqual(headers.get_all("Set-Cookie"),
+                         [cookie + "; HttpOnly; Max-Age=3600; Path=/; SameSite=Lax; Secure"])
+        auth = {"Origin": PARENT, "Cookie": cookie + "; nexpoly_dev_session=other; unrelated=unknown",
+                "X-Session-Context": "session-a", "X-CSRF-Token": "csrf-a", "X-Usage-Operation-ID": "usage-a",
+                "Idempotency-Key": "write-a", "Authorization": "do-not-forward"}
+        _, data = self.fetch("/api/v1/test/write?value=a%2Fb", method="POST", headers=auth, body="write")
+        write = json.loads(data)
+        self.assertEqual((write["path"], write["body"]), ("/api/v1/test/write?value=a%2Fb", "write"))
+        got = write["headers"]
+        self.assertEqual(got["origin"], "http://" + got["host"])
+        self.assertEqual(got["cookie"], f"nexpoly_dev_session={TOKEN}")
+        self.assertNotIn("authorization", got)
+        for key in ("X-CSRF-Token", "X-Session-Context", "Idempotency-Key", "X-Usage-Operation-ID"):
+            self.assertEqual(got[key.lower()], auth[key])
+        self.fetch("/api/v1/auth/session", 400, headers={"Cookie": cookie + "; " + cookie})
+        _, anonymous = self.fetch("/api/v1/auth/session", headers={"Cookie": f"nexpoly_dev_session={TOKEN}"})
+        self.assertNotIn("cookie", json.loads(anonymous)["headers"])
+        self.proceed.clear()
+        with self.request(CHAT, method="POST", headers=auth) as stream:
+            self.assertEqual(stream.readline(), b"data: first\n")
+            self.proceed.set()
+            self.assertEqual(stream.read(), b"\ndata: last\n\n")
+        h, data = self.fetch(FILE, 206, headers={**auth, "Range": "bytes=2-4"})
+        self.assertEqual((h["Content-Range"], data), ("bytes 2-4/6", b"cde"))
 
 
 if __name__ == "__main__":
