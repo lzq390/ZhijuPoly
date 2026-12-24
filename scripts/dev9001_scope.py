@@ -17,8 +17,15 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
+
+if __package__:
+    from . import dev9001_legacy_nav as nav
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import dev9001_legacy_nav as nav
 
 
 PROJECT = "nexpoly_dev"
@@ -82,7 +89,7 @@ def run(*command):
     # Select a local engine explicitly. Never follow a caller's remote context or Git worktree.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DOCKER_", "GIT_"))}
     return subprocess.run(command, capture_output=True, text=True, timeout=20, check=True,
-                          env={**env, "GIT_NO_LAZY_FETCH": "1"}).stdout
+                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}).stdout
 
 
 def inspect():
@@ -174,7 +181,43 @@ def cpu_runtime(root, overlay, rows):
 
 
 def git(root, *args):
-    return run("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), *args)
+    return run("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.filemode=true",
+               "-c", "core.untrackedCache=false", "-C", str(root), *args)
+
+
+def live_source(root, mode, workbench):
+    """Keep the original API tree. Only one exact unstaged frontend repair is admissible."""
+    revision, tree = git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    require(all(re.fullmatch("[0-9a-f]{40}", v) for v in (revision, tree)), "Invalid live source identity")
+    status = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+    source = {"revision": revision, "tree": tree}
+    if (revision, tree) != (nav.OLD_API, nav.OLD_TREE):
+        require(not status, "Live checkout has changed")
+        return source
+
+    require(git(root, "rev-parse", "--show-toplevel").rstrip("\n") == str(root),
+            "Unexpected legacy worktree")
+    # A skip-worktree or assume-unchanged bit can make status omit a fifth change.
+    tracked = git(root, "ls-files", "-v", "-z").split("\0")
+    require(all(item.startswith("H ") for item in tracked[:-1]) and tracked[-1] == "",
+            "Unexpected legacy index flags")
+    if status:
+        require(mode == "cpu" and workbench == nav.OLD_UI, "Live checkout has changed")
+        expected = sorted(" M frontend/" + name for name in nav.NAV_FILES)
+        require(sorted(status.split("\0")) == ["", *expected], "Unexpected legacy navigation changes")
+    hashes = {}
+    for name, (original, patched) in nav.NAV_FILES.items():
+        path = root / "frontend" / name
+        info = path.lstat()
+        require(path.resolve(strict=True) == path and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) in (0o600, 0o640, 0o644, 0o660, 0o664)
+                and info.st_size <= 128 * 1024,
+                "Unexpected legacy navigation file")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        require(hashes[name] == (patched if status else original), "Legacy navigation content changed")
+    if status:
+        source["legacy_navigation_sha256"] = digest(hashes)
+    return source
 
 
 def overlay_version(root, directory):
@@ -249,9 +292,8 @@ def _snapshot(root, mode):
     require(all(r["directory"] == str(root) for r in rows if r["service"] != FRONTEND),
             "Unexpected Compose directory")
     overlay = Path(rows[0]["directory"])
-    revision, tree = git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
-    require(all(re.fullmatch("[0-9a-f]{40}", v) for v in (revision, tree)), "Invalid live source identity")
-    require(not git(root, "status", "--porcelain", "--untracked-files=normal"), "Live checkout has changed")
+    workbench = overlay_version(root, overlay)
+    source = live_source(root, mode, workbench)
     require(rows[1]["image"] == rows[2]["image"] and rows[1]["environment"] == ("dev" if mode == "gpu" else None),
             "Unexpected development application images")
     services = {}
@@ -267,13 +309,14 @@ def _snapshot(root, mode):
                 and re.fullmatch("sha256:[a-f0-9]{64}", row["image"]) and row["composeImage"] == row["image"],
                 "Invalid container or image identity")
         if service in (API, BATCH):
-            require(row["revision"] == revision and row["tree"] == tree, "Live source differs from image")
+            require(row["revision"] == source["revision"] and row["tree"] == source["tree"],
+                    "Live source differs from image")
         mounts = check_mounts(service, row["mounts"], root, overlay)
         services[service] = {"id": row["id"], "image": row["image"], "mounts_sha256": mounts,
                              "ports": row["ports"], "config": row["config"],
                              "started": row["started"], "restarts": row["restarts"]}
-    layout = {"schema_version": 1, "project": PROJECT, "network_id": rows[0]["network"], "revision": revision,
-              "tree": tree, "workbench_revision": overlay_version(root, overlay),
+    layout = {"schema_version": 1, "project": PROJECT, "network_id": rows[0]["network"], **source,
+              "workbench_revision": workbench,
               "targets": {key: services[key] for key in TARGETS}, "dependencies": {DB: services[DB]}}
     if mode == "cpu":
         return {**layout, "schema_version": 2, "mode": "cpu", "layout_sha256": digest(layout),

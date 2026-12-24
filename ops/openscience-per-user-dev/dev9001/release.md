@@ -14,6 +14,12 @@ python -IB scripts/dev9001_disk.py probe --data-bytes "$PEAK" --docker-bytes 0
 
 默认模式为 gpu。cpu 只适用于原平台 GPU 已关闭的降级状态。两种格式不通用。原站冻结对象为 frontend-dev、backend、polymerization-batch-worker 三个完整容器 ID，lab-postgres 仅观察。不得按 Compose 项目标签整组处理。宿主签定的镜像、代码和所有原挂载需保留。只要重建或重启过容器，原摘要就需重新核对。检查不覆盖全部环境内容、密钥或持续变化的数据。
 
+候选检出必须干净。旧检出允许一组严格限定的例外，须同时满足以下条件。
+
+- CPU 模式，旧 API 和 Worker 的提交及文件树、工作台覆盖层与[固定版本](../../../scripts/dev9001_legacy_nav.py)一致。原镜像仍须与提交和文件树匹配。
+- 仅有单体 MD 导航的四个未暂存修改，分别为旧门户下的 `App.tsx`、`routing.ts`、`App.monomerMd.test.tsx` 和 `App.researchTools.test.tsx`。每个文件的字节摘要必须与回退构建的修复结果完全一致。暂存、部分修复、其他变动、隐藏索引标志和链接均拒绝。
+- 修复状态的 `legacy_navigation_sha256` 参与范围摘要。旧源干净时该字段不存在，两种状态不能相互替代。切换和恢复执行前均复核原文件，旧 Vite 停止后仍保留原检出及挂载。无需还原、提交或隐藏现场文件。GPU 模式仍要求干净检出。
+
 按[磁盘工具](disk.md)核算 B0、B1、增量、恢复及临时空间的同时峰值。每个新增输出都需受约束。未获得硬限额的构建、导入和普通目录完整恢复均不应继续。已缓存镜像可只读检查。零写入检查不能代替切换时的资源预算。
 
 ## 离线生成关闭配置

@@ -185,6 +185,7 @@ def inspect_legacy(root, baseline):
         *(f"{scope.PROJECT}-{name}-1" for name in scope.PORTS)).splitlines()]
     require([x["service"] for x in rows] == list(scope.PORTS), "Legacy service set changed")
     overlay = Path(rows[0]["directory"])
+    require(scope.overlay_version(root, overlay) == baseline["workbench_revision"], "Legacy workbench changed")
     require(scope.cpu_runtime(root, overlay, rows) == baseline["runtime_sha256"], "Legacy runtime changed")
     for row in rows:
         role = row["service"]
@@ -205,9 +206,10 @@ def inspect_legacy(root, baseline):
 
 
 def check_live_source(root, baseline):
-    require(scope.git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
-            == [baseline["revision"], baseline["tree"]]
-            and not scope.git(root, "status", "--porcelain", "--untracked-files=normal"), "Legacy source changed")
+    source = scope.live_source(root, baseline["mode"], baseline["workbench_revision"])
+    expected = {key: baseline[key] for key in ("revision", "tree", "legacy_navigation_sha256")
+                if key in baseline}
+    require(source == expected, "Legacy source changed")
 
 
 def request(path, host, *, uds, forward=True, peer_pid=None):

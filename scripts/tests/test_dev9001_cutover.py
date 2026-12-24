@@ -16,6 +16,25 @@ S = c.scope
 T = fixtures.REV
 
 
+def test_resumed_preflight_rejects_clean_repaired_or_different_live_source_swaps(monkeypatch):
+    root = Path("/old")
+    clean = {"revision": S.nav.OLD_API, "tree": S.nav.OLD_TREE}
+    repair = dict(clean, legacy_navigation_sha256="1" * 64)
+    for frozen in (clean, repair):
+        baseline = dict(frozen, mode="cpu", workbench_revision=S.nav.OLD_UI)
+        for actual in (clean, repair, dict(repair, legacy_navigation_sha256="2" * 64),
+                       dict(frozen, revision="e" * 40), dict(frozen, tree="f" * 40)):
+            def source(directory, mode, overlay):
+                assert (directory, mode, overlay) == (root, "cpu", S.nav.OLD_UI)
+                return actual
+            monkeypatch.setattr(h.scope, "live_source", source)
+            if actual == frozen:
+                h.check_live_source(root, baseline)
+            else:
+                with pytest.raises(ValueError, match="Legacy source changed"):
+                    h.check_live_source(root, baseline)
+
+
 class Site:
     def __init__(self):
         self.package = fixtures.package()
