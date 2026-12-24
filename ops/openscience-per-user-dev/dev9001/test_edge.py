@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from http.client import HTTPResponse
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -61,6 +62,10 @@ class Edge(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         cls.addClassCleanup(temp.cleanup)
         cls.root = Path(temp.name)
+        # CI may extract Ubuntu's Nginx package privately, without installing
+        # a daemon. Use the matching MIME table, never a path from a request.
+        mime = Path(os.environ.get("DEV9001_TEST_MIME_TYPES", "/etc/nginx/mime.types"))
+        (cls.root / "mime.types").write_bytes(mime.read_bytes())
         tls = cls.root / "tls"
         tls.mkdir()
         cert = tls / "fullchain.pem"
@@ -89,6 +94,7 @@ class Edge(unittest.TestCase):
         listener = self.root / "edge.sock"
         listener.unlink(missing_ok=True)
         config = (config.replace("/tmp/dev9001", f"{self.root}/temp").replace("/run/dev9001", str(self.root))
+                  .replace("/etc/nginx/mime.types", str(self.root / "mime.types"))
                   .replace("/srv/dev9001/www", str(self.root)).replace("listen 9001 ssl", f"listen unix:{listener} ssl"))
         self.assertEqual(re.findall(r"\blisten (\S+)", config), [f"unix:{listener}"] * 3)
         path = self.root / "nginx.conf"

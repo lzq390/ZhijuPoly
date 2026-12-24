@@ -195,6 +195,7 @@ OPENSCIENCE_AUTHORITY_SCRIPT_MARKERS = (
     "test_one_time_ticket_and_device_specific_revocation",
     "test_real_login_delegation_scope_replay_expiration_and_logout",
     'for outcome in ("skipped", "failure", "error"):',
+    'authority env DEV9001_DISPOSABLE_CI=1 "$PYTHON" scripts/ci/verify_dev9001_authority.py',
 )
 PINNED_ACTION = re.compile(
     r"^\s*-?\s*uses:\s*[^\s@]+@([0-9a-f]{40})(?:\s*#.*)?$"
@@ -1778,6 +1779,44 @@ def validate_openscience_authority_integration(
             )
     if "|| true" in script_text or "pytest.skip" in script_text:
         failures.append("OpenScience M2/M3 authority integration cannot ignore failures or skips")
+
+
+def validate_dev9001_coverage(ci_text: str, failures: list[str]) -> None:
+    """Keep the opt-in RF case, real Unix TLS edge and browser harness in CI."""
+    for job, name, condition, markers in (
+        ("backend-tests", "Run dev9001 script regressions with locked Python", ["matrix.shard == 0"], (
+            'DEV9001_DISPOSABLE_CI: "1"',
+            'python -m pytest -rs --assert=plain --tb=short --junitxml="$RUNNER_TEMP/dev9001.xml"',
+            "scripts/tests/test_dev9001_mixed_probe.py",
+            "ops/openscience-per-user-dev/dev9001/test_authority_db.py",
+            "ops/openscience-per-user-dev/dev9001/test_edge.py",
+            "test_eight_spawned_forests_and_reuse_after_cancel",
+            "test_routing_and_forwarded_headers",
+            '("skipped", "failure", "error")',
+            "if missing or failed:",
+        )),
+        ("frontend", "Run dev9001 browser harness tests", [], (
+            "node --test --test-concurrency=1 --test-reporter=tap scripts/tests/dev9001_*.test.mjs",
+            "grep -Fx '# skipped 0'",
+            "grep -Fx '# todo 0'",
+        )),
+    ):
+        body = workflow_job_body(ci_text, job, failures)
+        steps = [s for s in workflow_step_blocks(body or "") if s.startswith(f"      - name: {name}\n")]
+        if len(steps) != 1:
+            failures.append(f"{job} must run {name} exactly once")
+            continue
+        step = steps[0]
+        if (re.findall(r"(?m)^        if: (.*)$", step) != condition
+                or "set -euo pipefail" not in step
+                or any(term in step for term in ("continue-on-error:", "|| true", "working-directory:"))):
+            failures.append(f"{job} must run the full dev9001 step from the repository root")
+        for marker in markers:
+            if step.count(marker) != 1:
+                failures.append(f"{job} must retain dev9001 coverage: {marker}")
+    overlay = workflow_job_body(ci_text, "openscience-overlay", failures)
+    if (overlay or "").count("ops/openscience-per-user-dev/dev9001/*.test.mjs") != 1:
+        failures.append("openscience-overlay must run dev9001 router tests")
 
 
 def validate_polymer_md_script_tests(ci_text: str, failures: list[str]) -> None:
@@ -3468,6 +3507,7 @@ def main() -> int:
     else:
         openscience_authority_script = OPENSCIENCE_AUTHORITY_SCRIPT_PATH.read_text(encoding="utf-8")
     validate_openscience_authority_integration(ci_text, openscience_authority_script, failures)
+    validate_dev9001_coverage(ci_text, failures)
     validate_gpu_session_compose_policy(ci_text, failures)
     validate_exact_b_job(ci_text, failures)
     validate_isolation_image_smoke(ci_text, failures)
