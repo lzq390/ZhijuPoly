@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from server_monitoring.api import AUTH_URL, PREFIX, MonitoringConfig, create_app
+from server_monitoring.api import AUTH_URL, PREFIX, MonitoringConfig, create_app, main
 
 
 NOW = datetime(2026, 11, 11, 10, 0, 0, tzinfo=timezone.utc)
@@ -408,6 +408,131 @@ def test_monitoring_routes_are_read_only(build):
         response = getattr(client, method)(f"{PREFIX}/snapshot", headers=HEADERS)
         assert response.status_code == 405
         assert response.headers["cache-control"] == "private, no-store"
+
+
+DEV9001 = {"parent_origin": "https://app.dev.test:9001", "agent_origin": "https://agent.dev.test:9001"}
+EDGE_HEADERS = {
+    "Host": "app.dev.test:9001", "X-Forwarded-Host": "app.dev.test:9001",
+    "X-Forwarded-Proto": "https", "X-Forwarded-Port": "9001",
+    "Cookie": "nexpoly_dev_9001=dedicated-token; nexpoly_dev_session=legacy; unrelated=ignored",
+    "X-Session-Context": SESSION_ID,
+}
+
+
+def dev9001_app(build, handler=None):
+    write_json(build.config_path, {"enabled": True, "state_dir": str(build.state), "allowed_users": USERS,
+                                   "dev9001": DEV9001})
+    transport = httpx.MockTransport(handler) if handler else None
+    return create_app(build.config_path, dev9001=True, auth_transport=transport, clock=lambda: NOW)
+
+
+def unix_client(app):
+    async def as_unix_socket(scope, receive, send):
+        await app({**scope, "client": None, "server": None}, receive, send)
+    return TestClient(as_unix_socket)
+
+
+def test_dev9001_requires_explicit_mode_and_separate_config_and_only_binds_uds(build, monkeypatch):
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append(kwargs))
+    args = ["--config", str(build.config_path)]
+    main(args)
+    assert calls == [{"host": "127.0.0.1", "port": 5319, "access_log": False, "proxy_headers": False, "workers": 1}]
+    with pytest.raises(ValueError, match="dedicated"):
+        main([*args, "--dev9001"])
+    with pytest.raises(SystemExit):
+        main(["--dev9001"])
+    dev9001_app(build)
+    with pytest.raises(ValueError, match="dedicated"):
+        main(args)
+    main([*args, "--dev9001"])
+    assert len(calls) == 2
+    assert calls[-1] == {"uds": "/run/dev9001/monitoring.sock", "access_log": False,
+                         "proxy_headers": False, "workers": 1}
+
+
+@pytest.mark.parametrize("override", [
+    {"agent_origin": DEV9001["parent_origin"]}, {"agent_origin": "https://agent.other.test:9001"},
+    {"parent_origin": "https://APP.dev.test:9001"}, {"parent_origin": "https://app.dev.test:9001/"},
+    {"parent_origin": "https://user@app.dev.test:9001"}, {"parent_origin": "http://app.dev.test:9001"},
+    {"parent_origin": "https://app.dev.test:9000"}, {"agent_origin": "https://127.0.0.1:9001"},
+    {"parent_origin": "https://" + "x" * 64 + ".dev.test:9001"}, {"platform_socket": "/tmp/other.sock"},
+    {"cookie_name": "nexpoly_dev_session"}, {"monitoring_socket": "/tmp/other.sock"},
+])
+def test_dev9001_rejects_invalid_origins_or_configurable_trust_targets(override):
+    with pytest.raises(ValueError):
+        MonitoringConfig.model_validate({"enabled": True, "allowed_users": USERS, "dev9001": {**DEV9001, **override}})
+
+
+def test_dev9001_session_uses_fixed_socket_parent_and_only_its_own_cookie(build, monkeypatch):
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        assert request.method == "GET"
+        assert str(request.url) == "http://app.dev.test:9001/api/v1/auth/session"
+        assert request.headers["cookie"] == "nexpoly_dev_9001=dedicated-token"
+        assert request.headers["origin"] == DEV9001["parent_origin"]
+        for name in ("Host", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port"):
+            assert request.headers.get_list(name) == [EDGE_HEADERS[name]]
+        assert not {"authorization", "x-session-context", "x-forwarded-for"} & request.headers.keys()
+        return httpx.Response(200, json=session(2) if len(calls) == 1 else {"authenticated": False},
+                              headers={"Set-Cookie": "nexpoly_dev_9001=ignored"})
+
+    def transport(**kwargs):
+        assert kwargs == {"uds": "/run/dev9001/platform.sock", "trust_env": False}
+        return httpx.MockTransport(upstream)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+    client = unix_client(dev9001_app(build))
+    response = client.get(f"{PREFIX}/access", headers={**EDGE_HEADERS, "Authorization": "Bearer ignored",
+                                                       "X-Forwarded-For": "ignored"})
+    assert response.status_code == 200
+    assert "set-cookie" not in response.headers
+    assert client.get(f"{PREFIX}/history", headers={**EDGE_HEADERS, "Origin": DEV9001["parent_origin"]}).status_code == 401
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("cookie", ["nexpoly_dev_session=legacy", "nexpoly_dev_9001=first; nexpoly_dev_9001=second",
+                                    "nexpoly_dev_9001=", "nexpoly_dev_9001=bad value"])
+def test_dev9001_rejects_legacy_missing_or_duplicate_credentials_before_auth(build, cookie):
+    client = unix_client(dev9001_app(build, lambda _: pytest.fail("unexpected auth lookup")))
+    assert client.get(f"{PREFIX}/snapshot", headers={**EDGE_HEADERS, "Cookie": cookie}).status_code == 401
+
+
+def test_dev9001_rejects_tcp_wrong_or_duplicate_origins_before_auth(build):
+    app = dev9001_app(build, lambda _: pytest.fail("unexpected auth lookup"))
+    assert TestClient(app).get(f"{PREFIX}/access", headers=EDGE_HEADERS).status_code == 403
+    client = unix_client(app)
+    for override in ({"Host": "agent.dev.test:9001"}, {"Origin": DEV9001["agent_origin"]},
+                     {"X-Forwarded-Host": "other.dev.test:9001"}, {"X-Forwarded-Port": "9000"},
+                     {"X-Forwarded-Proto": "http"}, {"Forwarded": "proto=https"}):
+        assert client.get(f"{PREFIX}/access", headers={**EDGE_HEADERS, **override}).status_code == 403
+    duplicate = [*EDGE_HEADERS.items(), ("Origin", DEV9001["parent_origin"]), ("Origin", DEV9001["parent_origin"])]
+    assert client.get(f"{PREFIX}/access", headers=duplicate).status_code == 403
+
+
+@pytest.mark.parametrize("reason,status", [("identity", 403), ("password", 403), ("context", 409),
+                                           ("unavailable", 503), ("redirect", 503)])
+def test_dev9001_keeps_allowlist_and_context_checks_without_fallback(build, reason, status):
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        payload = session()
+        if reason == "identity":
+            payload["user"]["username"] = "zhiju001"
+        elif reason == "password":
+            payload["user"]["must_change_password"] = True
+        elif reason == "unavailable":
+            raise httpx.ConnectError("socket down", request=request)
+        elif reason == "redirect":
+            return httpx.Response(302, headers={"Location": AUTH_URL})
+        return httpx.Response(200, json=payload)
+
+    headers = {**EDGE_HEADERS, "X-Session-Context": "stale"} if reason == "context" else EDGE_HEADERS
+    assert unix_client(dev9001_app(build, upstream)).get(f"{PREFIX}/gpu-tasks", headers=headers).status_code == status
+    assert len(calls) == 1
 
 
 TASK_GPU = 'GPU-00000000-0000-0000-0000-000000000001'

@@ -9,6 +9,7 @@ import { randomId } from "./randomId";
 import { acceptGuestDraft } from "./guestDraft";
 import { isRegistrationEnabled, isSubscriptionEnabled } from "../accountFeatures";
 import { earlyWorkspaceEntryEnabled, waitForWorkspaceAtLogin } from "../components/PrivateAgentFrame";
+import { workspaceAllowed } from "./workspaceAccess";
 import "./auth.css";
 
 type AuthState = { status: "loading" | "guest" | "authenticated" | "error"; session: AuthSession; error: string | null };
@@ -173,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (requestGeneration !== generation.current) return;
       setImportPending(Boolean(draft.trim()));
       setLoginOpen(false);
-      if (waitForWorkspaceAtLogin() && session.capabilities["openscience.use"] && !session.user?.must_change_password)
+      if (waitForWorkspaceAtLogin() && workspaceAllowed(session) && !session.user?.must_change_password)
         setWorkspaceLogin({owner:ownerKey(session),failed:false});
       await apply(session, requestGeneration, true); broadcast();
     } catch (error) {
@@ -206,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshSession = useCallback(() => refresh(false, true), [refresh]);
   const owner = ownerKey(state.session);
   const preparing = !!workspaceLogin && workspaceLogin.owner === owner && state.status === "authenticated" && !importPending &&
-    state.session.capabilities["openscience.use"] && !state.session.user?.must_change_password && !passwordOpen;
+    workspaceAllowed(state.session) && !state.session.user?.must_change_password && !passwordOpen;
   const finishWorkspaceLogin = useCallback((ready: boolean) => {
     setWorkspaceLogin(current => current?.owner === owner ? ready ? null : {...current,failed:true} : current);
   }, [owner]);

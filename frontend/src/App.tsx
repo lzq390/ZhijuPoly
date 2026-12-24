@@ -29,7 +29,8 @@ import {
   type AppShellModuleGroup,
   type AppShellModuleItem
 } from "./components/AppShell";
-import { AgentWorkspaceHomePage, agentWorkspaceUrl } from "./components/AgentWorkspaceHomePage";
+import { AgentWorkspaceHomePage, agentWorkspaceUrl, WorkspaceUnavailable } from "./components/AgentWorkspaceHomePage";
+import { dedicatedWorkspaceBuild, workspaceAllowed } from "./auth/workspaceAccess";
 import { prepareWorkspaceTicket, preloadWorkspaceAtLogin, privateWorkspaceEnabled, reusePrivateWorkspace, type PreparedWorkspaceTicket, type PreparedWorkspaceEntry } from "./components/PrivateAgentFrame";
 import type { DatasetKey } from "./components/database-analysis/types";
 import type { LabDataView } from "./components/LabDataPage";
@@ -122,7 +123,7 @@ function AppContent() {
   const auth = useAuth();
   const isGuest = auth?.status === "guest";
   const localOnly = isLocalOnly(auth);
-  const canUseSharedWorkspace = !auth || (auth.status === "authenticated" && auth.session.capabilities["openscience.use"] === true);
+  const canUseSharedWorkspace = !auth ? !dedicatedWorkspaceBuild() : auth.status === "authenticated" && workspaceAllowed(auth.session);
   const [knowledgeLocalMode, setKnowledgeLocalMode] = useState(true);
   const [activeModule, setActiveModule] = useState<ActiveModule>(() => getInitialRoute().module);
   const serverMonitoring = useServerMonitoring(activeModule === "serverMonitoring");
@@ -607,7 +608,7 @@ function AppContent() {
       hasPreparedView: () => prepared !== null,
       focusTrigger: trigger,
       prepare: reusePrivateWorkspace() ? () => {
-        if (!getSession().capabilities["openscience.use"] || !agentWorkspaceUrl()) return;
+        if (!workspaceAllowed(getSession()) || !agentWorkspaceUrl()) return;
         if (hasOpenedPrivateFrame.current) {
           // The prepared check belongs to a parked frame. A click inside the assistant
           // already commits immediately and uses the ordinary visibility gate.
@@ -953,7 +954,7 @@ function AppContent() {
               generalSessionBridge.requestSessions();
             }
           }}
-        /> : <div className="np-auth-center"><h2>{isSubscriptionEnabled() ? "共享工作空间需要会员权限" : "当前账号暂无共享工作空间权限"}</h2><p>本地画板和公开示例仍可使用。次数余额不会自动开通此功能。</p></div>}
+        /> : dedicatedWorkspaceBuild() ? <WorkspaceUnavailable /> : <div className="np-auth-center"><h2>{isSubscriptionEnabled() ? "共享工作空间需要会员权限" : "当前账号暂无共享工作空间权限"}</h2><p>本地画板和公开示例仍可使用。次数余额不会自动开通此功能。</p></div>}
       </div>
 
       {isSubscriptionEnabled() && activeModule === "subscription" ? <SubscriptionPage onReturn={() => navigate(subscriptionReturnRoute.current ?? { module: "home", datasetKey: null })} /> : null}

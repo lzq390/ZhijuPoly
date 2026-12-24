@@ -3,6 +3,7 @@ import { assertSessionEpoch, getSessionEpoch, onSessionRetired, privateFetch } f
 import { withAuthMutationLock } from "../auth/authMutationLock";
 import { randomId } from "../auth/randomId";
 import { AUTH_BROWSER_ID_KEY } from "../auth/storage";
+import { privateWorkspaceEnabled } from "../auth/workspaceAccess";
 
 export type PreparedWorkspaceEntry = { commit: () => void; cancel: () => void };
 export type WorkspaceEntryRef = RefObject<((trigger?: HTMLElement) => PreparedWorkspaceEntry | null) | null>;
@@ -52,7 +53,7 @@ type Props = {
   onLoginPreparation?: (ready: boolean) => void;
 };
 
-export const privateWorkspaceEnabled = () => import.meta.env.VITE_OPENSCIENCE_PER_USER === "true";
+export { privateWorkspaceEnabled };
 export const reusePrivateWorkspace = () => privateWorkspaceEnabled() && import.meta.env.VITE_OPENSCIENCE_REUSE_FRAME === "true";
 export const preloadWorkspaceAtLogin = () => reusePrivateWorkspace() && import.meta.env.VITE_OPENSCIENCE_LOGIN_PRELOAD_TRIAL === "true";
 export const earlyWorkspaceEntryEnabled = () => preloadWorkspaceAtLogin() && import.meta.env.VITE_OPENSCIENCE_EARLY_ENTRY_CHECK_TRIAL === "true";

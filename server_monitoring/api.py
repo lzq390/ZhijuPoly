@@ -23,6 +23,9 @@ from .task_history_models import validate_task_history
 
 AUTH_URL = "http://127.0.0.1:18000/api/v1/auth/session"
 COOKIE_NAME = "nexpoly_dev_session"
+DEV9001_COOKIE_NAME = "nexpoly_dev_9001"
+DEV9001_PLATFORM_SOCKET = "/run/dev9001/platform.sock"
+DEV9001_MONITORING_SOCKET = "/run/dev9001/monitoring.sock"
 EXPECTED_USERNAMES = frozenset({"zhiju000", "zhiju001", "zhiju002"})
 DEFAULT_CONFIG_PATH = Path.home() / ".local/state/nexpoly/server-monitoring/config.json"
 MAX_AUTH_BYTES = 32 * 1024
@@ -45,11 +48,40 @@ class AllowedUser(BaseModel):
         return value
 
 
+def _dns_parent(origin: str) -> str | None:
+    # This service ships independently. Keep in sync with backend/app/auth/dev9001_origins.py.
+    host = origin.removeprefix("https://").removesuffix(":9001")
+    labels = host.split(".")
+    if (origin != f"https://{host}:9001" or len(origin) > 256 or len(labels) < 3
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+            or labels[-1].isdigit()):
+        return None
+    return ".".join(labels[1:])
+
+
+class Dev9001Config(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    parent_origin: str
+    agent_origin: str
+
+    @model_validator(mode="after")
+    def sibling_origins(self):
+        domain = _dns_parent(self.parent_origin)
+        if not domain or self.parent_origin == self.agent_origin or _dns_parent(self.agent_origin) != domain:
+            raise ValueError("Expected different sibling HTTPS origins on port 9001")
+        return self
+
+    def edge_headers(self) -> dict[str, str]:
+        host = self.parent_origin.removeprefix("https://")
+        return {"host": host, "x-forwarded-host": host, "x-forwarded-port": "9001", "x-forwarded-proto": "https"}
+
+
 class MonitoringConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool = False
     state_dir: str = str(DEFAULT_CONFIG_PATH.parent / "state")
     allowed_users: list[AllowedUser] = Field(default_factory=list, max_length=3)
+    dev9001: Dev9001Config | None = None
 
     @field_validator("state_dir")
     @classmethod
@@ -147,26 +179,47 @@ def load_config(path: Path) -> MonitoringConfig:
     return MonitoringConfig.model_validate(payload)
 
 
-def _session_cookie(request: Request) -> str:
+def _session_cookie(request: Request, cookie_name: str) -> str:
     matches = []
     for header in request.headers.getlist("cookie"):
         for part in header.split(";"):
             name, separator, value = part.strip().partition("=")
-            if separator and name == COOKIE_NAME:
+            if separator and name == cookie_name:
                 matches.append(value)
     if len(matches) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", matches[0]):
         raise _reject(401, "authentication_required")
     return matches[0]
 
 
-async def _verify_session(cookie: str, transport: httpx.AsyncBaseTransport | None) -> _AuthSession:
+async def _verify_session(request: Request, transport: httpx.AsyncBaseTransport | None,
+                          dev9001: Dev9001Config | None) -> _AuthSession:
     # A fresh client prevents one caller's Set-Cookie from affecting another.
     # The destination, method and forwarded credential name are never caller-selected.
+    if dev9001 is None:
+        url = AUTH_URL
+        headers = {"cookie": f"{COOKIE_NAME}={_session_cookie(request, COOKIE_NAME)}"}
+    else:
+        # Uvicorn with proxy_headers=False reports both endpoints as None on a Unix socket.
+        # Same-origin browser GETs may omit Origin. Only trust the exact edge host.
+        scope = request.scope
+        edge = dev9001.edge_headers()
+        if (scope.get("scheme") != "http" or "client" not in scope or "server" not in scope
+                or scope["client"] is not None or scope["server"] is not None or "forwarded" in request.headers
+                or any(request.headers.getlist(k) != [v] for k, v in edge.items())
+                or request.headers.getlist("origin") not in ([], [dev9001.parent_origin])):
+            raise _reject(403, "untrusted_origin")
+        cookie = _session_cookie(request, DEV9001_COOKIE_NAME)
+        # TLS terminates at the edge. Reconstruct the platform's trusted HTTPS
+        # metadata from configuration and send HTTP exclusively over its socket.
+        url = f"http://{edge['host']}/api/v1/auth/session"
+        headers = {**edge, "origin": dev9001.parent_origin, "cookie": f"{DEV9001_COOKIE_NAME}={cookie}"}
+        if transport is None:
+            transport = httpx.AsyncHTTPTransport(uds=DEV9001_PLATFORM_SOCKET, trust_env=False)
     try:
         async with asyncio.timeout(3):
             async with httpx.AsyncClient(timeout=3, trust_env=False, follow_redirects=False,
                                          transport=transport) as client:
-                async with client.stream("GET", AUTH_URL, headers={"Cookie": f"{COOKIE_NAME}={cookie}"}) as response:
+                async with client.stream("GET", url, headers=headers) as response:
                     if response.status_code != 200:
                         raise ValueError("authentication source failed")
                     raw = bytearray()
@@ -180,6 +233,7 @@ async def _verify_session(cookie: str, transport: httpx.AsyncBaseTransport | Non
 
 
 def create_app(config_path: Path | str | None = None, *,
+               dev9001: bool = False,
                auth_transport: httpx.AsyncBaseTransport | None = None,
                clock: Callable[[], datetime] | None = None) -> FastAPI:
     """Create only this API; injectable transport/clock are used by isolated tests."""
@@ -187,6 +241,8 @@ def create_app(config_path: Path | str | None = None, *,
     if not selected.is_absolute():
         raise ValueError("monitor configuration path must be absolute")
     config = load_config(selected)
+    if dev9001 != (config.dev9001 is not None):
+        raise ValueError("Use both --dev9001 and a dedicated dev9001 configuration")
     now = clock or (lambda: datetime.now(timezone.utc))
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -206,7 +262,7 @@ def create_app(config_path: Path | str | None = None, *,
     async def authorize(request: Request):
         if not config.enabled:
             raise _reject(503, "monitoring_disabled")
-        session = await _verify_session(_session_cookie(request), auth_transport)
+        session = await _verify_session(request, auth_transport, config.dev9001)
         if not session.authenticated:
             raise _reject(401, "authentication_required")
         if session.user is None or session.session_id is None:
@@ -265,13 +321,17 @@ def create_app(config_path: Path | str | None = None, *,
     return app
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
-    arguments = parser.parse_args()
+    parser.add_argument("--dev9001", action="store_true", help="Use the dedicated development edge and Unix sockets")
+    arguments = parser.parse_args(argv)
+    if arguments.dev9001 and arguments.config == DEFAULT_CONFIG_PATH:
+        parser.error("--dev9001 requires a separate --config file")
     import uvicorn
-    uvicorn.run(create_app(arguments.config), host="127.0.0.1", port=5319,
-                access_log=False, proxy_headers=False, workers=1)
+    app = create_app(arguments.config, dev9001=arguments.dev9001)
+    listener = {"uds": DEV9001_MONITORING_SOCKET} if arguments.dev9001 else {"host": "127.0.0.1", "port": 5319}
+    uvicorn.run(app, **listener, access_log=False, proxy_headers=False, workers=1)
 
 
 if __name__ == "__main__":

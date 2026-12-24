@@ -2,6 +2,7 @@ import { PrivateAgentFrame, preloadWorkspaceAtLogin, privateWorkspaceEnabled, re
 import { isLocalOnly } from "../auth/access";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { useAuth } from "../auth/AuthProvider";
+import { dedicatedWorkspaceBuild, workspaceAllowed } from "../auth/workspaceAccess";
 import { requestServiceAccess } from "../auth/guestAccess";
 import { MessageSquare, BrainCircuit, ArrowUp, ArrowUpRight, BookOpen, ChartNoAxesCombined, Atom, LockKeyhole, LogIn } from "lucide-react";
 import { resolveAgentWorkspaceUrl } from "../lib/openScienceProjectBridge";
@@ -95,7 +96,7 @@ export function agentWorkspaceUrl() {
     if (router.protocol !== "https:" || router.port === "9011") return "";
     return configured;
   }
-  return resolveAgentWorkspaceUrl(import.meta.env.VITE_AGENT_WORKSPACE_URL ?? "") ?? "";
+  return dedicatedWorkspaceBuild() ? "" : resolveAgentWorkspaceUrl(import.meta.env.VITE_AGENT_WORKSPACE_URL ?? "") ?? "";
 }
 
 type AgentWorkspaceHomePageProps = {
@@ -209,9 +210,19 @@ function IdentityWorkspace({
 
 export function AgentWorkspaceHomePage(props: AgentWorkspaceHomePageProps) {
   const auth = useAuth();
+  if (dedicatedWorkspaceBuild() && !isLocalOnly(auth) && (!auth || !workspaceAllowed(auth.session))) {
+    return <WorkspaceUnavailable />;
+  }
   // Membership refresh keeps this key; logout or another identity discards its draft.
   const identity = auth?.session?.user ? `${auth.session.user.id}:${auth.session.session_id}` : "guest";
   const prepareAtLogin = preloadWorkspaceAtLogin() && auth?.status === "authenticated"
-    && !!auth.session.user && auth.session.capabilities["openscience.use"] === true;
+    && !!auth.session.user && workspaceAllowed(auth.session);
   return <IdentityWorkspace key={identity} {...props} localOnly={isLocalOnly(auth)} prepareAtLogin={prepareAtLogin} />;
+}
+
+export function WorkspaceUnavailable() {
+  return <div className="np-auth-center" role="status">
+    <h2>个人工作区暂未开放</h2>
+    <p>你可以继续使用结构工作台和其他已授权的功能。</p>
+  </div>;
 }
