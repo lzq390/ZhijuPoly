@@ -305,7 +305,14 @@ export async function toolRouter(config, auth, validate, services = null, {
     if (schedulePrediction && data.tool === "predict_polymer_properties") {
       const controller = new AbortController();
       const signal = AbortSignal.any([controller.signal, t.prediction.signal]);
-      const cancel = () => controller.abort();
+      // Leaving the browser closes page access but preserves accepted work.
+      // A lost workspace /call socket must also cancel a pending native ticket.
+      const dropped = mixed ? new AbortController() : null;
+      const nativeAbort = mixed ? AbortSignal.any([dropped.signal, t.prediction.signal]) : null;
+      const cancel = () => {
+        if (!res.writableFinished && !t.page.clientClosed) dropped?.abort();
+        controller.abort();
+      };
       res.once("close", cancel);
       t.page.active.add(controller);
       function connected() {
@@ -323,7 +330,7 @@ export async function toolRouter(config, auth, validate, services = null, {
           connected();
           if (op.dispatched) throw deny(409, "prediction_already_dispatched");
           op.dispatched = true;
-          return nativeCall(t, op, data, hash, connected, timing);
+          return nativeCall(t, op, data, hash, connected, timing, nativeAbort);
         });
       } catch (error) {
         status = error.status || 503;
@@ -349,7 +356,7 @@ export async function toolRouter(config, auth, validate, services = null, {
     }
     return nativeCall(t, op, data, hash);
   }
-  async function nativeCall(t, op, data, hash, connected, timing) {
+  async function nativeCall(t, op, data, hash, connected, timing, nativeAbort) {
     if (timing) timing.issue = performance.now();
     const grant = await auth("delegations", {
       agent_session: t.page.grant,
@@ -381,7 +388,7 @@ export async function toolRouter(config, auth, validate, services = null, {
         operation_token: grant.operation_token,
       }).catch(() => console.warn("Mixed RF cancellation was not acknowledged"));
     };
-    if (mixed) t.prediction.signal.addEventListener("abort", cancel, { once: true });
+    nativeAbort?.addEventListener("abort", cancel, { once: true });
     let result;
     try {
       result = await mcp(
@@ -390,7 +397,7 @@ export async function toolRouter(config, auth, validate, services = null, {
         grant.operation_token,
       );
     } finally {
-      if (mixed) t.prediction.signal.removeEventListener("abort", cancel);
+      nativeAbort?.removeEventListener("abort", cancel);
     }
     if (timing) timing.received = performance.now();
     await original(t);

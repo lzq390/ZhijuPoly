@@ -24,13 +24,17 @@ async function waitFor(condition) {
   }
 }
 
-async function testPeers(t, observe) {
+async function testPeers(t, observe, mixed = false) {
   const root = await mkdtemp('/tmp/np-asst-')
   t.after(() => rm(root, {recursive:true, force:true}))
   const config = {isolated_tg:true, authority_socket:join(root,'authority.sock'), modelCredential:'test-model',
     gateway_socket:join(root,'gateway.sock'), ingressCredential:'test-ingress', local_queue_owners:2, local_batch_size:1,
     peer_sockets:{a:join(root,'a.sock'), b:join(root,'b.sock')}}
-  const events = [], models = [], grants = [], invocations = []
+  if (mixed) {
+    Object.assign(config, {mixed_gate:true, local_queue_owners:20, local_batch_size:2})
+    for (const owner of 'cdefghijklmnopqrst') config.peer_sockets[owner] = join(root, owner + '.sock')
+  }
+  const events = [], models = [], grants = [], invocations = [], held = []
   const authority = http.createServer((req,res) => {
     assert.equal(req.url,'/internal/openscience/m4/model/v1/chat/completions')
     assert.equal(req.headers.authorization,'Bearer test-model')
@@ -48,7 +52,8 @@ async function testPeers(t, observe) {
       res.end(JSON.stringify({result:{tools:catalog.map(name => ({name}))}}))
     } else {
       invocations.push(body.params)
-      res.writeHead(403).end()
+      if (mixed) held.push(res)
+      else res.writeHead(403).end()
     }
   })
   for (const [server, file] of [[authority,config.authority_socket],[gateway,config.gateway_socket]]) {
@@ -64,7 +69,7 @@ async function testPeers(t, observe) {
     assert.equal(path,'delegations')
     grants.push(grant)
     return {valid_until:Date.now()/1000+60, operation_token:'opaque-test-operation'}
-  }, validate, relay, {predictionOwners:2})
+  }, validate, relay, mixed ? {predictionOwners:20, predictionSlots:8} : {predictionOwners:2})
   t.after(() => router.close())
   const accounts = {}
   for (const owner of ['a','b']) {
@@ -74,10 +79,10 @@ async function testPeers(t, observe) {
     const session = 'ses_'+owner, turn = 'msg_'+owner
     accounts[owner] = {page,session,turn,handle:router.begin(page,session,owner)}
   }
-  async function call(owner, path, payload, actor = owner, background = false) {
+  async function call(owner, path, payload, actor = owner, background = false, signal = AbortSignal.timeout(8000)) {
     const {handle,session,turn} = accounts[actor]
     const req = http.request({socketPath:config.peer_sockets[owner], path, method:'POST',
-      signal:AbortSignal.timeout(8000), headers:{authorization:'Bearer '+handle,
+      signal, headers:{authorization:'Bearer '+handle,
         'x-m4-request':randomUUID(),'x-m4-turn':turn,'x-m4-session':session,'x-m4-background':background ? '1' : '0'}})
     const response = once(req,'response')
     req.end(JSON.stringify({session,turn,...payload}))
@@ -86,7 +91,7 @@ async function testPeers(t, observe) {
     for await (const chunk of res) chunks.push(chunk)
     return {status:res.statusCode, text:Buffer.concat(chunks).toString()}
   }
-  return {call,events,accounts,models,grants,invocations,router,config,relay}
+  return {call,events,accounts,models,grants,invocations,router,config,relay,held}
 }
 
 test('new profile rejects mixed sites, adapter paths, remote capacity and changed model settings', async () => {
@@ -119,6 +124,41 @@ test('six-tool gateway exposes only Tg, bound to the actor and single original i
     assert.equal((await c.call('a','/call',{...input,call})).status,409)
   assert.equal(c.grants.length,1)
   assert.deepEqual(c.invocations,[{name:tool,arguments:input.arguments}])
+})
+
+test('a dropped /call cancels exactly its signed pending prediction, including an abort race', async t => {
+  const c = await testPeers(t, undefined, true)
+  const input = {tool,call:'first',arguments:{smiles:'*CC*',properties:[property]}}
+  const abort = new AbortController()
+  const dropped = assert.rejects(c.call('a','/call',input,'a',false,abort.signal), {name:'AbortError'})
+  await waitFor(() => c.held.length === 1)
+  const first = c.grants[0]
+  const other = c.call('b','/call',input)
+  await waitFor(() => c.held.length === 2)
+  abort.abort()
+  await dropped
+  await waitFor(() => c.grants.length === 3)
+  const {page,session} = c.accounts.a
+  c.router.cancelPredictions(page,session)
+  for (const res of c.held) res.writeHead(403).end()
+  assert.equal((await other).status,403)
+  await waitFor(() => page.active.size === 0)
+  assert.deepEqual(c.grants.filter(g => g.action === 'cancel'), [{
+    action:'cancel',agent_session:page.grant,operation_id:first.operation_id,operation_token:'opaque-test-operation',
+  }])
+})
+
+test('leaving the browser keeps an already delegated prediction alive', async t => {
+  const c = await testPeers(t, undefined, true)
+  const input = {tool,call:'first',arguments:{smiles:'*CC*',properties:[property]}}
+  const response = c.call('a','/call',input)
+  await waitFor(() => c.held.length === 1)
+  const {page} = c.accounts.a
+  page.clientClosed = true
+  for (const controller of page.active) controller.abort()
+  c.held[0].writeHead(403).end()
+  assert.equal((await response).status,403)
+  assert.equal(c.grants.length,1)
 })
 
 test('a queued model turn cancels before dispatch and a foreign login cannot cancel it', async t => {
