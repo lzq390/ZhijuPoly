@@ -1,4 +1,4 @@
-"""No services or shipped weights. Opt into the synthetic spawn test on an eight-CPU runner."""
+"""No services or shipped weights. Opt into the synthetic eight-process test."""
 import asyncio
 import os
 from pathlib import Path
@@ -124,12 +124,15 @@ def test_overlap_requires_real_trees_on_eight_distinct_workers(probe):
         probe.report()
 
 
-@pytest.mark.skipif(os.getenv("DEV9001_DISPOSABLE_CI") != "1", reason="Requires eight local CPU slots")
+@pytest.mark.skipif(os.getenv("DEV9001_DISPOSABLE_CI") != "1", reason="Spawns eight local RF workers")
 def test_eight_spawned_forests_and_reuse_after_cancel(modules, probe, monkeypatch, tmp_path):
     module, workers, predictor = modules
     for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         monkeypatch.setenv(var, "1")
-    model, row = forest(800, predictor.DESCRIPTOR_COUNT)
+    # A short prediction can finish in a single scheduler time slice on a
+    # shared runner. Give all eight workers more real trees to traverse.
+    tree_count = 8_000
+    model, row = forest(tree_count, predictor.DESCRIPTOR_COUNT)
     predictor.joblib.dump(model, tmp_path / predictor.PROPERTY_MODELS[PROP])
     expected = model.predict(row)[0]
     pool = workers.NumericWorkers(8, tmp_path)
@@ -169,8 +172,10 @@ def test_eight_spawned_forests_and_reuse_after_cancel(modules, probe, monkeypatc
         rows = {r["key"]: r for r in probe.report()}
         assert set(rows) == set(keys)
         assert len({r["worker"] for r in rows.values()}) == 8
-        assert rows[keys[6]]["trees"] == 640
-        assert sum(r["cancelled"] for r in rows.values()) == 1
+        for key, result in rows.items():
+            assert result["total_trees"] == tree_count
+            assert result["cancelled"] == (key == keys[6])
+            assert result["trees"] == (tree_count * 4 // 5 if key == keys[6] else tree_count)
     finally:
         pool.stop()
 
