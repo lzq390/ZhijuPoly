@@ -256,3 +256,6 @@ run_suite m3 backend/tests/test_openscience_m3_delegation.py \
 require_cases "$WORK/m3.xml" test_real_login_delegation_scope_replay_expiration_and_logout
 
 echo "openscience-m2m3: M2 ticket authority and M3 delegation integration passed"
+
+# Same disposable server, new database. No connection to the deployed 9001 stack.
+authority env DEV9001_DISPOSABLE_CI=1 "$PYTHON" scripts/ci/verify_dev9001_authority.py
