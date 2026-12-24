@@ -151,6 +151,74 @@ class ScopeTests(unittest.TestCase):
         fence.inspect.side_effect = subprocess.CalledProcessError(1, ["sensitive"])
         self.assertEqual(self.cli("snapshot"), (1, "", "Cannot verify 9001 metadata\n"))
 
+    def cpu_installation(self):
+        projected = []
+        for row in self.rows:
+            name = row["service"]
+            row["environment"] = None
+            for path in fence.READ_ONLY.get(name, set()) - {"/app/.runtime/gpu-resource"}:
+                self.bind(row, path, self.root / ("source-" + path.strip("/")), False)
+            for path in fence.WRITABLE.get(name, set()):
+                self.bind(row, path, self.root / ".runtime" / path.strip("/"))
+            files = [self.root / path for path in (fence.CPU_FILES[:2] if name == fence.DB else fence.CPU_FILES)]
+            if name == fence.FRONTEND:
+                files = [self.overlay / "promote.compose.private.json"]
+            for path in files:
+                path.write_text("private fixture")
+            projected.append(dict(id=row["id"], ipc="private", runtime="runc", pid_mode="", gpu_labels="",
+                                  device_access=False, oom=False, restart="no" if name == fence.FRONTEND else "unless-stopped",
+                                  compose=",".join(map(str, files)), flags=[*fence.CPU_FLAGS[name], None]))
+        mocker = patch.object(fence, "inspect_cpu", return_value=projected)
+        mocker.start()
+        self.addCleanup(mocker.stop)
+        return projected
+
+    def test_cpu_is_explicit_and_rejects_old_layout_digest_and_runtime_drift(self):
+        self.cpu_installation()
+        self.assertEqual(self.cli("snapshot")[:2], (1, ""))
+        code, body, err = self.cli("--mode", "cpu", "snapshot")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("private fixture", body)
+        self.assertNotIn("NVIDIA_VISIBLE_DEVICES", body)
+        payload = json.loads(body)
+        scope = payload["scope"]
+        self.assertEqual((scope["schema_version"], scope["mode"]), (2, "cpu"))
+        self.assertEqual(set(scope["targets"]), set(fence.TARGETS))
+        self.assertEqual(set(scope["dependencies"]), {fence.DB})
+        self.assertEqual(fence.verify(self.root, payload["scope_sha256"], mode="cpu"), scope)
+        for old in (scope["layout_sha256"], scope["runtime_sha256"]):
+            self.assertEqual(self.cli("--mode", "cpu", "verify", "--expected-sha256", old)[:2], (1, ""))
+        (self.root / "docker-compose.yml").write_text("changed")
+        with self.assertRaisesRegex(fence.ScopeError, "frozen scope"):
+            fence.verify(self.root, payload["scope_sha256"], mode="cpu")
+
+    def test_cpu_rejects_ambiguous_hardware_or_unexpected_environment_on_any_service(self):
+        front, api, worker, db = self.cpu_installation()
+        for target, key, bad in (
+            (front, "gpu_labels", "x"), (db, "device_access", True), (api, "runtime", "nvidia"),
+            (worker, "ipc", "host"), (api, "pid_mode", "host"), (api, "id", worker["id"]),
+            (api, "compose", worker["compose"] + ",/other"), (worker, "oom", True),
+            (db, "flags", ["invalid", None]), (api, "flags", api["flags"][1:]),
+            (worker, "flags", ["GPU_BROKER_ENABLED=false", *worker["flags"]]),
+            (api, "flags", [v if v != "NVIDIA_VISIBLE_DEVICES=none" else "invalid" for v in api["flags"]]),
+        ):
+            with self.subTest(key=key), patch.dict(target, {key: bad}), self.assertRaises(fence.ScopeError):
+                fence.snapshot(self.root, mode="cpu")
+        asset = next(m for m in self.api["mounts"] if m["Destination"] == "/app/model")
+        with patch.dict(asset, Source="/dev"), self.assertRaisesRegex(fence.ScopeError, "device bind"):
+            fence.snapshot(self.root, mode="cpu")
+        self.bind(self.api, "/app/.runtime/gpu-resource", self.root / ".runtime/gpu-resource", False)
+        with self.assertRaisesRegex(fence.ScopeError, "CPU mount"):
+            fence.snapshot(self.root, mode="cpu")
+
+    def test_cpu_rejects_dependency_change_between_reads(self):
+        self.cpu_installation()
+        later = copy.deepcopy(self.rows)
+        later[-1]["restarts"] = 1
+        fence.inspect.side_effect = [self.rows, later]
+        with self.assertRaisesRegex(fence.ScopeError, "changed during inspection"):
+            fence.snapshot(self.root, mode="cpu")
+
 
 class InspectionCommandTests(unittest.TestCase):
     def test_fixed_local_engine_and_exact_names_only(self):
@@ -163,3 +231,14 @@ class InspectionCommandTests(unittest.TestCase):
         self.assertNotIn(".Config.Env", command[6])
         self.assertEqual(command[7:], tuple("nexpoly_dev-" + key + "-1" for key in fence.PORTS))
         self.assertFalse({"DOCKER_CONTEXT", "DOCKER_HOST", "GIT_WORK_TREE"} & set(run.call_args.kwargs["env"]))
+
+    def test_cpu_projection_uses_only_fully_selected_ids_and_no_raw_environment_dump(self):
+        rows = [{"id": str(i) * 64} for i in range(1, 5)]
+        with patch.object(fence, "run", return_value="") as run:
+            fence.inspect_cpu(rows)
+        command = run.call_args.args
+        self.assertEqual(command[:6], ("docker", "--host", "unix:///var/run/docker.sock", "container", "inspect", "--format"))
+        self.assertEqual(command[7:], tuple(row["id"] for row in rows))
+        self.assertNotIn("json .Config.Env", command[6])
+        for field in ("Devices", "DeviceRequests", "DeviceCgroupRules", "CapAdd"):
+            self.assertIn(".HostConfig." + field, command[6])

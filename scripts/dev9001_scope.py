@@ -5,6 +5,8 @@ Run with --dev-root PATH snapshot, review and separately freeze scope_sha256.
 Repeat with --dev-root PATH verify --expected-sha256 DIGEST before maintenance.
 Only the three application IDs are targets. PostgreSQL is an observed dependency.
 A successful check is point-in-time evidence, not permission to deploy.
+The original GPU-labelled layout is the default. --mode cpu selects only the
+observed degraded installation. Its digest cannot authorize a GPU session.
 """
 
 from __future__ import annotations
@@ -89,6 +91,88 @@ def inspect():
     return [json.loads(line) for line in output.splitlines()]
 
 
+# This is the legacy CPU fallback, including its still-enabled operator UI.
+# No selector is optional and an unexpected or duplicate value fails closed.
+CPU_APPLICATION = (
+    "GPU_BROKER_ENABLED=false", "GPU_BROKER_ENVIRONMENT=dev", "GPU_PRELOAD_MODE=lazy",
+    "NVIDIA_VISIBLE_DEVICES=none", "MONOMER_DFT_SUBMIT_ENABLED=false", "MONOMER_MD_SUBMIT_ENABLED=false",
+    "GEN_DEVICE=cpu", "GEN_MODEL_ENABLED=false", "OCSR_DEVICE=cpu", "OCSR_ENABLED=false",
+    "RETRO_DEVICE=cpu", "RETRO_MODEL_ENABLED=false", "POLYTAO_DEVICE=cpu", "POLYTAO_ENABLED=false",
+    "DEPLOYMENT_DRAIN_ENABLED=true", "MONOMER_POLYMERIZATION_BATCH_ENABLED=true",
+    "USAGE_METERING_ENABLED=true", "USAGE_ENTITLEMENTS_ENABLED=false", "USAGE_ENTITLEMENTS_ALLOW_EXAMPLE=false",
+    "WEB_CONCURRENCY=1",
+)
+CPU_FLAGS = {
+    FRONTEND: ("VITE_DEV_GPU_SESSION_CONTROL=true",),
+    API: CPU_APPLICATION + ("AUTH_COOKIE_SECURE=false", "DEV_GPU_OPERATOR_ENABLED=true"),
+    BATCH: CPU_APPLICATION,
+    DB: (),
+}
+CPU_ABSENT = ("CUDA_VISIBLE_DEVICES", "NEXPOLY_DEV9001_RUNTIME", "NEXPOLY_DB_POOL_ENABLED",
+              "OPENSCIENCE_M2_ENVIRONMENT", "RF_PREDICTION_NUMERIC_PROCESSES", "RF_PREDICTION_QUEUE_CAPACITY")
+CPU_FILES = ("docker-compose.yml", "docker-compose.dev.yml", "docker-compose.dev-gpu-launcher.yml",
+             "docker-compose.user-isolation-dev.yml", "docker-compose.polymer-md-dev.yml",
+             "docker-compose.literature-dev.yml", "docker-compose.research-dev.yml",
+             "docker-compose.billing-simulation-dev.yml")
+
+
+def inspect_cpu(rows):
+    # Project just expected names and exact matches. Even on mismatch the
+    # Docker client never prints an arbitrary environment value or label.
+    expected = sorted({item for flags in CPU_FLAGS.values() for item in flags})
+    names = [item.split("=", 1)[0] for item in expected] + list(CPU_ABSENT)
+    template = """{
+        "id":{{json .Id}}, "ipc":{{json .HostConfig.IpcMode}}, "runtime":{{json .HostConfig.Runtime}},
+        "device_access":{{if or .HostConfig.Devices .HostConfig.DeviceRequests .HostConfig.DeviceCgroupRules .HostConfig.CapAdd}}true{{else}}false{{end}},
+        "pid_mode":{{json .HostConfig.PidMode}}, "oom":{{json .State.OOMKilled}},
+        "restart":{{json .HostConfig.RestartPolicy.Name}},
+        "compose":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},
+        "gpu_labels":"{{range $key,$value := .Config.Labels}}{{if and (ge (len $key) 16) (eq (slice $key 0 16) "com.nexpoly.gpu.")}}x{{end}}{{end}}",
+        "flags":[{{range .Config.Env}}{{if eq (index (split . "=") 0) KEYS}}
+        {{if eq . VALUES}}{{json .}},{{else}}"invalid",{{end}}{{end}}{{end}}null]
+    }""".replace("\n", "").replace("KEYS", " ".join(map(json.dumps, names))).replace(
+        "VALUES", " ".join(map(json.dumps, expected)))
+    output = run("docker", "--host", "unix:///var/run/docker.sock", "container", "inspect", "--format", template,
+                 *(row["id"] for row in rows))
+    return [json.loads(line) for line in output.splitlines()]
+
+
+def cpu_runtime(root, overlay, rows):
+    projected = inspect_cpu(rows)
+    require(len(projected) == len(rows), "Incomplete CPU service inventory")
+    signatures = {}
+    for row, item in zip(rows, projected):
+        service = row["service"]
+        require(item["id"] == row["id"] and item["gpu_labels"] == "" and row["environment"] is None
+                and item["ipc"] == "private" and item["runtime"] == "runc" and item["pid_mode"] == ""
+                and item["oom"] is False and item["restart"] == ("no" if service == FRONTEND else "unless-stopped")
+                and item["device_access"] is False,
+                "Unexpected CPU container identity, runtime or device allocation")
+        flags = item["flags"]
+        require(isinstance(flags, list) and flags[-1:] == [None] and all(isinstance(f, str) for f in flags[:-1])
+                and sorted(flags[:-1]) == sorted(CPU_FLAGS[service]),
+                "Unexpected CPU runtime flags")
+        readonly = READ_ONLY.get(service, set()) - {"/app/.runtime/gpu-resource"}
+        destinations = {m["Destination"] for m in row["mounts"]}
+        require((readonly | WRITABLE.get(service, set())) <= destinations
+                and "/app/.runtime/gpu-resource" not in destinations, "Unexpected CPU mount set")
+        for mount in row["mounts"]:
+            if mount["Type"] == "bind":
+                source = Path(mount["Source"])
+                require(source != Path("/") and not source.is_relative_to("/dev") and not source.is_char_device(),
+                        "Unexpected CPU device bind")
+        files = [root / name for name in (CPU_FILES[:2] if service == DB else CPU_FILES)]
+        if service == FRONTEND:
+            files = [overlay / "promote.compose.private.json"]
+        require(item["compose"] == ",".join(map(str, files)), "Unexpected CPU Compose sources")
+        for path in files:
+            require(path.resolve(strict=True) == path and path.is_file(), "Invalid CPU Compose source")
+            key = str(path.relative_to(root))
+            value = hashlib.sha256(path.read_bytes()).hexdigest()
+            require(signatures.setdefault(key, value) == value, "Compose source changed during inspection")
+    return digest({"projection": projected, "compose_sha256": signatures})
+
+
 def git(root, *args):
     return run("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), *args)
 
@@ -157,7 +241,7 @@ def check_mounts(service, mounts, root, overlay):
     return digest(by_dest)
 
 
-def snapshot(root):
+def _snapshot(root, mode):
     require(root.is_absolute() and root.resolve(strict=True) == root, "Use a canonical development checkout")
     rows = inspect()
     require([r["service"] for r in rows] == list(PORTS) and len({r["id"] for r in rows}) == len(PORTS),
@@ -168,7 +252,7 @@ def snapshot(root):
     revision, tree = git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
     require(all(re.fullmatch("[0-9a-f]{40}", v) for v in (revision, tree)), "Invalid live source identity")
     require(not git(root, "status", "--porcelain", "--untracked-files=normal"), "Live checkout has changed")
-    require(rows[1]["image"] == rows[2]["image"] and rows[1]["environment"] == "dev",
+    require(rows[1]["image"] == rows[2]["image"] and rows[1]["environment"] == ("dev" if mode == "gpu" else None),
             "Unexpected development application images")
     services = {}
     for row in rows:
@@ -188,25 +272,43 @@ def snapshot(root):
         services[service] = {"id": row["id"], "image": row["image"], "mounts_sha256": mounts,
                              "ports": row["ports"], "config": row["config"],
                              "started": row["started"], "restarts": row["restarts"]}
-    return {"schema_version": 1, "project": PROJECT, "network_id": rows[0]["network"], "revision": revision,
-            "tree": tree, "workbench_revision": overlay_version(root, overlay),
-            "targets": {key: services[key] for key in TARGETS}, "dependencies": {DB: services[DB]}}
+    layout = {"schema_version": 1, "project": PROJECT, "network_id": rows[0]["network"], "revision": revision,
+              "tree": tree, "workbench_revision": overlay_version(root, overlay),
+              "targets": {key: services[key] for key in TARGETS}, "dependencies": {DB: services[DB]}}
+    if mode == "cpu":
+        return {**layout, "schema_version": 2, "mode": "cpu", "layout_sha256": digest(layout),
+                "runtime_sha256": cpu_runtime(root, overlay, rows)}
+    return layout
+
+
+def snapshot(root, *, mode="gpu"):
+    require(mode in ("gpu", "cpu"), "Unknown 9001 baseline mode")
+    result = _snapshot(root, mode)
+    if mode == "cpu":
+        require(result == _snapshot(root, mode), "CPU baseline changed during inspection")
+    return result
+
+
+def verify(root, expected_sha256, *, mode="gpu"):
+    require(isinstance(expected_sha256, str) and re.fullmatch("[a-f0-9]{64}", expected_sha256),
+            "Expected a full frozen SHA-256")
+    scope = snapshot(root, mode=mode)
+    require(digest(scope) == expected_sha256, "Live 9001 scope differs from frozen scope")
+    return scope
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--dev-root", type=Path, required=True)
+    parser.add_argument("--mode", choices=("gpu", "cpu"), default="gpu")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("snapshot")
     commands.add_parser("verify", allow_abbrev=False).add_argument("--expected-sha256", required=True)
     args = parser.parse_args(argv)
     try:
-        if args.action == "verify":
-            require(re.fullmatch("[a-f0-9]{64}", args.expected_sha256), "Expected a full frozen SHA-256")
-        scope = snapshot(args.dev_root)
+        scope = (verify(args.dev_root, args.expected_sha256, mode=args.mode) if args.action == "verify"
+                 else snapshot(args.dev_root, mode=args.mode))
         sha = digest(scope)
-        if args.action == "verify":
-            require(sha == args.expected_sha256, "Live 9001 scope differs from frozen scope")
     except ScopeError as exc:
         print(str(exc), file=sys.stderr)
         return 1
