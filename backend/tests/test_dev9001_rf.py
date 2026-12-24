@@ -1,5 +1,6 @@
 """Runtime RF wiring on two ASGI transports, without sockets, DB or model processes."""
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from app.auth.context import Identity, current_identity, user_context
 from app.auth.middleware import AuthenticationMiddleware
 from app.deployment_drain_middleware import DeploymentDrainMiddleware
 from app.entitlement_middleware import EntitlementAccessMiddleware
-from app.routers import predict
+from app.routers import predict, query
 from app.services import dev9001_rf, prediction_queue as rf
 from app.usage_middleware import UsageMeteringMiddleware
 from task_usage import entitlements
@@ -21,6 +22,8 @@ from task_usage import entitlements
 pytestmark = pytest.mark.anyio
 PREDICT = "/api/v1/predict"
 PAYLOAD = {"smiles": "*CC*", "properties": ["Tg"]}
+QUERY = "/api/v1/query/smiles"
+PROPERTY = {"smiles": "*CC*", "match_mode": "property", "property_name": "Tg"}
 
 
 @pytest.fixture
@@ -42,10 +45,11 @@ def stack(monkeypatch):
     queue = rf.PredictionQueue(12, 120, workers=8, split=True, early_handoff=True)
     monkeypatch.setattr(rf, "prediction_queue", queue)
     monkeypatch.setattr(entitlements, "enabled", lambda: False)
-    state = SimpleNamespace(actors=actors, checks=[], metered=[], computed=[], cookies=[], revoked=set(),
+    state = SimpleNamespace(actors=actors, checks=[], metered=[], computed=[], cookies=[], revoked=set(), bodies=[],
                             grant=lambda actor: actor not in state.revoked, delegate=True, tier=True)
     portal, authority = FastAPI(), FastAPI()
-    settings = SimpleNamespace(model_enabled=True, model_dir_path=Path("/unused"))
+    settings = SimpleNamespace(model_enabled=True, model_dir_path=Path("/unused"),
+                               structured_data_backend="postgres", app_postgres_dsn="offline")
 
     def check(actor):
         assert actor == current_identity()
@@ -60,7 +64,14 @@ def stack(monkeypatch):
     async def metered(self, scope, receive, send):
         if scope["method"] == "POST":
             state.metered.append(current_identity())
-        await self.app(scope, receive, send)
+
+        async def observe():
+            message = await receive()
+            if message["type"] == "http.request":
+                state.bodies.append(message["body"])
+            return message
+
+        await self.app(scope, observe, send)
 
     def compute(smiles, properties, *, model_dir, slot, confirm_session):
         assert smiles == PAYLOAD["smiles"] and properties == PAYLOAD["properties"]
@@ -69,6 +80,15 @@ def stack(monkeypatch):
         state.computed.append(current_identity())
         return {"Tg": 123.4}
 
+    def property_search(*args, target_value, **kwargs):
+        assert target_value == 123.4  # no second prediction inside the query
+        return target_value, "C", []
+
+    portal.state.postgres_connection_factory = lambda dsn: nullcontext(object())
+    portal.state.structure_similarity_index = None
+    monkeypatch.setattr(query, "property_similarity_search_postgres", property_search)
+    monkeypatch.setattr(query, "similarity_search_postgres", lambda *a, **kw: [])
+    monkeypatch.setattr(query, "load_polymer_results_postgres", lambda *a, **kw: [])
     monkeypatch.setattr(AuthenticationMiddleware, "__call__", verified)
     monkeypatch.setattr(WorkspaceAuthenticationMiddleware, "__call__", verified)
     monkeypatch.setattr(UsageMeteringMiddleware, "__call__", metered)
@@ -85,12 +105,13 @@ def stack(monkeypatch):
         app.add_middleware(DeploymentDrainMiddleware)
         app.add_middleware(auth, auth_service=None)
     portal.include_router(predict.router)
+    portal.include_router(query.router)
     authority.router.routes.extend(route for route in predict.router.routes if route.endpoint is predict.predict)
     state.gate = dev9001_rf.install(portal, authority, owners=owners, check_portal=check)
     state.portal, state.authority = portal, authority
     assert state.gate is portal.state.mixed_gate is authority.state.mixed_gate
 
-    async def request(actor, *, assistant=False, command=None, uid=None, **options):
+    async def request(actor, *, assistant=False, command=None, uid=None, path=PREDICT, **options):
         transport = ASGITransport(app=authority if assistant else portal)
         async with AsyncClient(transport=transport, base_url="https://test") as client:
             with user_context(actor):
@@ -98,8 +119,9 @@ def stack(monkeypatch):
                     return await client.request(command, f"{PREDICT}/queue/{uid or actor.request_id}")
                 if "headers" not in options:
                     options["headers"] = {"x-prediction-request-id": actor.request_id} if not assistant else {}
-                options.setdefault("json", PAYLOAD)
-                return await client.post(PREDICT, **options)
+                if "content" not in options:
+                    options.setdefault("json", PAYLOAD)
+                return await client.post(path, **options)
 
     state.request = request
     yield state
@@ -155,6 +177,76 @@ async def test_revoke_at_entry_dispatch_compute_or_delivery(stack, revoke_at):
     assert result.status_code == 403 and "predictions" not in result.json()
     assert len(stack.metered) == int(revoke_at >= 3)
     assert len(stack.computed) == int(revoke_at == 4)
+
+
+@pytest.mark.parametrize("mode", ["property", "similarity"])
+async def test_property_match_replays_original_body_and_uses_shared_gate(stack, mode):
+    ordinary = identity()
+    raw = b' { "match_mode" : "' + mode.encode() + b'", "smiles":"*CC*", "property_name":"Tg" } '
+
+    async def chunks():
+        yield raw[:17]
+        yield raw[17:]
+
+    result = await stack.request(ordinary, path=QUERY, content=chunks(), headers={"Content-Type": "application/json"})
+    assert result.status_code == 200 and result.json()["predicted_property_value"] == 123.4
+    assert stack.bodies == [raw]
+    assert stack.checks == [ordinary] * 4
+    assert stack.metered == stack.computed == [ordinary] and not stack.cookies
+
+
+@pytest.mark.parametrize("mode", ["property", "similarity"])
+async def test_property_match_denies_control_and_rechecks_revocation_before_delivery(stack, mode):
+    control = identity()
+    stack.revoked.add(control)
+    payload = {**PROPERTY, "match_mode": mode}
+    assert (await stack.request(control, path=QUERY, json=payload)).status_code == 403
+    assert not stack.metered and not stack.computed
+    actor = stack.actors[0]
+    stack.grant = lambda _: stack.checks.count(actor) < 4
+    result = await stack.request(actor, path=QUERY, json=payload)
+    assert result.status_code == 403 and "predicted_property_value" not in result.json()
+    assert stack.computed == [actor]
+
+
+@pytest.mark.parametrize("mode", [None, "structure", "exact"])
+async def test_structure_match_keeps_original_access_without_rf_or_prediction_id(stack, mode):
+    actor = stack.actors[0]
+    stack.revoked.add(actor)
+    payload = {"smiles": "*CC*"}
+    if mode:
+        payload["match_mode"] = mode
+    response = await stack.request(actor, path=QUERY, json=payload, headers={"x-prediction-request-id": "unused"})
+    assert response.status_code == 200 and response.json()["match_type"] == "structure"
+    assert stack.metered == [actor] and not stack.checks and not stack.computed
+
+
+@pytest.mark.parametrize("invalid", [
+    b'{"smiles":"*CC*","match_mode":"property","match_mode":"exact","property_name":"Tg"}',
+    b'{"smiles":"*CC*","match_mode":"unknown"}', b'{"smiles":', b'[]',
+])
+async def test_ambiguous_or_invalid_query_cannot_compute(stack, invalid):
+    response = await stack.request(stack.actors[0], path=QUERY, content=invalid,
+                                   headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert not stack.computed and not stack.metered
+
+
+async def test_property_match_waits_in_shared_queue_and_can_be_cancelled_or_revoked(stack):
+    queue = stack.gate.queue
+    running = occupy_all(queue)
+    first, second = stack.actors[:2]
+    pending = [asyncio.create_task(stack.request(actor, path=QUERY, json=PROPERTY)) for actor in (first, second)]
+    try:
+        await until(lambda: len(queue._pending) == 2)
+        assert (await stack.request(first, command="GET")).json()["state"] == "queued"
+        assert (await stack.request(first, command="DELETE")).status_code == 200
+        stack.revoked.add(second)
+        results = await asyncio.wait_for(asyncio.gather(*pending), 4)
+        assert [response.status_code for response in results] == [409, 403]
+        assert not stack.metered and not stack.computed
+    finally:
+        finish(queue, running)
 
 
 async def test_both_lanes_share_eight_numeric_slots_and_twelve_waiters(stack):

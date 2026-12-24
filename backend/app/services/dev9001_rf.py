@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from functools import partial
+import json
 from time import monotonic
 from uuid import UUID, uuid4
 
@@ -17,16 +18,33 @@ from app.auth.context import Identity, current_identity
 from app.auth.middleware import AuthenticationMiddleware
 from app.deployment_drain_middleware import DeploymentDrainMiddleware
 from app.entitlement_middleware import EntitlementAccessMiddleware
+from app.models import SmilesQueryRequest
 from app.services import prediction_queue as rf
 from app.task_control import authorize_prediction_start
 from app.usage_middleware import UsageMeteringMiddleware
 
 _PREDICT = "/api/v1/predict"
+_QUERY = "/api/v1/query/smiles"
 _PRIVATE = {"Cache-Control": "private, no-store"}
 # The M3 router issues turns for at most 15 minutes. Retain cancellation
 # decisions for their entire lifetime, even if a second native token arrives.
 _TURN_SECONDS = 15 * 60
 _MAX_OPERATIONS = 32768
+
+
+def _query_mode(raw):
+    # Starlette decodes JSON with the standard library before FastAPI checks
+    # the typed body. Use the same model, including its exact/similarity aliases.
+    def unique(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("Ambiguous query")
+        return value
+
+    try:
+        return SmilesQueryRequest.model_validate(json.loads(raw, object_pairs_hook=unique)).match_mode
+    except (ValueError, RecursionError):
+        raise HTTPException(422, {"code": "invalid_smiles_query"}) from None
 
 
 @dataclass
@@ -183,8 +201,10 @@ class Gate:
             del self._followers[owner]
 
     def wrap(self, app, *, assistant):
+        routes = {_PREDICT} if assistant else {_PREDICT, _QUERY}
+
         async def wrapped(scope, receive, send):
-            if (scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != _PREDICT):
+            if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] not in routes:
                 return await app(scope, receive, send)
             actor = current_identity(required=False)
             started = False
@@ -211,6 +231,27 @@ class Gate:
         return wrapped
 
     async def _admit(self, request, actor, assistant, app, send):
+        # Consume exactly once before is_disconnected() can poll the receive
+        # channel. Replay the original bytes for native fingerprinting.
+        query = request.scope["path"] == _QUERY
+        limit = (25 if query else 1) * 1024 * 1024  # preserve the portal query edge limit
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                raise HTTPException(413, {"code": "prediction_too_large"})
+            body.extend(chunk)
+        offered = False
+
+        async def replay():
+            nonlocal offered
+            if offered:
+                return await request.receive()
+            offered = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        if query and _query_mode(body) == "structure":
+            return await app(request.scope, replay, send)
+
         if assistant:
             granted = getattr(request.state, "revalidate_delegation", None)
             if not callable(granted):
@@ -225,22 +266,6 @@ class Gate:
             uid = UUID(ids[0]) if ids else uuid4()
         except ValueError:
             raise HTTPException(422, {"code": "invalid_prediction_id"}) from None
-
-        # Consume exactly once before is_disconnected() can poll the receive
-        # channel. Replay the original bytes for native fingerprinting.
-        body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > 1024 * 1024:
-                raise HTTPException(413, {"code": "prediction_too_large"})
-            body.extend(chunk)
-        offered = False
-
-        async def replay():
-            nonlocal offered
-            if offered:
-                return await request.receive()
-            offered = True
-            return {"type": "http.request", "body": bytes(body), "more_body": False}
 
         await self._check(granted)
         owner = actor.user_id

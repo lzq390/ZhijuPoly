@@ -71,6 +71,9 @@ def validate_environment(env):
         if (value and key.startswith(("DEV9001_", "OPENSCIENCE_", "M3_", "M4_", "NEXPOLY_CAPACITY20_"))
                 and key not in REQUIRED and key not in {PARENT, AGENT}):
             raise ValueError("Unexpected legacy, seed or disposable runtime settings")
+    if any(env.get(k) and env[k] != env.get("APP_POSTGRES_DSN")
+           for k in ("PI_POSTGRES_DSN", "LAB_DATA_POSTGRES_DSN")):
+        raise ValueError("Expected a single owner-bound development application connection")
     logins = set()
     for var in DSNS.values():
         try:

@@ -39,6 +39,8 @@ def runtime(monkeypatch, tmp_path):
     for key in list(os.environ):
         if key.startswith(("DEV9001_", "OPENSCIENCE_", "M3_", "M4_", "NEXPOLY_CAPACITY20_")):
             monkeypatch.delenv(key)
+    for name in ("PI_POSTGRES_DSN", "LAB_DATA_POSTGRES_DSN"):
+        monkeypatch.delenv(name, raising=False)
     root = tmp_path.resolve()
     monkeypatch.setattr(config, "ROOT", root)
     root.chmod(0o700)

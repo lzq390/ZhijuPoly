@@ -38,8 +38,11 @@ def compose(profile):
     state = portal.state
     if (state.auth.settings != authority.state.auth.settings or not state.settings.model_enabled
             or not state.settings.deployment_drain_enabled or state.billing.settings.enabled
-            or state.billing.settings.available_providers):
+            or state.billing.settings.available_providers
+            or state.settings.pi_postgres_dsn != state.settings.app_postgres_dsn
+            or state.settings.lab_data_postgres_dsn != state.settings.app_postgres_dsn):
         raise RuntimeError("Inconsistent portal and development authority configuration")
+    state.dev9001_runtime = True
     state.dev9001_owners = profile.owners
     state.login_limiter = anyio.CapacityLimiter(8)
     state.deployment_control_connection_factory = runtime_postgres_connection
@@ -75,6 +78,9 @@ def check_database(profile):
                            - current_setting('reserved_connections')::int >= %s
                        AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
                        AND pg_has_role(%s::name,'USAGE')
+                       AND NOT EXISTS (SELECT FROM pg_namespace
+                                       WHERE nspname IN ('openscience_m2','openscience_m3','openscience_m4')
+                                         AND has_schema_privilege(oid, 'CREATE'))
                        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=ANY(%s)
                                        AND pg_has_role(oid,'MEMBER')) AS valid,
                     ARRAY(SELECT has_schema_privilege(n,'USAGE')
@@ -92,12 +98,34 @@ def _check_bindings(conn, profile):
     guarded = conn.execute("""
         SELECT count(*)=4 AND bool_and(relrowsecurity AND relforcerowsecurity)
                AND has_function_privilege('openscience_m2.lock_workspace(text,uuid)','EXECUTE')
-               AND NOT has_table_privilege('openscience_m2.workspace_bindings','UPDATE')
-               AND (SELECT count(*)=7 FROM pg_constraint WHERE contype='c' AND convalidated
+               AND NOT EXISTS (
+                   SELECT FROM pg_class
+                    WHERE oid IN ('openscience_m2.environments'::regclass,
+                                  'openscience_m2.workspace_bindings'::regclass)
+                      AND (has_any_column_privilege(oid,'INSERT,UPDATE')
+                           OR has_table_privilege(oid,'DELETE,TRUNCATE,TRIGGER')))
+               AND (SELECT count(*)=5 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                    JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A')
+                      AND (n.nspname,c.relname,t.tgname,t.tgfoid) IN (
+                        ('auth','sessions','openscience_logout',
+                            'openscience_m2.revoke_handoffs()'::regprocedure),
+                        ('openscience_m2','environments','openscience_disable_environment',
+                            'openscience_m2.revoke_handoffs()'::regprocedure),
+                        ('openscience_m2','workspace_bindings','openscience_rebind_or_disable',
+                            'openscience_m2.revoke_handoffs()'::regprocedure),
+                        ('billing','accounts','openscience_member_access',
+                            'openscience_m2.membership_transition()'::regprocedure),
+                        ('billing','subscriptions','openscience_paid_access',
+                            'openscience_m2.membership_transition()'::regprocedure)))
+               AND (SELECT count(*)=10 FROM pg_constraint WHERE contype='c' AND convalidated
                     AND (conrelid,conname) IN (
                         ('openscience_m2.environments'::regclass,'dev9001_only'),
                         ('openscience_m2.workspace_bindings'::regclass,'dev9001_binding'),
                         ('openscience_m2.workspace_bindings'::regclass,'dev9001_control_closed'),
+                        ('openscience_m2.handoffs'::regclass,'dev9001_owner'),
+                        ('openscience_m3.operations'::regclass,'dev9001_owner'),
+                        ('openscience_m4.model_requests'::regclass,'dev9001_owner'),
                         ('openscience_m3.operations'::regclass,'dev9001_only'),
                         ('openscience_m3.operations'::regclass,'dev9001_prediction'),
                         ('openscience_m3.delegations'::regclass,'dev9001_native'),

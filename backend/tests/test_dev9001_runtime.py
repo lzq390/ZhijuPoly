@@ -35,6 +35,7 @@ def settings():
     {"NEXPOLY_DEV9001_RUNTIME": "0"}, {"DEV9001_DISPOSABLE_CI": "1"}, {"NEXPOLY_DB_POOL_ENABLED": "0"},
     {"NEXPOLY_DB_POOL_AUTH_MAX": "16"}, {"RF_PREDICTION_QUEUE_CAPACITY": "13"}, {"WEB_CONCURRENCY": "2"},
     {"USAGE_ENTITLEMENTS_ALLOW_EXAMPLE": "true"}, {"FORWARDED_ALLOW_IPS": "*"},
+    {"PI_POSTGRES_DSN": "dbname=wrong"}, {"LAB_DATA_POSTGRES_DSN": "dbname=wrong"},
     {"APP_POSTGRES_DSN": "dbname=nexpoly_prod host=lab-postgres user=tenant_api"},
     {"APP_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_service"},
     {"AUTH_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_auth hostaddr=127.0.0.1"},

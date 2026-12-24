@@ -176,7 +176,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if billing.settings.registration_enabled or billing.settings.enabled or billing.settings.available_providers:
                 await run_in_threadpool(billing.repository.assert_ready)
             with service_context(api_app.state.auth.settings):
-                _run_database_startup_preflight(api_app, required=required_startup)
+                _run_database_startup_preflight(
+                    api_app, required=required_startup or getattr(api_app.state, "dev9001_runtime", False)
+                )
                 _mark_expired_monomer_md_jobs_failed(api_app)
                 _fail_interrupted_online_jobs(api_app)
                 if api_app.state.settings.retro_jobs_enabled:
