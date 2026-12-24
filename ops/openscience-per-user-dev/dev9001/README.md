@@ -20,11 +20,11 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 
 在一次性 CI 环境运行 `scripts/ci/test_openscience_m2m3_authority.sh`。该作业需要自己独占 /m2pg，先完成 M2、M3，再新建 PG16 克隆库 nexpoly_dev9001_test。只在此库安装 0001 和 0002。0003 至 0009、0012 的 DDL 及独立环境约束在强制回滚事务中验证，0010、0011 应拒绝目标。应用登录与签票分别经 Uvicorn Unix 套接字，测试客户端模拟边缘转发。不要向开发库执行旧站初始化或复用旧站名单。
 
-## 组件约定
+## 演练组件约定
 
 - `edge.py` 只渲染配置，默认 closed。门户静态目录为 /srv/dev9001/www/{closed,isolated,rollback}，两域使用同一可信证书的不同 DNS 名。精确签票 POST 只在 isolated 转发，平台业务走 platform.sock，助手走 router.sock。监控参数默认关闭。原 Vite 的 MCP 代理尚无替代。
 - 仅受信边缘和对应进程可访问 /run/dev9001。限制目录属主与组，禁止向工作区挂载该目录。Uvicorn 必须走专用 UDS 并关闭通用代理头信任。边缘覆盖 Host 相关转发头和客户地址。两个服务使用同一开发会话、专属 Secure Cookie nexpoly_dev_9001、仅门户的 ALLOWED_ORIGINS 和相同的 OPENSCIENCE_DEV9001_PARENT_ORIGIN、OPENSCIENCE_DEV9001_AGENT_ORIGIN。旧 HTTP 例外不能继承。
-- 授权服务使用 OPENSCIENCE_M2_ENVIRONMENT=dev-9001，设置独立 OPENSCIENCE_M2_ROUTER_TOKEN_FILE，禁止传 seed、管理 DSN、M3/M4 旧启动项。只处理签票、兑换、复核。登录提示不授予权限。监控需单独配置 dev9001.parent_origin 与 dev9001.agent_origin，原三人白名单保持有效，启用时必须传独立配置、--dev9001 和匹配的边缘 --monitoring。
+- 一次性演练中的独立票据服务使用 OPENSCIENCE_M2_ENVIRONMENT=dev-9001，设置独立 OPENSCIENCE_M2_ROUTER_TOKEN_FILE，禁止传 seed、管理 DSN、M3/M4 旧启动项。只处理签票、兑换、复核。登录提示不授予权限。监控需单独配置 dev9001.parent_origin 与 dev9001.agent_origin，原三人白名单保持有效，启用时必须传独立配置、--dev9001 和匹配的边缘 --monitoring。
 - 路由配置仅接受 environment=dev-9001、enabled=true、public_origin、单一 parent_origins、quota_files=true、socket_dir、supervisor_socket、service_token_file、registry_json、ui_root 和 30 秒启动期限。目录由路由运行用户持有，权限 0700 或 0750。authority.sock 与 workspaces/supervisor.sock 必须先就绪。路由启动读取并固定 registry_json，交接时核对部署、用户、工作区、UID/GID、盘 UUID、运行代次和令牌摘要。令牌轮换后原页面必须重新授权。路由联合测试用替身返回运行实例及卷状态。
 
 ## 新站登记与冷恢复顺序
@@ -36,6 +36,101 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 3. 主管根目录为专属 0700 持久目录，在路由和主管的命名空间使用相同规范路径，例如 `/run/dev9001/workspaces` 上的独立挂载。不得用软链接或旧站套接字别名。边缘只获其所需套接字权限。数据盘必须是另一块已确认 UUID 的 ext4。每户另建 3 GiB 文件系统，用户硬限 2,000,000,000 字节。仅镜像逻辑容量即 6 或 63 GiB，还需预留恢复水位、元数据、快照、备份、Docker 和共机安全余量。随机分配的 UID/GID 在目标机上还需做冲突检查。
 4. `candidate_direct_volumes.py` 仅接受全新介质目录。通过挂载与容量检查后独占写入 dev9001-source.json，再创建固定 UUID 的独立盘。中断时保留现场，严禁删掉占用记录自动重试。独立守护和看门狗必须先确认全部卷与配额。主管 `register-quota-direct` 进入格式 7 后仍需闭写。首次建盘、特权挂载和重挂均需在授权的独立影子机验证。
 5. 先初始化 `oncall_receiver.py --dev9001-registry <主管根目录> init`，用专属 systemd 套接字向同参数的 `serve` 传入 `host-watermark/oncall.sock`，权限 0600。启动专属主管轮询后按计划配置水位和该告警地址。验证回执、磁盘异常闭写及恢复后再放行。冷重挂先停流并清空租约与实例，保留介质、计划与注册表，旧守护退出，替换守护保持全部组配额门关闭。显式 `--reattach` 核对持久身份并清除原水位放行，须重新配置及复核。
-6. 当前实例仅转发私有 Unix 通道，不启动示例模型，也拒绝继承旧 M3 配置。工作区模型、Tg 工具和受控计量仍需单独接线。平台结构工作台助手另需 Responses 通道。繁忙时只有服务端确认未派发且额度已释放，才提示用户重新提交，新提交需重新选择图片。未知结果仍复用原请求键。
+6. 基础模式下实例仅转发私有 Unix 通道，不启动示例模型，也拒绝继承旧 M3 配置。工作区模型与 Tg 工具由下述开发模式单独启用。平台结构工作台助手另需 Responses 通道。繁忙时只有服务端确认未派发且额度已释放，才提示用户重新提交，新提交需重新选择图片。未知结果仍复用原请求键。
 
 上线前仍要核实独立站点 DNS 与证书、可信镜像及冻结资产、开发库迁移与恢复、用户到卷和运行身份的映射、按户资源上限、原业务计量和受控真实任务。这里的登录及路由测试不能作为真实 20 户性能证据。
+
+## 9001 专用后端与数据库
+
+此模式为独立入口，默认关闭。常规平台镜像、开发 Compose 和共享助手启动命令不变。不要向普通的 `app.main:app` 进程传入专用模式开关。启动开发模式前，先在隔离副本确认专用域名、权重、策略、角色和服务挂载。任何运行命令都不安装扩展、不创建账户、不授权用户。
+
+### 后端配置
+
+从镜像的 `/app/backend` 工作目录使用 `python -m app.dev9001_runtime --check` 核对配置、私有文件、应用组装与九种性质模型文件是否存在。它不连数据库、不启用监听、不启动模型。此检查不验证证书、网络、权重内容、数据库和站点健康。获准运行时使用同一模块去掉 `--check`，单进程独占 `platform.sock` 和 `authority.sock`。拒绝覆盖占用或残留的同名文件。对端未就绪前保持入口关闭。不得使用多进程、热重载、通用代理头或裸 TCP 监听替代。
+
+以下是这个后端进程单独需要的配置。固定参数由 `backend/app/dev9001_config.py` 的 `REQUIRED` 和 `validate_environment` 校验。该配置不适用于其他进程。
+
+| 配置范围 | 专用值 |
+| --- | --- |
+| 开关和环境 | `NEXPOLY_DEV9001_RUNTIME=1`、`GPU_BROKER_ENVIRONMENT=dev`、`OPENSCIENCE_M2_ENVIRONMENT=dev-9001`、`WEB_CONCURRENCY=1`、`DEPLOYMENT_DRAIN_ENABLED=true` |
+| 会话 | `AUTH_COOKIE_SECURE=true`、`AUTH_COOKIE_NAME=nexpoly_dev_9001`、`ALLOWED_ORIGINS` 仅等于下文的门户源。禁止生产 HTTP、临时登录和旧授权例外。登录检查上限 8，保留真实 IP 限速 |
+| 数据库 | `AUTH_POSTGRES_DSN`、`APP_POSTGRES_DSN`、`APP_SERVICE_POSTGRES_DSN` 分别为专用登录身份。仅连接 `lab-postgres:5432/nexpoly_dev`，分别继承 nexpoly_auth、nexpoly_api、nexpoly_service。PI 与实验数据复用应用 DSN。禁止管理员、跨角色及服务重定向 |
+| 连接池 | `NEXPOLY_DB_POOL_ENABLED=1`、`NEXPOLY_DB_POOL_TIMEOUT_SECONDS=3`、`NEXPOLY_DB_POOL_AUTH_MAX=8`、`NEXPOLY_DB_POOL_APP_MAX=24`、`NEXPOLY_DB_POOL_SERVICE_MAX=8`。三个池合计上限 40，其他进程和非池化任务须另算 |
+| 权益与计量 | `USAGE_METERING_ENABLED=true`、`USAGE_ENTITLEMENTS_ENABLED=true`、`USAGE_ENTITLEMENTS_ALLOW_EXAMPLE=false`，`USAGE_ENTITLEMENTS_POLICY_FILE` 指向已审核的私有策略。文件与库中不可变版本的摘要须匹配。关闭支付。禁止照搬测试配额或模拟账本 |
+| RF | `RF_PREDICTION_NUMERIC_PROCESSES=8`、`RF_PREDICTION_DISPATCH_LIMIT=8`、`RF_PREDICTION_QUEUE_CAPACITY=12`、`RF_PREDICTION_QUEUE_TIMEOUT_SECONDS=120`。以下同前缀参数均设为 1，分别为 `SPLIT`、`EARLY_HANDOFF`、`SINGLE_ROW`、`REUSE_IPC_POLYNOMIAL`、`TREE_KERNEL`、`PARALLEL_METERING`。模型目录与原平台数据源、性质筛选 CSV、分析快照均需就绪 |
+| M4 | `M4_LOCAL_MODEL=qwen2.5-7b-instruct`、`M4_MODEL_SOCKET=/m4provider/model.sock`。密钥从下文规定的文件读取。不要继承单独票据服务的令牌路径、旧网关变量、模型工作进程参数或演练开关 |
+
+常规平台与专用授权运行在同一事件循环。双方共用停写状态、权益仓库、计量、排队和数值池。只有平台负责完整后台任务与 RF 生命周期。私有授权只复用原生预测 POST，须先核对一次性委派。名册中 A 至 T 按当前绑定复核，撤权后禁止预测、按性质检索以及取回历史 RF 结果，保留本人计量凭证。U 禁止使用助手与 RF。未登记且无历史绑定的普通会员保持原平台预测权益，无专属助手权限。结构检索不进入 RF。网页离开与工具调用通道异常断开具有不同语义。仅在尚未运行时确认取消，已经执行的任务需等待结算。
+
+### 独立扩展与恢复
+
+1. 从实际 21 个已完成首次登录设置、有效非系统用户生成并单独核验名册，以最后一项 U 作为拒绝对照。独立记录计划文件原始字节的摘要，核实数据卷、UID、目录和密钥。不可将临时库用户迁入。
+2. 仅在经授权的维护窗口使用本地 Unix 维护连接。先验证备份能在独立副本恢复、关闭入口并停止所有写者。专用模块 `runtime_db.install(conn, owners, control)` 的输入来自 `app.dev9001_config.read_roster(raw, digest)`。需要空闲的 psycopg 默认元组连接，目标为 PG16 开发库、完整标准 0026 账本和全空扩展命名空间。逐个校验脚本摘要后在同一事务中安装 M2、M3、M4 与名册约束。拒绝重复安装，不执行演练的 0013，不改标准账本。数据库名本身无法证明该库是副本，维护方须另验实例身份。
+3. 用相同参数调用 `runtime_db.verify_closed` 核对目录摘要、账本、21 项绑定与全闭开关。U 由约束禁止启用。服务启动前读取三角色权限、强制行级隔离、撤权触发器及绑定。启动后还要验收真实登录、平台后台任务、数据库余量、委派、模型服务和入口，才可另行批准逐级放行。
+4. 撤回时先关入口和总授权，确认旧票据、代次与委派失效，停止新任务并排空队列、计量和后台写者，核对结算与回执。确认退出后再移除专用进程、套接字挂载和环境配置。保留扩展和数据用于核对。旧版本须先通过同库兼容回退演练。有新写入时先保存切换点 B1，再做差异核对与恢复，禁止直接覆盖为 B0 或删除库表及用户卷。
+
+### 可重复的本地集成检查
+
+从仓库根目录使用锁定后端依赖和 CI 固定摘要的本地 PostgreSQL 16 镜像。下列脚本仅创建断网临时容器和私有 Unix 套接字，不接收线上库参数。使用合成数据与测试策略，模型推理端提供固定测试响应。RF 计算使用仓库权重和真实 8 进程。此验证不能替代真实域名、GPU 或 20 户性能验收。
+
+```sh
+PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py
+PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py
+```
+
+## 9001 开发模式的助手进程与挂载
+
+这份配置约定供核对开发环境使用。默认关闭，未启动服务，未安装数据库变更。启用前需完成独立镜像验收、存储登记、水位告警、开发数据库与密钥复核，并保持边缘关停和授权关闭，直到各组件通过检查。旧演练镜像含只允许测试域名的网关，无法直接复用。
+
+主管、路由、M3 网关、M4 模型进程分别运行在仅有 `lo` 的网络命名空间，各自显式传入 `NEXPOLY_DEV9001_RUNTIME=1`。后端使用独立的开发数据库网络。按进程分配环境变量和挂载，禁止继承 `DEV9001_*` 演练、旧容量站、外部服务或种子配置。下列文件路径均为进程内绝对路径。共享的受控对象使用专用非 root UID 或一致的 UID 映射。只开放各进程需要的文件，工作区容器只能获得自己的工具通道、受控代码、挂载卷与运行凭据。
+
+| 进程 | 必需条件 |
+| --- | --- |
+| 后端、主管、路由 | 各自只读同一 `/run/dev9001/plan.json` 的原始字节，`NEXPOLY_DEV9001_REGISTRY_SHA256` 使用独立确认的 64 位小写十六进制 SHA-256。21 户完整登记，A–T 可获权，U 仅供对照。 |
+| 后端、路由、M3 网关 | `OPENSCIENCE_DEV9001_PARENT_ORIGIN` 与 `OPENSCIENCE_DEV9001_AGENT_ORIGIN` 分别是已核验的门户和助手 HTTPS 源。必须是两个不同的同级 DNS 名及端口 9001，不接受 `.test`、`.invalid`、`.localhost`。 |
+| 主管 | 仅主管访问本地 Docker Unix 套接字，使用与 Docker 一致的 PID 视图核验常驻中继。持久目录 `/run/dev9001/workspaces` 为 0700。主管独占写入 `/run/dev9001/assistant/generations`，目录 0755，代次摘要文件 0444。后端将该目录只读挂为 `/m3generations`。 |
+| 路由 | 冻结的助手 UI 只读挂为 `/srv/dev9001/assistant-ui`。工作区注册目录和凭据只读。路由读取 `router.key`、`assistant/model.key`、`assistant/ingress.key`，创建 `router.sock` 及各户 `assistant/peers/<workspace>/tools.sock`。主管与 Docker 宿主的工作区、工具通道路径需相同。 |
+| M3 网关 | 只读授权套接字及下述两把密钥，仅 `assistant/gateway` 可写。按 `ops/capability-gateway-per-user-dev/build_image.py` 离线构建并验证新镜像，固定镜像摘要。原生六工具目录校验保留，工作区仅获得单 Tg 工具，每轮限一笔，网关仅允许 `POST /api/v1/predict`。门户与助手使用后端同一 RF 队列，8 个计算位、12 个排队位。 |
+| M4 模型进程 | 仅本地 Qwen2.5-7B-Instruct，单张已审核的 BF16 GPU。只读挂载已校验权重 `/model` 和公共提示文件 `/m4-public-research.txt`。独立 0700 目录 `/m4provider` 与 `/m4receipts`，后端仅获得模型套接字通道，路由的模型请求仍须经过授权。 |
+
+`/run/dev9001` 由专用用户持有，权限 0700 或 0750。其下 `assistant`、`assistant/gateway` 和 `assistant/peers` 为 0700。计划与凭据文件为当前 UID 所有的单链接普通文件，权限 0600，禁止软链接。四把密钥各自独立，使用 32–256 个 URL 安全字符，可带一个换行。后端只读 `router.key`、`gateway.key` 和 `assistant/model.key`。轮换时先停止接流，依次更新受控挂载并重新启动相关进程。单独绑定的套接字文件在上游重启后必须重新挂载。
+
+主管首次登记在格式 7、主管停止、无实例、无租约、无既有代次的条件下进行。按表中约定提前创建私有目录和空代次目录。使用 `scripts/openscience_per_user_dev.py --state-dir /run/dev9001/workspaces prepare-dev9001-assistant` 生成并登记只读覆盖层与 20 个工具通道目录。主管使用 `scripts/openscience_per_user_service.py --state-dir /run/dev9001/workspaces`。恢复时核对原登记、代码和介质，保留原代次并清理失效套接字，禁止重复初始化或套用另一套名册。
+
+路由从 `ops/openscience-per-user-dev/m2-router.mjs --config <私有配置文件>` 读取下列 JSON。部署工具填入两个真实源，替换占位值。等待 `workspaces/supervisor.sock`、`authority.sock` 和网关套接字均就绪再启动路由。边缘仅使用 `platform.sock`、`router.sock` 以及精确签票入口，内网接口不得透传。
+
+```json
+{
+  "environment": "dev-9001", "enabled": true, "quota_files": true,
+  "assistant": true, "mixed_gate": true, "startup_timeout_seconds": 30,
+  "public_origin": "<OPENSCIENCE_DEV9001_AGENT_ORIGIN>",
+  "parent_origins": ["<OPENSCIENCE_DEV9001_PARENT_ORIGIN>"],
+  "ui_root": "/srv/dev9001/assistant-ui",
+  "socket_dir": "/run/dev9001",
+  "registry_json": "/run/dev9001/plan.json",
+  "service_token_file": "/run/dev9001/router.key",
+  "supervisor_socket": "/run/dev9001/workspaces/supervisor.sock"
+}
+```
+
+M3 网关单独设置以下四项并使用上表的双域和运行开关。
+
+```dotenv
+OPENSCIENCE_M3_AUTH_SOCKET=/run/dev9001/authority.sock
+OPENSCIENCE_M3_GATEWAY_SOCKET=/run/dev9001/assistant/gateway/gateway.sock
+OPENSCIENCE_M3_INGRESS_KEY_FILE=/run/dev9001/assistant/ingress.key
+OPENSCIENCE_M3_GATEWAY_KEY_FILE=/run/dev9001/gateway.key
+```
+
+M4 使用单进程 `uvicorn app.auth.openscience_m4_provider:create_app --factory --uds /m4provider/model.sock --no-access-log --no-proxy-headers`。在固定 GPU UUID 的隔离容器中单独设置以下各项及运行开关。只有后端配置 `M4_MODEL_SOCKET=/m4provider/model.sock`。保持原离线权重、设备和提示摘要校验，禁用知识服务及外部模型。
+
+```dotenv
+M4_LOCAL_MODEL=qwen2.5-7b-instruct
+M4_LOCAL_MODEL_QUEUE=1
+M4_LOCAL_BATCH_SIZE=2
+M4_PUBLIC_RESEARCH_PREFIX=1
+M4_MODEL_RECEIPTS=/m4receipts/receipts.sqlite
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+CUDA_VISIBLE_DEVICES=0
+```
