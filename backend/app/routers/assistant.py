@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextvars import copy_context
 from contextlib import closing
+from io import BytesIO
 from app.services.private_execution import bounded_stream, PrivateStreamingResponse
 from app.services.assistant_entitlements import prepare_chat, wrap_chat
 from app.services.assistant_completion import mark_assistant_result
@@ -17,7 +18,9 @@ from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartParser
 
@@ -26,6 +29,7 @@ from app.models import (
     TgAssistantChatStreamRequest,
     TgAssistantGuideResponse,
     TgAssistantStatusResponse,
+    WorkbenchAssistantRequest,
 )
 from app.services.assistant_chat import AssistantChatConfigError, AssistantChatModelError, stream_assistant_image_chat
 from app.services.ai_client import clean_ai_provider_error, model_proxy_url
@@ -33,6 +37,8 @@ from app.postgres_database import PostgresUnavailableError
 from app.services.assistant_orchestrator import stream_assistant_events
 from app.services.postgres_smiles_to_iupac import find_iupac_smiles_matches_postgres
 from app.services.image_recognition import validate_structure_image
+from app.services.private_quotas import PrivateQuotaSettings
+from app.services.workbench_assistant import workbench_events
 from app.utils.exceptions import InvalidImageError
 from app.services.tg_assistant import (
     TG_GUIDE_VERSION,
@@ -120,10 +126,27 @@ async def stream_tg_image_chat(
     canvas_images: list[UploadFile] | None = File(default=None, alias="canvas_image"),
     images: list[UploadFile] | None = File(default=None, alias="image"),
 ) -> StreamingResponse:
+    request_body, canvas_image, user_image = await _read_assistant_images(
+        request, payload, canvas_images, images, TgAssistantChatStreamRequest,
+        getattr(request.app.state.settings, "tg_assistant_image_max_bytes", TG_ASSISTANT_DEFAULT_IMAGE_MAX_BYTES),
+    )
+    return _stream_tg_chat_response(
+        request_body=request_body, request=request, canvas_image=canvas_image, user_image=user_image,
+    )
+
+
+async def _read_assistant_images(request, payload, canvas_images, images, request_model, image_max_bytes):
     canvas_images = canvas_images or []
     images = images or []
     all_images = [*canvas_images, *images]
     raw_form = await request.form()
+    if request_model is WorkbenchAssistantRequest and (
+        len(raw_form.getlist("payload")) != 1 or set(raw_form.keys()) - {"payload", "canvas_image", "image"}
+    ):
+        for _, value in raw_form.multi_items():
+            if isinstance(value, StarletteUploadFile):
+                await value.close()
+        raise HTTPException(status_code=422, detail="unexpected or duplicated workbench form field")
     unexpected_images = [
         value
         for key, value in raw_form.multi_items()
@@ -143,11 +166,11 @@ async def stream_tg_image_chat(
             detail="at most one canvas image and one user image are allowed",
         )
     try:
-        request_body = TgAssistantChatStreamRequest.model_validate_json(payload)
+        request_body = request_model.model_validate_json(payload)
     except (ValidationError, ValueError) as exc:
         for uploaded_image in all_images:
             await uploaded_image.close()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="invalid assistant payload") from exc
     if canvas_images and request_body.page_context is None:
         for uploaded_image in all_images:
             await uploaded_image.close()
@@ -156,12 +179,6 @@ async def stream_tg_image_chat(
             detail="canvas_image requires page_context authorization",
         )
 
-    settings = request.app.state.settings
-    image_max_bytes = getattr(
-        settings,
-        "tg_assistant_image_max_bytes",
-        TG_ASSISTANT_DEFAULT_IMAGE_MAX_BYTES,
-    )
     validated: list[tuple[bytes, str]] = []
     try:
         for uploaded_image in all_images:
@@ -186,12 +203,7 @@ async def stream_tg_image_chat(
     canvas_image = validated[0] if canvas_images else None
     user_image = validated[-1] if images else None
 
-    return _stream_tg_chat_response(
-        request_body=request_body,
-        request=request,
-        canvas_image=canvas_image,
-        user_image=user_image,
-    )
+    return request_body, canvas_image, user_image
 
 
 def _stream_tg_chat_response(
@@ -637,3 +649,98 @@ def _sse(event: str, payload: dict[str, object]) -> str:
 
 def _safe_error_detail(detail: str) -> str:
     return clean_ai_provider_error(AssistantChatModelError(detail))
+
+
+@router.get("/workbench/status", response_model=TgAssistantStatusResponse)
+def workbench_status(request: Request):
+    settings = request.app.state.settings
+    size = min(settings.assistant_image_max_bytes, TG_ASSISTANT_DEFAULT_IMAGE_MAX_BYTES)
+    return TgAssistantStatusResponse(
+        enabled=True,
+        # Both intent classification and answers require the Responses API.
+        configured=(getattr(settings, "assistant_transport", None) == "responses"
+                    and tg_assistant_configured(api_key=settings.assistant_api_key,
+                                                base_url=settings.assistant_base_url, model=settings.assistant_model)),
+        image={"supported": True, "max_files": 2, "max_canvas_snapshots": 1, "max_user_upload_files": 1,
+               "max_bytes": size, "max_total_bytes": 2 * size, "accepted_mime_types": list(TG_ASSISTANT_IMAGE_MIME_TYPES)},
+    )
+
+
+@router.post("/workbench/chat/stream")
+def stream_workbench_chat(request_body: WorkbenchAssistantRequest, request: Request):
+    return _workbench_response(request_body, request, [])
+
+
+@router.post("/workbench/chat/image-stream")
+async def stream_workbench_images(
+    request: Request, payload: str = Form(...),
+    canvas_images: list[UploadFile] | None = File(default=None, alias="canvas_image"),
+    images: list[UploadFile] | None = File(default=None, alias="image"),
+):
+    size = min(request.app.state.settings.assistant_image_max_bytes, TG_ASSISTANT_DEFAULT_IMAGE_MAX_BYTES)
+    body, canvas, user = await _read_assistant_images(request, payload, canvas_images, images, WorkbenchAssistantRequest, size)
+    if canvas:
+        state = body.page_context.structure
+        if (canvas[1] != "image/png" or state.view_mode != "2d" or not state.editor_ready or state.busy
+                or state.canvas_dirty or state.draft_state != "synced"):
+            raise HTTPException(422, "canvas_image must be a synchronized, authorized 2D PNG snapshot")
+    tagged = [(source, image) for source, image in (("canvas", canvas), ("user", user)) if image]
+    # Keep image verification and synchronous entitlement lookups off the ASGI
+    # loop, like the regular (sync) workbench endpoint.
+    return await run_in_threadpool(_workbench_response, body, request, tagged)
+
+
+def _workbench_response(body, request, images):
+    if len(body.model_dump_json()) > PrivateQuotaSettings.from_environment().model_input_characters:
+        raise HTTPException(413, "workbench context exceeds input limit")
+    for _, (data, _) in images:
+        try:
+            with Image.open(BytesIO(data)) as image:
+                if image.width * image.height > 20_000_000:
+                    raise HTTPException(413, "assistant image is too large")
+                image.verify()
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, SyntaxError):
+            raise HTTPException(422, "assistant image data is invalid") from None
+    settings = request.app.state.settings
+    attachments = {"images": [image for _, image in images], "image_sources": [source for source, _ in images]}
+    replay = prepare_chat(request, body, "assistant", lookup_only=True, **attachments)
+    headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    if replay and replay.replay is not None:
+        return PrivateStreamingResponse(replay.replay_frames(), media_type="text/event-stream", headers={**headers, **replay.headers})
+    if not workbench_status(request).configured:
+        raise HTTPException(503, "workbench assistant is not configured")
+    operation = prepare_chat(request, body, "assistant", **attachments)
+
+    @bounded_stream("ai")
+    def produce():
+        with closing(workbench_events(body, images, settings)) as stream:
+            for kind, payload in stream:
+                yield _sse(kind, payload)
+
+    def events():
+        yield _sse("meta", {"request_id": uuid4().hex, "context_attached": body.page_context is not None,
+                            "canvas_image_attached": any(source == "canvas" for source, _ in images),
+                            "user_image_attached": any(source == "user" for source, _ in images)})
+        stream = None
+        try:
+            # bounded_stream acquires admission synchronously. A later 429
+            # from pulling the iterator is not proof of non-execution.
+            stream = produce()
+            with closing(stream):
+                yield from stream
+        except HTTPException as exc:
+            mark_current_usage_outcome("rejected" if exc.status_code < 500 else "failed")
+            if (stream is None and operation is not None and exc.status_code == 429
+                    and isinstance(exc.detail, dict) and exc.detail.get("code") in {"user_capacity", "channel_capacity"}):
+                operation.abort(workbench_capacity=True)
+                if operation.replay is not None:
+                    yield from operation.replay_frames()
+                    return
+            yield _sse("error", {"code": "admission_error", "message": "当前无法继续此请求，请检查账号或稍后重试。"})
+        except Exception as exc:
+            mark_current_usage_outcome("failed")
+            logger.warning("Workbench assistant failed (%s)", type(exc).__name__)
+            yield _sse("error", {"code": "provider_error", "message": "模型未能完成本次请求，请重试。"})
+
+    return PrivateStreamingResponse(wrap_chat(events, operation), media_type="text/event-stream",
+                                    headers={**headers, **(operation.headers if operation else {})})

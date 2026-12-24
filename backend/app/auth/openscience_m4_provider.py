@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sqlite3
+import stat
 from contextlib import closing
 from uuid import UUID
 from pathlib import Path
@@ -110,7 +111,41 @@ class PublicResearchPrefix:
         return {"past_key_values": deepcopy(self.cache) if self.cache is not None else self.prefill()}
 
 
+def validate_runtime_worker():
+    """Check the dedicated development worker before importing CUDA or reading model assets."""
+    env = os.environ
+    if env.get("NEXPOLY_DEV9001_RUNTIME", "0") == "0":
+        return
+    required = {
+        "NEXPOLY_DEV9001_RUNTIME": "1",
+        "M4_LOCAL_MODEL": INSTRUCT_MODEL,
+        "M4_LOCAL_MODEL_QUEUE": "1",
+        "M4_LOCAL_BATCH_SIZE": "2",
+        "M4_PUBLIC_RESEARCH_PREFIX": "1",
+        "M4_MODEL_RECEIPTS": "/m4receipts/receipts.sqlite",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "CUDA_VISIBLE_DEVICES": "0",
+    }
+    if (any(env.get(k) != v for k, v in required.items())
+            or any(v and k.startswith(("DEV9001_", "OPENSCIENCE_", "M3_", "M4_", "NEXPOLY_CAPACITY20_"))
+                   and k not in required for k, v in env.items())):
+        raise ValueError("Invalid 9001 offline model profile")
+    interfaces = Path("/proc/net/dev").read_text().splitlines()[2:]
+    if os.geteuid() == 0 or [line.partition(":")[0].strip() for line in interfaces] != ["lo"]:
+        raise ValueError("Expected a private non-root 9001 offline model worker")
+    for directory in (Path("/m4provider"), Path("/m4receipts")):
+        info = directory.lstat()
+        if info.st_mode != stat.S_IFDIR | 0o700 or info.st_uid != os.geteuid():
+            raise ValueError("Expected private 9001 model directories")
+    receipts = Path(required["M4_MODEL_RECEIPTS"])
+    if receipts.is_symlink() or (receipts.exists() and
+            (not receipts.is_file() or receipts.stat().st_nlink != 1 or receipts.stat().st_uid != os.geteuid())):
+        raise ValueError("Expected private 9001 model receipts")
+
+
 def create_app():
+    validate_runtime_worker()
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
     from transformers.generation.streamers import BaseStreamer

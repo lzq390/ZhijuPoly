@@ -14,7 +14,8 @@ import sys
 import threading
 import time
 from openscience_per_user_dev import (
-    DEFAULT_READY_SECONDS, KNOWN_STATES, Registry, local_engine, locked_registry, log_diagnostic, pilot_module,
+    DEFAULT_READY_SECONDS, DEV9001, KNOWN_STATES, Registry, assistant_root, local_engine, locked_registry,
+    log_diagnostic, pilot_module,
 )
 from openscience_m5_offline_file import web_cleanup
 from openscience_prepared_residents import DEFAULT_HOLD_SECONDS, MAX_HOLD_SECONDS, PreparedResidents
@@ -76,7 +77,7 @@ def manager(root, *args):
 def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER, prepared=None):
     if isinstance(request, dict) and request.get("operation") == "cleanup":
         if (request.keys() != WORKSPACE_KEYS | {"action", "data", "until_ms"}
-                or request["environment"] not in ("dev-m1", "deploy-m6")):
+                or request["environment"] not in ("dev-m1", "deploy-m6", DEV9001)):
             raise ValueError("cleanup_invalid")
         if not CLEANUP_WORKERS.acquire(blocking=False):
             raise ValueError("cleanup_busy")
@@ -261,12 +262,17 @@ def serve(root, interval, socket_dir=None):
     with locked_registry(root, False, operation="sweep") as registry:
         registry.bindings()
         candidate = bool(registry.data.get("candidate_owners"))
+        dev9001 = "dev9001" in registry.data
+        if dev9001 and (registry.data["format"] != 7 or socket_dir is not None):
+            raise ValueError("9001 requires registered direct storage and the real supervisor path")
+        if dev9001 and assistant_root(registry):
+            pilot_module("dev9001_assistant").code_path(registry)
         # Size this station's process pools from its registered capacity. Disk
         # checks use a separate pool so a cold login cannot starve live writes.
         slots = registry.capacity_station_slots()
         warm_owners = ({registry.data["candidate_owners"][role]["user_id"]
                         for role in sorted(registry.data["candidate_owners"])[:slots]}
-                       if slots in (10, 20) and registry.data["format"] in (4, 5, 7) else set())
+                       if not dev9001 and slots in (10, 20) and registry.data["format"] in (4, 5, 7) else set())
     address = (socket_dir or root) / "supervisor.sock"
     with (root / "service.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

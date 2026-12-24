@@ -64,6 +64,18 @@ USAGE_VERSION = "0021_usage_metering"
 from task_usage.entitlements import MIGRATION_VERSION as ENTITLEMENT_VERSION
 
 
+_frozen_release = None
+
+
+def pin_readonly_release():
+    """Pin the approved on-disk manifest once, before starting the offline API."""
+    import os
+    global _frozen_release
+    if _frozen_release is not None or not os.statvfs(MIGRATIONS_DIR).f_flag & os.ST_RDONLY:
+        raise ValueError("Expected a fresh read-only migration release")
+    _frozen_release = validate_migration_manifest_entries(MIGRATIONS_DIR)
+
+
 def validate_application_migration_ledger(connection, *, require_usage: bool | None = None,
                                           require_entitlements: bool | None = None, pipeline=False):
     """Accept exact release-known prefixes, including every intervening expansion."""
@@ -73,7 +85,10 @@ def validate_application_migration_ledger(connection, *, require_usage: bool | N
     require_entitlements = enabled() if require_entitlements is None else require_entitlements
     observed = [dict(row) for row in connection.execute(
         "SELECT version,checksum FROM governance.schema_migrations ORDER BY version")]
-    entries = validate_migration_manifest_entries(MIGRATIONS_DIR)
+    # Only the immutable release files can be pinned. The database
+    # ledger above and all live schema validations still run every time.
+    entries = (_frozen_release if pipeline and _frozen_release is not None
+               else validate_migration_manifest_entries(MIGRATIONS_DIR))
     by_version = {entry.version: entry for entry in entries}
     for version, epoch in ((LIBRARY_VERSION, 5), (USAGE_VERSION, 6), (ENTITLEMENT_VERSION, 7), (POLYMER_VERSION, 8), (LITERATURE_VERSION, 9), (BILLING_VERSION, 10), (RETROSYNTHESIS_VERSION, 11)):
         entry = by_version.get(version)
@@ -106,7 +121,7 @@ def validate_application_migration_ledger(connection, *, require_usage: bool | N
         validate_billing_schema(connection, **options)
     if observed[-1]["version"] == RETROSYNTHESIS_VERSION:
         from app.services.retrosynthesis_schema import validate_retrosynthesis_schema
-        validate_retrosynthesis_schema(connection)
+        validate_retrosynthesis_schema(connection, **options)
     return observed
 
 

@@ -201,6 +201,22 @@ def attach(image):
         raise RuntimeError("Could not secure an unused loop for the fresh image")
 
 
+def initialize_workspace(workspace, pin):
+    # Build only in a brand new directory, with no user access until complete.
+    uid = pin["uid"]
+    workspace.mkdir(mode=0o700)
+    if pin["environment"] == "dev-9001":
+        paths = ("files", "files/general", "files/projects", "records", "home", "state", "config", "cache")
+        for name in paths:
+            (workspace / name).mkdir(mode=0o700)
+        for name in reversed(paths):
+            os.chown(workspace / name, uid, uid)
+    marker = workspace / ".m1-owner"
+    marker.write_text(pin["workspace"])
+    marker.chmod(0o444)
+    os.chown(workspace, uid, uid)
+
+
 class Volume:
     def __init__(self, stack, role, pin, enrolled_inode, image):
         self.pin = pin.copy()
@@ -219,11 +235,9 @@ class Volume:
         if enrolled_inode is not None:
             require(workspace.lstat().st_ino == enrolled_inode, "Previously enrolled workspace inode changed")
         elif not workspace.exists():
-            workspace.mkdir(0o700)
-            os.chown(workspace, uid, uid)
-            marker = workspace / ".m1-owner"
-            marker.write_text(pin["workspace"])
-            marker.chmod(0o444)
+            initialize_workspace(workspace, pin)
+        elif pin["environment"] == "dev-9001":
+            raise ValueError("Do not adopt an existing 9001 directory without an enrolled inode")
         self.pin.update(workspace_device=device(os.fstat(self.fd).st_dev), workspace_inode=workspace.lstat().st_ino)
         previous = quota_at(self.fd, quota.Q_GETQUOTA, 0, uid, quota._DiskQuota())
         require(previous.block_hard in (0, HARD_KIB), "Unexpected existing user quota")

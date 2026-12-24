@@ -197,7 +197,41 @@ def messages_for_model(rows, protocol):
     return messages
 
 
-def prediction_call(text, *, forced=False, scope=None):
+_CURRENT = "$current"
+_TG = "Glass transition temperature"
+
+
+def current_structure_tool(messages, scope):
+    """Advertise a per-request reference only for one explicit, unambiguous Tg input."""
+    current = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    if (scope is None or len(scope.structures) != 1 or scope.properties != {_TG}
+            or supplied_structures(current) != scope.structures or _CURRENT in current):
+        raise HTTPException(422, "Expected one explicit structure and property")
+    function = {
+        "name": PREDICT,
+        "description": (
+            "Predict the requested Tg for the submitted polymer. ALWAYS use the literal string $current "
+            "as smiles, even when the user supplied a SMILES."
+        ),
+        "parameters": {
+            "type": "object", "additionalProperties": False, "required": ["smiles", "properties"],
+            "properties": {
+                "smiles": {"type": "string", "enum": [_CURRENT],
+                           "description": "Use the literal reference $current for the submitted structure."},
+                "properties": {"type": "array", "minItems": 1, "maxItems": 1,
+                               "items": {"type": "string", "enum": [_TG]}},
+            },
+        },
+    }
+    guidance = (
+        "Use the provided prediction function for a prediction request. Its smiles argument is "
+        "a reference. Use the literal string $current to select the user's submitted structure. "
+        "Do not transcribe the molecular string. Supply the requested property name in properties."
+    )
+    return [{"type": "function", "function": function}], guidance
+
+
+def prediction_call(text, *, forced=False, scope=None, current_structure=False):
     envelope = text.strip()
     if envelope.startswith(TOOL_OPEN):
         payload = envelope[len(TOOL_OPEN):].strip()
@@ -218,6 +252,13 @@ def prediction_call(text, *, forced=False, scope=None):
         args = PredictRequest.model_validate(call["arguments"], strict=True).model_dump()
     except ValueError:
         return None
+    if current_structure:
+        # This alias exists only in the model-facing catalog. Never substitute
+        # a different proposed SMILES or carry a binding between turns.
+        if (not scope or len(scope.structures) != 1 or scope.properties != {_TG}
+                or args != {"smiles": _CURRENT, "properties": [_TG]} or forced):
+            return None
+        args["smiles"], = scope.structures
     if scope is not None:
         if args["smiles"] not in scope.structures:
             return None

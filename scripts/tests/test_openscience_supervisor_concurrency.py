@@ -358,6 +358,62 @@ class ColdStartLockScopeTest(unittest.TestCase):
         install_test_guard(manager.Registry(self.root))
         return manager.Registry(self.root).workspace("dev-m1", "test-user-a")
 
+    def test_twenty_owner_warm_inspect_is_protected_and_refreshes_on_a_miss(self):
+        a = self.register_running_quota_pair()
+        inspected = []
+
+        def inspect(ws, *, allow_absent):
+            self.assertTrue(allow_absent and ws.registry.unlocked)
+            self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+            self.assert_lock("supervisor.lock", fcntl.LOCK_EX, False)
+            self.assert_workspace_lock(ws.user, "lock", True)
+            self.assert_workspace_lock(ws.user, "probe", True)
+            self.assertEqual(self.run_command("touch", "test-user-b")["state"], "running")
+            inspected.append(ws)
+            return None
+
+        ensure_pair = manager.Workspace._ensure_pair
+
+        def resumed(ws, snapshot, unlocked):
+            self.assertIsNone(snapshot)
+            self.assertIsNot(ws.registry, inspected[0].registry)
+            self.assertTrue(ws.registry.locks.lifecycle_held)
+            self.assertEqual(ws.registry.data, manager.Registry(self.root).data)
+            return ensure_pair(ws, snapshot, unlocked)
+
+        with patch.object(manager.Workspace, "dev9001_twenty", return_value=True), \
+                patch.object(manager.Workspace, "inspect_resident_pair", inspect), \
+                patch.object(manager.Workspace, "_ensure_pair", resumed):
+            self.assertEqual(self.run_command("ensure", a.user)["state"], "running")
+        self.assertEqual(len(inspected), 1)
+
+    def test_twenty_owner_warm_inspect_timeout_does_not_lock_out_a_retry(self):
+        a = self.register_running_quota_pair()
+        with patch.object(manager.Workspace, "dev9001_twenty", return_value=True), \
+                patch.object(manager.Workspace, "inspect_resident_pair", side_effect=[TimeoutError, None]):
+            with self.assertRaises(TimeoutError):
+                self.run_command("ensure", a.user)
+            self.assert_workspace_lock(a.user, "probe", False)
+            self.assert_workspace_lock(a.user, "lock", False)
+            self.assert_lock("lifecycle.lock", fcntl.LOCK_EX, True)
+            self.assertEqual(self.run_command("ensure", a.user)["state"], "running")
+
+    def test_twenty_owner_warm_inspect_rejects_a_changed_generation(self):
+        a = self.register_running_quota_pair()
+
+        def inspect(ws, *, allow_absent):
+            with manager.locked_registry(self.root, False, operation="ensure") as other:
+                other.workspace(ws.env, ws.user).row["generation"] += 1
+                other.save()
+            return object()
+
+        with patch.object(manager.Workspace, "dev9001_twenty", return_value=True), \
+                patch.object(manager.Workspace, "inspect_resident_pair", inspect), \
+                patch.object(manager.Workspace, "_ensure_pair", side_effect=AssertionError("stale snapshot")):
+            with self.assertRaisesRegex(manager.Problem, "registration changed"):
+                self.run_command("ensure", a.user)
+        self.assert_workspace_lock(a.user, "probe", False)
+
     def test_warm_nfs_verification_allows_another_owner_to_use_the_supervisor(self):
         a = self.register_running_quota_pair()
         entered, release = threading.Event(), threading.Event()

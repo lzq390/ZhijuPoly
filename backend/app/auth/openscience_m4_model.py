@@ -310,10 +310,12 @@ def guide_tg_explanation(messages, last_user):
         messages.insert(0, {"role": "system", "content": guidance})
 
 
-def prepare_model_request(body, protocol, model=MODEL):
+def prepare_model_request(body, protocol, model=MODEL, *, current_structure=False):
     if not isinstance(body, dict) or body.get("model") != model:
         raise HTTPException(422, "Unknown development model")
     offered, forced = prediction_offer(body, protocol)
+    if current_structure and (model != INSTRUCT_MODEL or forced):
+        raise HTTPException(422, "Expected local automatic tool selection")
     workspace_catalog = bool(offered)
     messages = body.get("messages") if protocol == "chat.completions" else body.get("input")
     if isinstance(messages, str) and protocol == "responses":
@@ -381,9 +383,14 @@ def prepare_model_request(body, protocol, model=MODEL):
             if row["role"] == "developer":
                 row["role"] = "system"
         guidance = PREDICTION_GUIDANCE if offered else None
+        if current_structure and offered:
+            from .openscience_m4_tools import current_structure_tool
+            offered, guidance = current_structure_tool(messages, scope)
         if answered_prediction:
             guidance = ("Answer in plain language with the observed property, value and unit. "
                         "Use the native value or round to two decimal places. Omit tool calls and JSON.")
+            if current_structure:
+                guidance += " Report only the property, numeric result and unit. Do not repeat the SMILES."
         if guidance:
             if messages[0]["role"] == "system":
                 messages[0]["content"] += "\n\n" + guidance
@@ -633,6 +640,10 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        if environment == "dev-9001":
+            # The private worker can finish its active forward pass after the
+            # browser cancels. Reconcile any late usage before the CI audit.
+            await reconcile()
 
     app.add_event_handler("startup", start)
     app.add_event_handler("shutdown", stop)
@@ -658,7 +669,9 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
             body = json.loads(raw)
         except ValueError:
             raise HTTPException(422, "Invalid model JSON") from None
-        work, prediction_scope = prepare_model_request(body, protocol, model)
+        work, prediction_scope = prepare_model_request(
+            body, protocol, model, current_structure=environment == "dev-9001"
+        )
         actor = {**actor, "model": model}
         request_id = actor["request_id"]
         output = Output(protocol, request_id, model)
@@ -781,6 +794,7 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                 for packet in output.start(defer_item=deferred):
                     yield packet
                 lines = upstream.aiter_lines()
+                next_check = 0
                 while True:
                     with anyio.fail_after(max(0, deadline - anyio.current_time())):
                         line = await anext(lines, None)
@@ -789,6 +803,14 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                     item = json.loads(line)
                     if actual is not None or not isinstance(item, dict):
                         raise ValueError("Unexpected worker event")
+                    if environment == "dev-9001" and ("usage" in item or time.monotonic() >= next_check):
+                        # Recheck before first output, periodically while streaming
+                        # and immediately before releasing a completed tool call.
+                        current = await anyio.to_thread.run_sync(principal, request)
+                        if (any(current[k] != actor[k] for k in REQUEST_BINDING)
+                                or actor["turn_expires_ms"] <= time.time_ns() // 1_000_000):
+                            raise HTTPException(401, "Workspace model request expired")
+                        next_check = time.monotonic() + .5
                     if external and set(item) == {"function"}:
                         if not deferred or native_call is not None or not isinstance(item["function"], dict):
                             raise ValueError("Unexpected provider function")
@@ -843,7 +865,10 @@ def install_model(app, principal, *, request_key, transport=None, ledger=None, e
                                 generated = "No prediction was run. The proposed tool inputs did not match your request."
                                 finish_reason = "stop"
                     elif actual:
-                        output.function = prediction_call(generated, forced=work["force_function"], scope=prediction_scope)
+                        output.function = prediction_call(
+                            generated, forced=work["force_function"], scope=prediction_scope,
+                            current_structure=environment == "dev-9001",
+                        )
                         if prediction_scope and output.function is None and prediction_call(generated) is not None:
                             generated = ("No prediction was run. The proposed structure or properties "
                                          "did not match your request.")

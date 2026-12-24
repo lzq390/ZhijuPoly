@@ -38,17 +38,27 @@ function deepseekStreams(path) {
   throw deny(503, "model_capacity_unavailable");
 }
 
-export async function services(config, validate, { requeueDelayMs = 500 } = {}) {
+export async function services(config, validate, { requeueDelayMs = 500, rehearsalObserver } = {}) {
   if (!Number.isSafeInteger(requeueDelayMs) || requeueDelayMs < 10 || requeueDelayMs > 60000)
     throw Error("Invalid model requeue delay");
   const remote = config.deepseek_capacity_file !== undefined;
+  const isolated = config.isolated_tg === true;
+  if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && (!isolated || config.local_queue_owners !== 20 ||
+      config.authority_socket !== "/run/dev9001/authority.sock" || rehearsalObserver !== undefined))
+    throw Error("The 9001 model relay requires the private twenty-owner authority");
+  if ((rehearsalObserver && !isolated) || (isolated && (remote || !config.modelCredential ||
+      !config.authority_socket?.startsWith("/") || ![2,20].includes(config.local_queue_owners) ||
+      config.local_batch_size !== (config.local_queue_owners === 2 ? 1 : 2))))
+    throw Error("Invalid offline model configuration");
   const queue = remote ? localModelQueue(20, () => deepseekStreams(config.deepseek_capacity_file), 2, {backgroundDelayMs:750})
-    : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1) : null;
-  const secrets = {};
-  for (const audience of ["knowledge", "model"]) {
+    : config.local_queue_owners ? localModelQueue(config.local_queue_owners, config.local_batch_size ?? 1, 1,
+        {isolatedTg:isolated}) : null;
+  const secrets = isolated ? {model:config.modelCredential} : {};
+  for (const audience of isolated ? [] : ["knowledge", "model"]) {
     secrets[audience] = (await readFile(config[audience + "_key_file"], "utf8")).trim();
   }
   async function request(service, path, method, page, generation, data, type, signal, modelHeaders = {}) {
+    if (isolated && service !== "model") throw deny(403, "knowledge_disabled");
     const req = http.request({
       socketPath: config.authority_socket,
       path: "/internal/openscience/m4/" + service + path,
@@ -69,13 +79,22 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
     req.end(data);
     return (await response)[0];
   }
-  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders, background = false) {
+  async function relay(req, res, service, path, method, page, generation, data, type, modelHeaders, background = false, abort) {
     const controller = new AbortController();
     const close = () => controller.abort();
     page.active.add(controller);
     res.once("close", close);
-    let timer, release, trace;
+    abort?.addEventListener("abort", close, {once:true});
+    let timer, release, trace, source;
+    const observe = (phase, status) => rehearsalObserver?.({
+      phase, status, background, request:trace.request,
+      ...(phase === "leave" && controller.signal.reason?.authorityDenied === true &&
+        {reason:"authority_denied"}),
+      session:digest(modelHeaders["x-m4-session"]).slice(0,16),
+      turn:digest(modelHeaders["x-m4-turn"]).slice(0,16),
+    });
     try {
+      if (isolated && (abort?.aborted || res.destroyed)) throw deny(409, "turn_cancelled");
       await validate(page);
       timer = setInterval(async () => {
         try {
@@ -85,8 +104,7 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
           close();
         }
       }, 3000).unref();
-      let source,
-        arriving,
+      let arriving,
         waiting,
         requeueWait = requeueDelayMs;
       // One logical call enters and leaves the queue once. Internal requeues
@@ -103,10 +121,14 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
             }
           }
           try {
-            release = await (waiting ?? queue(page.user, id, background, controller.signal,
-              Number(modelHeaders["x-m4-turn-expires-ms"])));
+            const pending = waiting ?? queue(page.user, id, background, controller.signal,
+              Number(modelHeaders["x-m4-turn-expires-ms"]));
+            if (rehearsalObserver && queue.isWaiting(page.user, id)) observe("queued");
+            release = await pending;
             waiting = undefined;
+            observe("granted");
           } catch (error) {
+            if (error.status === 429) observe("rejected", error.status);
             if (error.status === 429 || (remote && error.status))
               console.info(JSON.stringify({event:"local_model_rejected", ...trace, at_ms:Date.now(),
                 ...(remote && {streams:queue.streams(), status:error.status}),
@@ -121,6 +143,7 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
           controller.signal.throwIfAborted();
           if (Date.now() >= Number(modelHeaders["x-m4-turn-expires-ms"])) throw deny(401, "model_turn_expired");
           const dispatched = performance.now();
+          observe("dispatch");
           console.info(JSON.stringify({event:"local_model_dispatch", ...trace, at_ms:Date.now(),
             wait_ms:Math.round(dispatched-arriving), queue_only_ms:Math.round(granted-arriving),
             recheck_ms:Math.round(dispatched-granted)}));
@@ -136,6 +159,25 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
           controller.signal,
           modelHeaders,
         );
+        if (isolated) {
+          source.on("error", close);
+          // The private test observer only delays forwarding of a real stream.
+          // No body, credentials or control over grants pass to the observer.
+          controller.signal.throwIfAborted();
+          const hold = observe("response", source.statusCode);
+          if (hold) {
+            // The observer may delay forwarding but never queue release on
+            // cancellation, transport loss or revocation of the page.
+            const aborted = Promise.withResolvers();
+            controller.signal.addEventListener("abort", aborted.resolve, {once:true});
+            try {
+              await Promise.race([hold, aborted.promise]);
+            } finally {
+              controller.signal.removeEventListener("abort", aborted.resolve);
+            }
+          }
+          controller.signal.throwIfAborted();
+        }
         // A lower tier can land between this queue grant and the authority's
         // reservation. Queue the same request again instead of failing a call
         // that already waited its turn. Pass any other 429 through, and also this
@@ -178,7 +220,10 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
     } finally {
       clearInterval(timer);
       controller.abort();
+      abort?.removeEventListener("abort", close);
+      if (isolated && source && !source.complete) source.destroy();
       release?.();
+      if (trace) observe("leave");
       if (remote && trace)
         console.info(JSON.stringify({event:"local_model_queue_leave", ...trace, streams:queue.streams(), at_ms:Date.now()}));
       page.active.delete(controller);
@@ -187,6 +232,7 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
   }
   return {
     async browser(req, res, url, page, readBody, origin) {
+      if (isolated) throw deny(403, "browser_model_access_disabled");
       const usage = url.pathname === "/openscience-api/m4/model/usage";
       const path = usage ? "/usage" : url.pathname.slice("/knowledge-api".length);
       if (
@@ -231,6 +277,9 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
       )
         throw deny(403, "model_turn_mismatch");
       turn.message = message;
+      const input = await readBody(req, 2 * 1024 * 1024);
+      if (isolated && JSON.parse(input).model !== "qwen2.5-7b-instruct")
+        throw deny(403, "offline_model_required");
       return relay(
         req,
         res,
@@ -239,7 +288,7 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
         "POST",
         turn.page,
         turn.credential,
-        await readBody(req, 2 * 1024 * 1024),
+        input,
         "application/json",
         {
           "x-m4-session": session,
@@ -248,6 +297,7 @@ export async function services(config, validate, { requeueDelayMs = 500 } = {}) 
           "x-m4-turn-expires-ms": String(turn.until),
         },
         req.headers["x-m4-background"] === "1",
+        isolated ? turn.prediction.signal : undefined,
       );
     },
     async knowledge(t, method, params) {

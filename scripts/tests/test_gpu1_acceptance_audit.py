@@ -1,4 +1,5 @@
 """The bounded GPU1 read contract and explicit native factory composition."""
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -57,8 +58,36 @@ def test_independent_snapshot_passes_the_same_explicit_factory_to_native_systemd
     snapshot = session.collect_target_snapshot(system_configuration_factory=factory)
     assert snapshot.process_pids == () and snapshot.systemd_claims == ()
     assert observed[0]['system_configuration_factory'] is factory
-    assert observed[0]['compute_process_query'] is reader
+    assert 'compute_process_query' not in observed[0]
     assert observed[0]['compute_processes'] == {GPU_UUID: frozenset()}
+
+
+def test_double_audit_uses_one_process_authority_per_native_inventory(monkeypatch):
+    from ops.gpu_broker import server
+
+    reads = []
+
+    def empty_processes():
+        reads.append(GPU_UUID)
+        return {GPU_UUID: frozenset()}
+
+    def empty_units(command, **kwargs):
+        assert command[0] == 'systemctl' and 'list-units' in command
+        return SimpleNamespace(returncode=0, stdout='')
+
+    monkeypatch.setattr(session, 'COHORT', None)
+    monkeypatch.setattr(session, 'query_gpu1_inventory', lambda: {1: GPU_UUID})
+    monkeypatch.setattr(session, 'query_gpu1_compute_processes', empty_processes)
+    monkeypatch.setattr(session, 'require_gpu1_default_compute_mode', lambda: None)
+    monkeypatch.setattr(server, 'query_docker_gpu_claims', lambda: ())
+    # Exercise the real API's mutually exclusive snapshot/callback contract.
+    monkeypatch.setattr(server, 'query_systemd_gpu_claims', partial(
+        server.query_systemd_gpu_claims, run=empty_units,
+        read_control_group_processes=lambda group: frozenset(),
+    ))
+    first, second = session.require_double_free_audit(pause=lambda seconds: None)
+    assert first == second
+    assert reads == [GPU_UUID, GPU_UUID]
 
 
 def test_an_independent_factory_cannot_replace_an_active_cohort_factory(monkeypatch):

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { rememberTurn, toolsForTurn, withToolTurn } from "../openscience-m3-dev/instance.mjs";
-import { predictionCard, turnPredictions } from "./workspace-ui.mjs";
+import { literalTgAnswer, predictionCard, turnPredictions } from "./workspace-ui.mjs";
 
 const { JSDOM } = createRequire(new URL("../../frontend/package.json", import.meta.url))("jsdom");
 const property = "Glass transition temperature";
@@ -86,6 +86,24 @@ test("wrong or missing call metadata, unfinished tools and mismatched outputs ca
     assert.deepEqual(turnPredictions("session", "turn", [message], copy), [], String(change));
   }
 });
+
+test("only the original completed Tg turn escapes its own polymer stars before Markdown", async t => {
+  const parts = await nativeTurn(t);
+  const raw = "For SMILES *CC*, **Tg** is -1.01 °C. `*CC*` and *CCC* are unchanged.";
+  const escaped = "For SMILES \\*CC\\*, **Tg** is -1.01 °C. `*CC*` and *CCC* are unchanged.";
+  const render = Function("session", "turn", "messages", "parts", "text",
+    `return (${literalTgAnswer})(session, turn, messages, parts, text)`);
+  assert.equal(render("session", "turn", [message], parts, raw), escaped);
+  assert.equal(render("session", "turn", [message], parts, escaped), escaped);
+  assert.equal(render("other", "turn", [message], parts, raw), raw);
+  assert.equal(render("session", "other", [message], parts, raw), raw);
+  for (const edit of [p => p.messageID = "other", p => p.sessionID = "other", p => p.tool = "other",
+    p => p.state.status = "error", p => p.state.input.properties = ["Density"]]) {
+    const copy = structuredClone(parts);
+    edit(copy.tool[0]);
+    assert.equal(render("session", "turn", [message], copy, raw), raw);
+  }
+})
 
 test("the embedded UI exposes a distinct card with literal SMILES and no model answer slots", async t => {
   const { window } = new JSDOM("<main></main>", { runScripts: "outside-only" });

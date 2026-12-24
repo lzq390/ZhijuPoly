@@ -79,6 +79,23 @@ class LoginLimiter:
 
 
 class AuthService:
+    # Only the explicitly pinned disposable Linux stack supplies a mask.
+    # Never accept CPU selection from a login request.
+    login_verify_cpus: frozenset[int] | None = None
+
+    def _verify_login_password(self, encoded, password):
+        if self.login_verify_cpus is None:
+            return verify_password(encoded, password)
+        # The API worker normally shares one CPU with the event loop.
+        # Argon2's native threads inherit this calling thread's affinity.
+        # Restore it before the next DB checkout or reuse by the threadpool.
+        previous = os.sched_getaffinity(0)
+        try:
+            os.sched_setaffinity(0, self.login_verify_cpus)
+            return verify_password(encoded, password)
+        finally:
+            os.sched_setaffinity(0, previous)
+
     def __init__(self, settings: AuthSettings):
         self.settings = settings
         self.limiter = LoginLimiter()
@@ -154,7 +171,7 @@ class AuthService:
         attempt = self.limiter.check(peer, username)
         with self.connection() as connection:
             user = connection.execute('SELECT * FROM auth.users WHERE username=%s', (username,)).fetchone()
-        verified = verify_password(user['password_hash'] if user else _DUMMY_HASH, password)
+        verified = self._verify_login_password(user['password_hash'] if user else _DUMMY_HASH, password)
         if not verified or not user or user['status'] != 'active' or user['is_system']:
             raise HTTPException(401, '用户名或密码错误，或账号不可用。')
         token = secrets.token_urlsafe(32)

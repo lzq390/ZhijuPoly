@@ -42,6 +42,28 @@ test("other owners run before a second turn of the last active owner, even if th
   assert.deepEqual(order, ["b1", "c1", "a2"]);
 });
 
+test("offline Tg admits one foreground and three auxiliary jobs but only runs one per owner", async () => {
+  const queue = localModelQueue(20, 2, 1, {isolatedTg:true});
+  const title = await enter(queue, "A", "title1", {background:true});
+  const prompt = enter(queue, "A", "question");
+  const title2 = enter(queue, "A", "title2", {background:true});
+  const title3 = enter(queue, "A", "title3", {background:true});
+  for (const background of [true,false])
+    assert.throws(() => enter(queue,"A","extra",{background}), e => e.status === 429 && e.owner_jobs === 4);
+  const other = await enter(queue, "B", "other");
+  for (const id of ["question","title2","title3"]) assert.ok(queue.isWaiting("A",id));
+  title();
+  const finish = await prompt;
+  assert.ok(queue.isWaiting("A","title2") && queue.isWaiting("A","title3"));
+  assert.throws(() => enter(queue,"A","second"), e => e.status === 429);
+  finish();
+  (await title2)();
+  (await title3)();
+  other();
+  assert.throws(() => localModelQueue(20, () => 2, 1, {isolatedTg:true}), /offline/);
+  assert.throws(() => localModelQueue(2, 1, 2, {isolatedTg:true}), /offline/);
+});
+
 test("foreground wins over auxiliary work while an old auxiliary job gets a bounded turn", async () => {
   const queue = localModelQueue(3);
   const first = await enter(queue, "A", "a1");

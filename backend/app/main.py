@@ -176,7 +176,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if billing.settings.registration_enabled or billing.settings.enabled or billing.settings.available_providers:
                 await run_in_threadpool(billing.repository.assert_ready)
             with service_context(api_app.state.auth.settings):
-                _run_database_startup_preflight(api_app, required=required_startup)
+                _run_database_startup_preflight(
+                    api_app, required=required_startup or getattr(api_app.state, "dev9001_runtime", False)
+                )
                 _mark_expired_monomer_md_jobs_failed(api_app)
                 _fail_interrupted_online_jobs(api_app)
                 if api_app.state.settings.retro_jobs_enabled:
@@ -801,6 +803,11 @@ def _fail_interrupted_online_jobs(api_app: FastAPI) -> None:
     except Exception as exc:
         logger.warning("Failed to reconcile interrupted online jobs: %s", type(exc).__name__)
 
+
+if os.getenv("NEXPOLY_DEV9001_RUNTIME", "0") != "0":
+    from app.dev9001_config import assembling
+    if not assembling.get():
+        raise RuntimeError("Start the dedicated 9001 API with python -m app.dev9001_runtime")
 
 app = create_app()
 

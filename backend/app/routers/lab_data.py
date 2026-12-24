@@ -13,7 +13,7 @@ from app.models import (
     LabDataSummaryRead,
     LabDataTestProjectRead,
 )
-from app.postgres_database import PostgresUnavailableError
+from app.postgres_database import PostgresUnavailableError, dev9001_lab_connection
 from app.services.lab_data import LabDataService
 from app.services.lab_data_repository import LabDataDuplicateSampleIdError, LabDataSchemaNotReadyError
 
@@ -36,9 +36,9 @@ def get_lab_data_service(request: Request) -> Generator[LabDataService, None, No
         except ValueError:
             raise HTTPException(status_code=403, detail='Isolated Lab access is unavailable') from None
     try:
-        with request.app.state.postgres_connection_factory(
-            dsn, readonly_snapshot=request.method in {'GET', 'HEAD'}
-        ) as connection:
+        checkout = (dev9001_lab_connection if getattr(request.app.state, "dev9001_runtime", False)
+                    else request.app.state.postgres_connection_factory)
+        with checkout(dsn, readonly_snapshot=request.method in {'GET', 'HEAD'}) as connection:
             if acceptance is not None:
                 from app.auth.schema import validate_runtime_role
                 try:

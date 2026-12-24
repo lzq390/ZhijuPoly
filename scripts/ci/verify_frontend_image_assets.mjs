@@ -70,19 +70,21 @@ export function verifyFrontendImageAssets(directory, expectedWorkspaceUrl = "") 
   const app = visit([appEntry], false);
   const canvas = visit([locate(CANVAS_SOURCE)], false);
   const jsFor = (keys) => filesFor(keys).filter(file => file.endsWith(".js"));
-  // AgentWorkspaceHomePage is statically imported by App. Its title and status
-  // identify the chunk containing the actual workspace URL consumer, even if
-  // Rollup extracts a shared chunk. Other lazy pages cannot satisfy this check.
-  const homeChunks = jsFor(app).filter(file => contents.get(file).includes(HOME_TITLE));
+  // PrivateAgentFrame shares the title and can be extracted with AuthProvider.
+  // Identify the home by its own fallback text before checking the URL, so a
+  // correct URL in another static dependency cannot mask a misconfigured home.
+  const workspaceChunks = jsFor(app).filter(file => contents.get(file).includes(HOME_TITLE));
+  const homeChunks = workspaceChunks.filter(file => /(["'])正在同步\1/.test(contents.get(file)));
   assert.equal(homeChunks.length, 1, "Expected one home workspace chunk in the App static imports");
   const home = contents.get(homeChunks[0]);
-  assert.ok(home.includes("正在同步"), "Home workspace synchronization state is missing");
   if (expectedWorkspaceUrl) {
     assert.ok(home.includes(JSON.stringify(expectedWorkspaceUrl)) || home.includes(`'${expectedWorkspaceUrl}'`),
       `Home workspace chunk does not contain the configured URL: ${homeChunks[0]}`);
   } else {
-    assert.ok(!/(?:127\.0\.0\.1|localhost):(4454|9011)\b/.test(home),
-      `Unconfigured home workspace contains an active loopback URL: ${homeChunks[0]}`);
+    for (const file of workspaceChunks) {
+      assert.ok(!/(?:127\.0\.0\.1|localhost):(4454|9011)\b/.test(contents.get(file)),
+        `Unconfigured workspace contains an active loopback URL: ${file}`);
+    }
   }
   assert.ok(jsFor(canvas).some(file => contents.get(file).includes("/vendor/3Dmol-min.js")),
     "StructureWorkbenchPage static imports do not contain the 3Dmol loader");

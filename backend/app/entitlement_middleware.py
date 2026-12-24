@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from functools import partial
 import logging
 from threading import Lock
-from time import monotonic
+from time import monotonic, monotonic_ns
 from uuid import uuid4
 
 import anyio
@@ -58,9 +58,20 @@ class EntitlementAccessMiddleware:
         status, response_finished, received = 500, False, False
         operation_id = None
         entered_business = False
+        joined_finish = False
 
         async def call(name, **kwargs):
             return await anyio.to_thread.run_sync(partial(getattr(self.repository, name), **kwargs))
+
+        def terminal_values():
+            return dict(owner_user_id=identity.user_id,module=route.module,request_id=request_id,
+                phase="finished",occurred_at=datetime.now(timezone.utc),http_status=status,
+                outcome="response_finished" if response_finished else "delivery_interrupted",
+                operation_id=operation_id or state.get("usage_operation_id"))
+
+        def observation_failed():
+            scope["app"].state.entitlement_observation_degraded = True
+            logger.error("entitlement_request_terminal_observation_unavailable")
 
         async def reject(code, message, http_status):
             return await JSONResponse({"detail":{"code":code,"message":message}},status_code=http_status,
@@ -85,18 +96,64 @@ class EntitlementAccessMiddleware:
                     headers.append((b"x-usage-request-id",request_id.encode("ascii")))
                     message = {**message,"headers":headers}
             await send(message)
+            # A final workspace check can replace a committed result with
+            # a denial. Record the actual HTTP status without undoing the
+            # operation or losing its ID.
+            if message["type"] == "http.response.start" and state.get("rf_delivery_denied") is True:
+                status = 403
             if message["type"] == "http.response.body" and not message.get("more_body",False):
                 response_finished = True
 
         try:
-            if observed:
-                await call("record_request", owner_user_id=identity.user_id, module=route.module,
-                           request_id=request_id, phase="received", occurred_at=datetime.now(timezone.utc))
-                received = True
-            # This method deliberately works even while success limits are off:
-            # switching collection off must not upgrade a free account.
-            with self.admission_timer("admission_total"):
-                tier = await call("resolve_access_tier", owner_user_id=identity.user_id)
+            stamps = state.get("rf_prepare_stamps")
+            if stamps is not None:
+                from app.services.entitlement_repository import _isolated_billing
+                if not _isolated_billing():
+                    stamps = None
+            if observed and route.module == "predict" and stamps is not None:
+                # Only the disposable gate installs this trace. Keep the two
+                # owner transactions and fresh tier read, but dispatch once.
+                from app.services.entitlement_sync import _run_rf_worker
+                from app.services.entitlement_repository import EntitlementRepository, read_runtime_access_tier
+                from app.postgres_database import runtime_postgres_connection
+                observation = dict(owner_user_id=identity.user_id, module=route.module,
+                    request_id=request_id, phase="received", occurred_at=datetime.now(timezone.utc))
+
+                def observed_rf():
+                    nonlocal received
+                    received = True
+                    stamps["observed_ns"] = monotonic_ns()
+
+                def admit_rf():
+                    # Preserve custom repositories' own tier resolution.
+                    if type(self.repository) is not EntitlementRepository:
+                        self.repository.record_request(**observation)
+                        observed_rf()
+                        with self.admission_timer("admission_total"):
+                            return self.repository.resolve_access_tier(owner_user_id=identity.user_id)
+                    with runtime_postgres_connection(self.repository.dsn) as active:
+                        self.repository.record_request(connection=active, **observation)
+                        active.commit()
+                        observed_rf()
+                        # SET LOCAL expires at COMMIT. Rebind before starting
+                        # any schema checks or reading the current membership.
+                        with self.admission_timer("admission_total"):
+                            active.execute("SELECT set_config('app.user_id', %s, true)", (str(identity.user_id),))
+                            return read_runtime_access_tier(active, owner_user_id=identity.user_id)
+
+                # Even a cancelled request must join the worker before deciding
+                # whether its committed observation needs a terminal record.
+                tier = await _run_rf_worker(admit_rf)
+                stamps["tier_ns"] = monotonic_ns()
+            else:
+                if observed:
+                    await call("record_request", owner_user_id=identity.user_id, module=route.module,
+                               request_id=request_id, phase="received", occurred_at=datetime.now(timezone.utc))
+                    received = True
+                # This method deliberately works even while success limits are off:
+                # switching collection off must not upgrade a free account.
+                with self.admission_timer("admission_total"):
+                    tier = await call("resolve_access_tier", owner_user_id=identity.user_id)
             state["entitlement_tier"] = tier
             private = route_policy(path,method) == "member"
             account_route = path.startswith(("/api/v1/auth/", "/api/v1/usage/"))
@@ -105,6 +162,21 @@ class EntitlementAccessMiddleware:
             if observed and self.policy is not None:
                 if not self.rate.accept(identity.user_id,self.policy["request_rate_per_minute"]):
                     return await reject("usage_request_rate_limited","Too many task requests; wait before retrying.",429)
+            if observed and route.module == "predict" and stamps is not None:
+                # The metering middleware can finish the observation on the
+                # same worker after a complete response. Leave it pending for
+                # the outer finally if that worker never reaches this point.
+                def finish_observation():
+                    nonlocal received
+                    if received and response_finished and status < 400:
+                        received = False
+                        try:
+                            self.repository.record_request(**terminal_values())
+                        except Exception:
+                            observation_failed()
+
+                state["rf_finish_observation"] = finish_observation
+                joined_finish = True
             entered_business = True
             return await self.app(scope,receive,tracked_send)
         except Exception:
@@ -113,14 +185,11 @@ class EntitlementAccessMiddleware:
                 return await reject("usage_entitlements_unavailable","Task admission is unavailable.",503)
             raise
         finally:
+            if joined_finish:
+                state.pop("rf_finish_observation", None)
             if received:
-                values = dict(owner_user_id=identity.user_id,module=route.module,request_id=request_id,
-                    phase="finished",occurred_at=datetime.now(timezone.utc),http_status=status,
-                    outcome="response_finished" if response_finished else "delivery_interrupted",
-                    operation_id=operation_id or state.get("usage_operation_id"))
                 with anyio.CancelScope(shield=True):
                     try:
-                        await call("record_request",**values)
+                        await call("record_request",**terminal_values())
                     except Exception:
-                        scope["app"].state.entitlement_observation_degraded = True
-                        logger.error("entitlement_request_terminal_observation_unavailable")
+                        observation_failed()

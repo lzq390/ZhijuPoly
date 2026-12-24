@@ -2371,6 +2371,53 @@ class ExactBTransitionPolicyTests(unittest.TestCase):
         )
 
 
+class Dev9001CoveragePolicyTests(unittest.TestCase):
+    def test_require_browser_tls_and_real_forest_regressions(self) -> None:
+        failures: list[str] = []
+        policy.validate_dev9001_coverage(CI_TEXT, failures)
+        self.assertEqual(failures, [])
+        for marker in (
+            'DEV9001_DISPOSABLE_CI: "1"',
+            *policy.DEV9001_REQUIRED_CASES,
+            "scripts/tests/test_dev9001_cutover.py",
+            "scripts/tests/test_dev9001_workspace.py",
+            "scripts/tests/test_dev9001_gpu.py",
+            "ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py",
+            "ops/openscience-per-user-dev/dev9001/test_edge.py",
+            "ops/openscience-per-user-dev/dev9001/test_authority_db.py",
+            "ops/openscience-per-user-dev/dev9001/test_runtime_db.py",
+            "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py",
+            "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py",
+            "scripts/tests/dev9001_*.test.mjs",
+            "ops/openscience-per-user-dev/dev9001/*.test.mjs",
+            "grep -Fx '# skipped 0'",
+        ):
+            with self.subTest(marker=marker):
+                failures = []
+                policy.validate_dev9001_coverage(CI_TEXT.replace(marker, "", 1), failures)
+                self.assertTrue(failures)
+
+    def test_report_rejects_missing_skipped_and_failed_cases(self) -> None:
+        step = CI_TEXT.split("      - name: Run dev9001 script regressions", 1)[1]
+        script = step.split('python - "$RUNNER_TEMP/dev9001.xml" <<\'PY\'\n', 1)[1].split("\n          PY\n", 1)[0]
+        script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
+        required = policy.DEV9001_REQUIRED_CASES
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.xml"
+            for outcome in ("ok", "missing", "skipped", "failure", "error"):
+                with self.subTest(outcome=outcome):
+                    names = required[1:] if outcome == "missing" else required
+                    cases = "".join(f'<testcase name="{name}"/>' for name in names)
+                    if outcome not in ("ok", "missing"):
+                        cases += f'<testcase name="other"><{outcome}/></testcase>'
+                    report.write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+                    result = subprocess.run([sys.executable, "-", str(report)], input=script,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, outcome == "ok", result.stderr)
+                    if outcome != "ok":
+                        self.assertIn("Incomplete dev9001 coverage", result.stderr)
+
+
 class OpenScienceAuthorityIntegrationPolicyTests(unittest.TestCase):
     STEP = policy.OPENSCIENCE_AUTHORITY_STEP + "\n"
     SCRIPT = policy.OPENSCIENCE_AUTHORITY_SCRIPT_PATH.read_text(encoding="utf-8")

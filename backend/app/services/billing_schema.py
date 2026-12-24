@@ -8,6 +8,7 @@ from app.services.catalog_queries import catalog_reader
 from task_usage.billing_contract import BILLING_VERSION, BILLING_CHECKSUM
 
 _ROLES = ('nexpoly_api', 'nexpoly_auth', 'nexpoly_service', 'nexpoly_mutable_audit')
+_SCHEMA_SQL = "SELECT oid,nspowner FROM pg_namespace WHERE nspname='billing'"
 _COLUMNS = {
     'accounts': 'owner_user_id legacy_member override_tier created_at updated_at',
     'subscriptions': 'owner_user_id paid_through updated_at',
@@ -50,10 +51,21 @@ def _expression(value):
 def validate_billing_schema(connection, *, pipeline=False):
     with connection.transaction():
         with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT current_setting('search_path') AS value")
-            previous = cursor.fetchone()['value']
-            cursor.execute('SET LOCAL search_path=pg_catalog')
-            result = _validate_billing_schema(connection, pipeline=pipeline)
+            if pipeline:
+                # Keep the old path and the namespace in separate result sets.
+                # PostgreSQL resolves pg_namespace after the ordered SET LOCAL.
+                with connection.cursor(row_factory=dict_row) as namespace:
+                    with connection.pipeline():
+                        cursor.execute("SELECT current_setting('search_path') AS value")
+                        connection.execute('SET LOCAL search_path=pg_catalog')
+                        namespace.execute(_SCHEMA_SQL)
+                    previous = cursor.fetchone()['value']
+                    result = _validate_billing_schema(connection, pipeline=True, schema=namespace.fetchone())
+            else:
+                cursor.execute("SELECT current_setting('search_path') AS value")
+                previous = cursor.fetchone()['value']
+                cursor.execute('SET LOCAL search_path=pg_catalog')
+                result = _validate_billing_schema(connection)
             cursor.execute("SELECT set_config('search_path',%s,true)", (previous,))
             return result
 
@@ -77,29 +89,67 @@ def _table_queries(table, schema):
     }
 
 
-def _validate_billing_schema(connection, *, pipeline=False):
+def _validate_billing_schema(connection, *, pipeline=False, schema=None):
     source = (Path(__file__).resolve().parents[2] / 'migrations/postgres' / (BILLING_VERSION + '.sql')).read_bytes()
     _require(hashlib.sha256(source).hexdigest() == BILLING_CHECKSUM, 'release source checksum')
     functions = dict(re.findall(r'CREATE FUNCTION billing\.(\w+)\(\) RETURNS trigger\s+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,billing AS \$\$(.*?)\$\$;', source.decode(), re.S))
     with connection.cursor(row_factory=dict_row) as c:
-        c.execute("SELECT oid,nspowner FROM pg_namespace WHERE nspname='billing'")
-        schema = c.fetchone()
+        if not pipeline:
+            c.execute(_SCHEMA_SQL)
+            schema = c.fetchone()
         _require(schema is not None, 'missing schema')
-        c.execute("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_namespace n
-            CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
-            LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE n.oid=%s AND a.grantee<>n.nspowner""", (schema['oid'],))
-        _require({(r['rolname'], r['privilege_type'], r['is_grantable']) for r in c}
+        namespace = schema['oid']
+        metadata = catalog_reader(connection, c, {namespace: {
+            'schema_acl': ("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_namespace n
+                CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
+                LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE n.oid=%s AND a.grantee<>n.nspowner""", (namespace,)),
+            'tables': ("""SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity
+                FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')""", (namespace,)),
+            'functions': ("""SELECT p.oid,p.proname,p.pronargs,p.prosecdef,p.proconfig,p.prosrc,p.proowner,l.lanname,
+                p.prorettype='pg_catalog.trigger'::regtype AS returns_trigger FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
+                WHERE p.pronamespace=%s""", (namespace,)),
+        }}, pipeline=pipeline)
+        _require({(r['rolname'], r['privilege_type'], r['is_grantable']) for r in metadata(namespace, 'schema_acl')}
                  == {(r, 'USAGE', False) for r in _ROLES}, 'schema ACL')
-        c.execute("SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')", (schema['oid'],))
-        tables = c.fetchall()
+        tables = metadata(namespace, 'tables')
         _require({r['relname'] for r in tables} == set(_COLUMNS), 'table inventory')
         queries = {t['oid']: _table_queries(t, schema) for t in tables}
+        # Registration checks depend only on the verified namespace and
+        # table inventory. Keep them in the same send as the relation ACLs.
+        # pg_proc, pg_class and pg_namespace can reuse the same numeric OID.
+        queries.setdefault(namespace, {}).update({
+            'defaults': ("""SELECT a.attname,pg_get_expr(d.adbin,d.adrelid) AS value FROM pg_attribute a
+                JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='billing.accounts'::regclass""", None),
+            'registration_triggers': ("""SELECT t.tgname,t.tgtype,t.tgenabled,t.tgnargs,t.tgqual,p.proname,t.tgrelid::regclass::text AS relation
+                FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.pronamespace=%s AND NOT t.tgisinternal""", (namespace,)),
+            'insert_columns': ("""SELECT a.attname FROM pg_attribute a WHERE a.attrelid=(SELECT t.oid FROM pg_class t
+                JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='auth' AND t.relname='users') AND a.attnum>0
+                AND has_column_privilege('nexpoly_auth',a.attrelid,a.attnum,'INSERT')""", None),
+        })
+        acl_sql = """SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            WHERE p.oid=%s AND a.grantee<>p.proowner"""
+        if pipeline:
+            # Preserve physical column order within each relation. The
+            # generic lateral reader only batches unordered queries.
+            for table in tables:
+                del queries[table['oid']]['columns']
+            queries[namespace]['table_columns'] = ("""SELECT attrelid,attname,attnotnull,
+                format_type(atttypid,atttypmod) AS type FROM pg_attribute
+                WHERE attrelid=ANY(%s::oid[]) AND attnum>0 AND NOT attisdropped
+                ORDER BY attrelid,attnum""", ([t['oid'] for t in tables],))
+            for function in metadata(namespace, 'functions'):
+                oid = function['oid']
+                queries.setdefault(oid, {})['function_acl'] = (acl_sql, (oid,))
         rows = catalog_reader(connection, c, queries, pipeline=pipeline)
+        if pipeline:
+            by_table = {t['oid']: [] for t in tables}
+            for column in rows(namespace, 'table_columns'):
+                by_table[column['attrelid']].append(column)
         for table in tables:
             name, oid = table['relname'], table['oid']
             _require(table['relkind'] == 'r' and table['relrowsecurity'] and table['relforcerowsecurity'], name + ' forced RLS')
             _require(not rows(oid, 'ownership'), name + ' runtime ownership')
-            columns = rows(oid, 'columns')
+            columns = by_table[oid] if pipeline else rows(oid, 'columns')
             _require([r['attname'] for r in columns] == _COLUMNS[name].split(), name + ' columns')
             _require({r['attname'] for r in columns if not r['attnotnull']} == _NULLABLE[name], name + ' nullable columns')
             for column in columns:
@@ -134,32 +184,23 @@ def _validate_billing_schema(connection, *, pipeline=False):
                 _require(row['polcmd'] == command and row['roles'] == roles and row['polpermissive']
                          and _expression(row['using_expr']) == _expression(using)
                          and _expression(row['check_expr']) == _expression(check), name + ' ' + key)
-        c.execute("""SELECT a.attname,pg_get_expr(d.adbin,d.adrelid) AS value FROM pg_attribute a
-            JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='billing.accounts'::regclass""")
-        defaults = {r['attname']: r['value'] for r in c}
+        defaults = {r['attname']: r['value'] for r in rows(namespace, 'defaults')}
         _require(defaults == {'legacy_member': 'false', 'created_at': 'clock_timestamp()', 'updated_at': 'clock_timestamp()'}, 'free registration defaults')
-        c.execute("""SELECT p.oid,p.proname,p.pronargs,p.prosecdef,p.proconfig,p.prosrc,p.proowner,l.lanname,
-            p.prorettype='pg_catalog.trigger'::regtype AS returns_trigger FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
-            WHERE p.pronamespace=%s""", (schema['oid'],))
-        actual = c.fetchall()
+        actual = metadata(namespace, 'functions')
         _require({r['proname'] for r in actual} == set(functions) == {'initialize_account', 'reject_event_mutation'}, 'functions')
+        acl = rows if pipeline else catalog_reader(connection, c, {
+            f['oid']: {'function_acl': (acl_sql, (f['oid'],))} for f in actual}, pipeline=False)
         for row in actual:
             _require(row['pronargs'] == 0 and not row['prosecdef'] and row['lanname'] == 'plpgsql' and row['returns_trigger']
                      and row['prosrc'].strip() == functions[row['proname']].strip()
                      and [s.replace(' ', '') for s in row['proconfig'] or []] == ['search_path=pg_catalog,billing'], row['proname'] + ' invoker body')
-            c.execute("""SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-                WHERE p.oid=%s AND a.grantee<>p.proowner""", (row['oid'],))
-            _require(c.fetchone() is None, row['proname'] + ' function ACL')
-        c.execute("""SELECT t.tgname,t.tgtype,t.tgenabled,t.tgnargs,t.tgqual,p.proname,t.tgrelid::regclass::text AS relation
-            FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.pronamespace=%s AND NOT t.tgisinternal""", (schema['oid'],))
-        triggers = c.fetchall()
+            _require(not acl(row['oid'], 'function_acl'), row['proname'] + ' function ACL')
+        triggers = rows(namespace, 'registration_triggers')
         expected = {('billing_initialize_account', 5, 'initialize_account', 'auth.users'),
                     ('billing_events_immutable', 27, 'reject_event_mutation', 'billing.payment_events'),
                     ('billing_events_no_truncate', 34, 'reject_event_mutation', 'billing.payment_events')}
         _require({(r['tgname'], r['tgtype'], r['proname'], r['relation']) for r in triggers} == expected
                  and all(r['tgenabled'] == 'O' and r['tgnargs'] == 0 and r['tgqual'] is None for r in triggers), 'registration/event triggers')
-        c.execute("""SELECT a.attname FROM pg_attribute a WHERE a.attrelid=(SELECT t.oid FROM pg_class t
-            JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='auth' AND t.relname='users') AND a.attnum>0
-            AND has_column_privilege('nexpoly_auth',a.attrelid,a.attnum,'INSERT')""")
-        _require({r['attname'] for r in c} == {'user_id', 'username', 'password_hash', 'must_change_password'}, 'registration INSERT columns')
+        _require({r['attname'] for r in rows(namespace, 'insert_columns')}
+                 == {'user_id', 'username', 'password_hash', 'must_change_password'}, 'registration INSERT columns')
     return {'version': BILLING_VERSION, 'validated': True}

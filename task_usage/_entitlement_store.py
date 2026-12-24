@@ -351,14 +351,22 @@ def record_request(connection,*,owner_user_id,module,request_id,phase,occurred_a
     if outcome is not None and (not isinstance(outcome,str) or not _OUTCOME.fullmatch(outcome)): raise ValueError("Invalid request outcome")
     if operation_id is not None:
         operation_id=_owner(operation_id)
-        operation=get(connection,owner_user_id=owner,operation_id=operation_id)
+        # A terminal observation needs ownership and module, not a second
+        # copy of the retained result and its potentially large JSON payload.
+        operation=_one(connection,"SELECT module FROM usage_entitlements.operations WHERE owner_user_id=%s AND operation_id=%s",(owner,operation_id))
         if operation is None or operation["module"]!=module: raise EntitlementConflict("Request operation is not owned",code="operation_not_found")
     values=dict(owner_user_id=owner,request_id=request_id,phase=phase,module=module,operation_id=operation_id,
         http_status=http_status,outcome=outcome,occurred_at=at)
     inserted=_one(connection,"""INSERT INTO usage_entitlements.request_observations
         (owner_user_id,request_id,phase,module,operation_id,http_status,outcome,occurred_at)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_user_id,request_id,phase) DO NOTHING RETURNING request_id""",tuple(values.values()))
-    row=_one(connection,"SELECT * FROM usage_entitlements.request_observations WHERE owner_user_id=%s AND request_id=%s AND phase=%s",(owner,request_id,phase))
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(owner_user_id,request_id,phase) DO NOTHING RETURNING *""",tuple(values.values()))
+    # A conflict may have waited for another commit. Read that row in a new
+    # statement, never from the INSERT snapshot. Check every field either way.
+    row=inserted
+    if row is None:
+        row=_one(connection,"SELECT * FROM usage_entitlements.request_observations WHERE owner_user_id=%s AND request_id=%s AND phase=%s",(owner,request_id,phase))
+        if row is None:
+            raise EntitlementConflict("Request observation is unavailable",code="request_observation_conflict")
     for key,value in values.items():
         observed=str(row[key]) if isinstance(row[key],UUID) else row[key]
         if observed!=value: raise EntitlementConflict("Conflicting request observation",code="request_observation_conflict")

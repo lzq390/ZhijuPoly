@@ -423,7 +423,9 @@ export class StructureWorkspace {
         this.publish({
           ...snapshot, dirty: false,
           ...(this.state.notice === autosaveNotice ? { notice: null } : {}),
-          ...(this.state.draft === source && !this.state.draftError ? { draft: smiles } : {})
+          // Whitespace around the previous SMILES is not a competing text edit.
+          // Advance it with the drawing before any navigation flush can replay the old structure.
+          ...(this.state.draft.trim() === source && !this.state.draftError ? { draft: smiles } : {})
         });
         return { status: "saved" };
       }
@@ -550,9 +552,23 @@ export class StructureWorkspace {
   };
 
   restoreDocument = async (document: StructureDocument, signal?: AbortSignal, smilesOnly = false) => {
+    const result = await this.replaceDocument({ smiles: document.smiles, ket: smilesOnly ? null : document.ket }, signal);
+    this.markRecorded({ ...document, ...result.snapshot });
+  };
+
+  replaceForAssistant(document: Pick<StructureSnapshot, "smiles" | "ket">, revision: number, signal: AbortSignal) {
+    return this.replaceDocument(document, signal, revision);
+  }
+
+  private async replaceDocument(document: Pick<StructureSnapshot, "smiles" | "ket">, signal?: AbortSignal, expectedRevision?: number) {
     if (this.documentOperation || this.mutationDepth) throw new Error("画板正在更新，请稍后重试。");
     const current = this.guard();
     const check = () => { if (!current() || signal?.aborted) throw stale(); };
+    const checkBasis = () => {
+      if (expectedRevision !== undefined && (this.state.revision !== expectedRevision || this.state.dirty ||
+          this.state.draftError || this.state.draft !== this.state.smiles)) throw stale();
+    };
+    checkBasis();
     const token = Symbol("restore-document");
     this.documentOperation = token;
     this.publish({ documentBusy: true });
@@ -565,25 +581,35 @@ export class StructureWorkspace {
       if (saved.status !== "saved") throw new Error(saved.message || "无法备份当前画板，未替换结构。");
       const editor = this.getEditor(token);
       if (!editor) throw new Error("请等待画板就绪后载入结构。");
+      checkBasis();
+      if (expectedRevision !== undefined && (!this.lastGoodFaithful || !this.state.ket)) {
+        throw new Error("画板与当前结构尚未完全同步，请重新同步后再试。");
+      }
       backup = { ...this.state };
       finish = this.beginMutation(token);
-      await editor.setMolecule(smilesOnly ? document.smiles : document.ket);
+      await editor.setMolecule(document.ket ?? document.smiles);
       check();
       await editor.settle();
       check();
       const [rawSmiles, ketSource] = await Promise.all([editor.getSmiles(), editor.getKet()]);
       check();
       const ket = JSON.parse(ketSource);
-      if (!rawSmiles.trim() || !ketHasAtoms(ket)) throw new Error("记录未能完整载入画板。");
-      const [actual, expected] = await bounded(Promise.all([this.standardize(rawSmiles), this.standardize(document.smiles)]), 8000, signal ?? this.operations.signal);
-      check();
-      if (!actual || actual !== expected) throw new Error("画板与记录结构不一致，已保留原画板。");
+      if (expectedRevision !== undefined && !document.smiles && document.ket !== null) {
+        if (!emptyKet(JSON.parse(document.ket)) || !emptyKet(ket) || !["", "{}"].includes(rawSmiles.trim())) {
+          throw new Error("原始空画板未能完整恢复。");
+        }
+      } else {
+        if (!rawSmiles.trim() || !ketHasAtoms(ket)) throw new Error("结构未能完整载入画板。");
+        const [actual, expected] = await bounded(Promise.all([this.standardize(rawSmiles), this.standardize(document.smiles)]), 8000, signal ?? this.operations.signal);
+        check();
+        if (!actual || actual !== expected) throw new Error("画板与目标结构不一致，已保留原画板。");
+      }
       const snapshot = { smiles: document.smiles, ket: JSON.stringify(cleanKet(ket)), revision: this.state.revision + 1 };
       ++this.externalRevision;
       this.lastGood = snapshot;
       this.lastGoodFaithful = true;
       this.publish({ ...snapshot, draft: snapshot.smiles, draftError: null, dirty: false, notice: null });
-      this.markRecorded({ ...document, ...snapshot });
+      return { previous: { smiles: backup.smiles, ket: backup.ket }, snapshot };
     } catch (error) {
       // Retire uncancellable writes; never let them repaint after rollback.
       if (current() && backup) {

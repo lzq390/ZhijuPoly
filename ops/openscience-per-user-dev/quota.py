@@ -57,7 +57,7 @@ def _identity(binding):
     keys = ("environment", "user_id", "workspace", "uid")
     result = {key: binding.get(key) for key in keys}
     pilot = result["environment"] == "dev-m1" and result["user_id"] in ("test-user-a", "test-user-b")
-    candidate = (result["environment"] == "deploy-m6" and isinstance(result["user_id"], str)
+    candidate = (result["environment"] in ("deploy-m6", "dev-9001") and isinstance(result["user_id"], str)
                  and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", result["user_id"]))
     if (not (pilot or candidate)
             or not isinstance(result["workspace"], str) or not re.fullmatch("[0-9a-f]{32}", result["workspace"])

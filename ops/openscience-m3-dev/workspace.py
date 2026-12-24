@@ -164,8 +164,13 @@ def model_settings(fixture=None, model_id="qwen2.5-7b", queued_model=False):
 
 
 def prepare(root, registry, adapters=False, m4=False, verify_retries=False, model_id="qwen2.5-7b", queued_model=False, cache_public=False,
-            fresh_session_list=False):
-    image = json.loads((registry / "registry.json").read_text())["image"]
+            fresh_session_list=False, *, dev9001_titles=False):
+    state = json.loads((registry / "registry.json").read_text())
+    image = state["image"]
+    if dev9001_titles and (image != IMAGE or state.get("format") != 7
+                           or state.get("dev9001", {}).get("environment") != "dev-9001"
+                           or model_id != "qwen2.5-7b-instruct" or not m4 or not queued_model or verify_retries):
+        raise ValueError("Expected the pinned dev-9001 queued Instruct assistant")
     reviewed_image(image)
     root.mkdir()
     cid = subprocess.check_output(
@@ -195,7 +200,7 @@ def prepare(root, registry, adapters=False, m4=False, verify_retries=False, mode
             patch_action_trace = runpy.run_path(str(HERE / "action_trace.py"))["patch_source"]
             shutil.copyfile(HERE / "action-trace.mjs", root / "action-trace.mjs")
         if m4:
-            if queued_model and model_id == "deepseek-v4-flash-agent":
+            if queued_model and (model_id == "deepseek-v4-flash-agent" or dev9001_titles):
                 sources["summary"] = MESSAGE_SUMMARY
             sources.update(
                 processor=(

@@ -47,6 +47,37 @@ async function mounted(smiles = "CC", standardize?: (smiles: string) => Promise<
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("shared structure documents", () => {
+  it("restores the full KET after an assistant replacement and leaves the candidate unrecorded", async () => {
+    const { workspace, lease, edit } = await mounted();
+    edit("CC", 18, "original position and label");
+    await workspace.saveSnapshot();
+    const original = workspace.getSnapshot();
+    const signal = new AbortController().signal;
+    const candidate = await workspace.replaceForAssistant({ smiles: "CO", ket: null }, original.revision, signal);
+    expect(workspace.hasUnrecordedChanges()).toBe(true);
+    expect(candidate.previous.ket).toEqual(original.ket);
+    await workspace.replaceForAssistant(candidate.previous, candidate.snapshot.revision, signal);
+    expect(workspace.getSnapshot()).toMatchObject({ smiles: "CC", ket: original.ket });
+    lease.dispose();
+  });
+
+  it("rejects changed revisions and pending drafts and can undo onto an empty editor", async () => {
+    const { workspace, lease, editor } = await mounted("");
+    const initial = workspace.getSnapshot();
+    const next = { smiles: "CCO", ket: null };
+    const signal = new AbortController().signal;
+    const applied = await workspace.replaceForAssistant(next, initial.revision, signal);
+    const writes = vi.mocked(editor.setMolecule).mock.calls.length;
+    await expect(workspace.replaceForAssistant(next, initial.revision, signal)).rejects.toMatchObject({ name: "AbortError" });
+    workspace.setDraft("CC(");
+    await expect(workspace.replaceForAssistant(applied.previous, applied.snapshot.revision, signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.mocked(editor.setMolecule)).toHaveBeenCalledTimes(writes);
+    workspace.setDraft(next.smiles);
+    await workspace.replaceForAssistant(applied.previous, applied.snapshot.revision, signal);
+    expect(workspace.getSnapshot()).toMatchObject({ ket: initial.ket, smiles: "", dirty: false });
+    lease.dispose();
+  });
+
   it("clears a failed autosave notice only after a later snapshot succeeds", async () => {
     vi.useFakeTimers();
     const { workspace, editor, edit, lease } = await mounted();

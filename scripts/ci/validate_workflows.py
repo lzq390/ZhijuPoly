@@ -195,6 +195,7 @@ OPENSCIENCE_AUTHORITY_SCRIPT_MARKERS = (
     "test_one_time_ticket_and_device_specific_revocation",
     "test_real_login_delegation_scope_replay_expiration_and_logout",
     'for outcome in ("skipped", "failure", "error"):',
+    'authority env DEV9001_DISPOSABLE_CI=1 "$PYTHON" scripts/ci/verify_dev9001_authority.py',
 )
 PINNED_ACTION = re.compile(
     r"^\s*-?\s*uses:\s*[^\s@]+@([0-9a-f]{40})(?:\s*#.*)?$"
@@ -1778,6 +1779,68 @@ def validate_openscience_authority_integration(
             )
     if "|| true" in script_text or "pytest.skip" in script_text:
         failures.append("OpenScience M2/M3 authority integration cannot ignore failures or skips")
+
+
+DEV9001_REQUIRED_CASES = (
+    "test_closed_and_rollback",
+    "test_closed_cutover_and_rollback_never_overlap_writers",
+    "test_closed_handover_never_restarts_the_database",
+    "test_closes_all_and_is_idempotent",
+    "test_control_commit_retries_without_repeating_write",
+    "test_cpu_is_explicit_and_rejects_old_layout_digest_and_runtime_drift",
+    "test_eight_spawned_forests_and_reuse_after_cancel",
+    "test_export_reuses_inode_and_publishes_only_verified_image",
+    "test_native_development_auth_checks_context_csrf_and_revocation",
+    "test_native_gpu1_admissions_cannot_schedule_gpu0_or_mask_other_claims",
+    "test_real_process_hard_limit_in_disposable_child",
+    "test_restore_only_plain_bounded_tree",
+    "test_rollback_legacy_session",
+    "test_routing_and_forwarded_headers",
+)
+
+
+def validate_dev9001_coverage(ci_text: str, failures: list[str]) -> None:
+    """Keep the opt-in RF case, real Unix TLS edge and browser harness in CI."""
+    for job, name, condition, markers in (
+        ("backend-tests", "Run dev9001 script regressions with locked Python", ["matrix.shard == 0"], (
+            'DEV9001_DISPOSABLE_CI: "1"',
+            'python -m pytest -rs --assert=plain --tb=short --junitxml="$RUNNER_TEMP/dev9001.xml"',
+            "scripts/tests/test_dev9001_mixed_probe.py",
+            "ops/openscience-per-user-dev/dev9001/test_authority_db.py",
+            "ops/openscience-per-user-dev/dev9001/test_runtime_db.py",
+            "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py",
+            "PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py",
+            "ops/openscience-per-user-dev/dev9001/test_edge.py",
+            "scripts/tests/test_dev9001_cutover.py",
+            "scripts/tests/test_dev9001_workspace.py",
+            "scripts/tests/test_dev9001_gpu.py",
+            "ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py",
+            *DEV9001_REQUIRED_CASES,
+            '("skipped", "failure", "error")',
+            "if missing or failed:",
+        )),
+        ("frontend", "Run dev9001 browser harness tests", [], (
+            "node --test --test-concurrency=1 --test-reporter=tap scripts/tests/dev9001_*.test.mjs",
+            "grep -Fx '# skipped 0'",
+            "grep -Fx '# todo 0'",
+        )),
+    ):
+        body = workflow_job_body(ci_text, job, failures)
+        steps = [s for s in workflow_step_blocks(body or "") if s.startswith(f"      - name: {name}\n")]
+        if len(steps) != 1:
+            failures.append(f"{job} must run {name} exactly once")
+            continue
+        step = steps[0]
+        if (re.findall(r"(?m)^        if: (.*)$", step) != condition
+                or "set -euo pipefail" not in step
+                or any(term in step for term in ("continue-on-error:", "|| true", "working-directory:"))):
+            failures.append(f"{job} must run the full dev9001 step from the repository root")
+        for marker in markers:
+            if step.count(marker) != 1:
+                failures.append(f"{job} must retain dev9001 coverage: {marker}")
+    overlay = workflow_job_body(ci_text, "openscience-overlay", failures)
+    if (overlay or "").count("ops/openscience-per-user-dev/dev9001/*.test.mjs") != 1:
+        failures.append("openscience-overlay must run dev9001 router tests")
 
 
 def validate_polymer_md_script_tests(ci_text: str, failures: list[str]) -> None:
@@ -3468,6 +3531,7 @@ def main() -> int:
     else:
         openscience_authority_script = OPENSCIENCE_AUTHORITY_SCRIPT_PATH.read_text(encoding="utf-8")
     validate_openscience_authority_integration(ci_text, openscience_authority_script, failures)
+    validate_dev9001_coverage(ci_text, failures)
     validate_gpu_session_compose_policy(ci_text, failures)
     validate_exact_b_job(ci_text, failures)
     validate_isolation_image_smoke(ci_text, failures)

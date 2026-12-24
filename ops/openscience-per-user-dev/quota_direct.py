@@ -83,6 +83,8 @@ def observed(endpoint, binding):
     validate_endpoint(endpoint, binding)
     role = endpoint["role"]
     reply = pilot_module("candidate_direct_guard").request(endpoint["socket"], endpoint["claim"], "inspect", role)
+    if binding.get("environment") == "dev-9001" and reply.get("watchdog_active") is not True:
+        raise ValueError("The dev-9001 watchdog is unavailable")
     if (reply["errors"] or reply["deployment"] != endpoint["deployment"]
             or reply["registry_sha256"] != endpoint["registry_sha256"] or set(reply["workspaces"]) != {role}):
         raise ValueError("Direct guard did not attest this registry and workspace")
@@ -206,10 +208,23 @@ def register(registry, manifest_file):
     manifest = json.loads(nfs.private_content(manifest_file))
     deployment, registry_hash = nfs.ownership(registry)
     owners = registry.data["candidate_owners"]
+    profile = registry.data.get("dev9001")
     if (manifest["format"] != 1 or set(manifest["workspaces"]) != set(owners)
             or manifest["deployment"] != deployment or manifest["registry_sha256"] != registry_hash):
         raise ValueError("Expected the direct guard manifest for this registry and all registered owners")
+    if profile:
+        dev = pilot_module("dev9001_registry")
+        dev.check_media(registry.root, profile, {
+            owner["environment"] + "/" + owner["user_id"]: dict(manifest["workspaces"][role], role=role,
+                                                                 socket=manifest["socket"])
+            for role, owner in owners.items()})
+        if manifest["host_media"]["filesystem_uuid"] != profile["backing_uuid"]:
+            raise ValueError("Direct manifest does not match the 9001 backing disk")
     reply = pilot_module("candidate_direct_guard").request(manifest["socket"], manifest["claim"], "inspect")
+    if profile and (reply.get("watchdog_active") is not True or reply["space"]["filesystem_uuid"] != profile["backing_uuid"]
+                    or reply["space"]["filesystem_type"] != "ext4" or manifest["host_media"]["filesystem_type"] != "ext4"
+                    or any(row["device"] != manifest["host_media"]["device"] for row in reply["workspaces"].values())):
+        raise ValueError("Incorrect 9001 backing disk or inactive watchdog")
     if (reply["errors"] or set(reply["workspaces"]) != set(owners) or reply["deployment"] != deployment
             or reply["registry_sha256"] != registry_hash):
         raise ValueError("Direct guard did not attest the complete registered roster")
@@ -228,7 +243,7 @@ def register(registry, manifest_file):
         pin = dict(environment=owner["environment"], user_id=owner["user_id"], uid=owner["uid"],
                    workspace=owner["workspace"], filesystem_uuid=source["filesystem_uuid"],
                    mount=str(Path(source["source"]).parent), generation=generation)
-        validate_quota_binding(pin, local=False)
+        validate_quota_binding(pin, local=False, direct_9001=bool(profile))
         if source["volume_label"] != pilot_module("quota").volume_label(pin, "src"):
             raise ValueError("Direct ext4 owner label differs from its registered account")
         endpoint = {k: source[k] for k in PIN_FIELDS}

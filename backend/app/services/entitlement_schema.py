@@ -53,18 +53,32 @@ def validate_entitlement_schema(connection, *, pipeline=False):
  with connection.cursor(row_factory=dict_row) as c:
   c.execute("SELECT oid,nspowner FROM pg_namespace WHERE nspname='usage_entitlements'")
   schema=c.fetchone();_require(schema is not None,'entitlement schema missing')
-  c.execute("""SELECT r.rolname,has_schema_privilege(r.oid,'usage_entitlements','USAGE') AS can_use,
+  namespace=schema['oid']
+  metadata=catalog_reader(connection,c,{namespace:{
+   'roles': ("""SELECT r.rolname,has_schema_privilege(r.oid,'usage_entitlements','USAGE') AS can_use,
     has_schema_privilege(r.oid,'usage_entitlements','CREATE') AS can_create,
-    pg_has_role(r.oid,%s,'MEMBER') AS owns_schema FROM pg_roles r WHERE r.rolname=ANY(%s)""",(schema['nspowner'],list(_ROLES)))
-  roles=c.fetchall()
-  _require(len(roles)==3 and all(r['can_use'] and not r['can_create'] and not r['owns_schema'] for r in roles),'entitlement schema authority')
-  c.execute("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_namespace n
+    pg_has_role(r.oid,%s,'MEMBER') AS owns_schema FROM pg_roles r WHERE r.rolname=ANY(%s)""",(schema['nspowner'],list(_ROLES))),
+   'schema_acl': ("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_namespace n
     CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
-    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE n.oid=%s AND a.grantee<>n.nspowner""",(schema['oid'],))
-  _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in c}=={(r,'USAGE',False) for r in _ROLES},'entitlement exact schema ACL')
-  c.execute("SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')",(schema['oid'],))
-  tables=c.fetchall();_require({r['relname'] for r in tables}==set(_ACL),'entitlement relations')
+    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE n.oid=%s AND a.grantee<>n.nspowner""",(namespace,)),
+   'tables': ("SELECT oid,relname,relowner,relkind,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace=%s AND relkind IN ('r','p','v','m','f')",(namespace,)),
+   'functions': ("""SELECT p.oid,p.proname,p.pronargs,p.prosecdef,p.proconfig,p.prosrc,p.proowner,
+    l.lanname,p.prorettype='pg_catalog.trigger'::regtype AS returns_trigger
+    FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.pronamespace=%s""",(namespace,)),
+  }},pipeline=pipeline)
+  roles=metadata(namespace,'roles')
+  _require(len(roles)==3 and all(r['can_use'] and not r['can_create'] and not r['owns_schema'] for r in roles),'entitlement schema authority')
+  _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in metadata(namespace,'schema_acl')}=={(r,'USAGE',False) for r in _ROLES},'entitlement exact schema ACL')
+  tables=metadata(namespace,'tables');_require({r['relname'] for r in tables}==set(_ACL),'entitlement relations')
   queries={t['oid']:_table_queries(t) for t in tables}
+  acl_sql="""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_proc p
+    CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE p.oid=%s AND a.grantee<>p.proowner"""
+  if pipeline:
+   # Function inventory arrived with the table inventory. Collect their
+   # separate ACLs in the same batch even if a catalog OID is shared.
+   for f in metadata(namespace,'functions'):
+    queries.setdefault(f['oid'],{})['function_acl']=(acl_sql,(f['oid'],))
   rows=catalog_reader(connection,c,queries,pipeline=pipeline)
   for table in tables:
    name,oid=table['relname'],table['oid']
@@ -86,16 +100,11 @@ def validate_entitlement_schema(connection, *, pipeline=False):
    for t in triggers:
     _require((t['proname'],t['tgtype'])==_TRIGGERS[name].get(t['tgname']) and t['nspname']=='usage_entitlements'
       and t['tgenabled']=='O' and t['tgnargs']==0 and t['tgqual'] is None,name+' '+t['tgname'])
-  c.execute("""SELECT p.oid,p.proname,p.pronargs,p.prosecdef,p.proconfig,p.prosrc,p.proowner,
-    l.lanname,p.prorettype='pg_catalog.trigger'::regtype AS returns_trigger
-    FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.pronamespace=%s""",(schema['oid'],))
-  actual=c.fetchall();_require(len(actual)==len(functions) and {r['proname'] for r in actual}==set(functions),'entitlement functions')
+  actual=metadata(namespace,'functions');_require(len(actual)==len(functions) and {r['proname'] for r in actual}==set(functions),'entitlement functions')
+  acl=rows if pipeline else catalog_reader(connection,c,{f['oid']:{'function_acl':(acl_sql,(f['oid'],))} for f in actual},pipeline=False)
   for f in actual:
    _require(f['pronargs']==0 and not f['prosecdef'] and f['lanname']=='plpgsql' and f['returns_trigger']
      and f['prosrc'].strip()==functions[f['proname']].strip()
      and [s.replace(' ','') for s in f['proconfig'] or []]==['search_path=pg_catalog,usage_entitlements'],f['proname']+' invoker/body')
-   c.execute("""SELECT r.rolname,a.privilege_type,a.is_grantable FROM pg_proc p
-    CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-    LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE p.oid=%s AND a.grantee<>p.proowner""",(f['oid'],))
-   _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in c}=={(r,'EXECUTE',False) for r in ('nexpoly_api','nexpoly_service')},f['proname']+' exact ACL')
+   _require({(r['rolname'],r['privilege_type'],r['is_grantable']) for r in acl(f['oid'],'function_acl')}=={(r,'EXECUTE',False) for r in ('nexpoly_api','nexpoly_service')},f['proname']+' exact ACL')
  return {'version':VERSION,'validated':True,'relations':['usage_entitlements.'+n for n in sorted(_ACL)]}

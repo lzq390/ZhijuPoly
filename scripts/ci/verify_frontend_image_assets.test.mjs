@@ -10,6 +10,7 @@ const BOOTSTRAP = "src/mountApp.tsx";
 const APP = "src/App.tsx";
 const CANVAS = "src/components/StructureWorkbenchPage.tsx";
 const HOME = 'const title="智聚万物智能体工作台",status="正在同步";';
+const PRIVATE_FRAME = 'const title="智聚万物智能体工作台",status="正在同步项目…";';
 
 function fixture(t, { workspaceUrl = "", sharedHome = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "frontend-image-assets-"));
@@ -56,6 +57,30 @@ test("accepts App loaded lazily after the authentication bootstrap", t => {
 test("finds configured home in a shared static chunk", t => {
   const f = fixture(t, { workspaceUrl: WORKSPACE_URL, sharedHome: true });
   assert.equal(verifyFrontendImageAssets(f.root, WORKSPACE_URL).home, "assets/home.js");
+});
+
+test("distinguishes the home from a static private frame sharing its title", t => {
+  const f = fixture(t, { workspaceUrl: WORKSPACE_URL, sharedHome: true });
+  f.write("assets/app.js", PRIVATE_FRAME);
+  assert.equal(verifyFrontendImageAssets(f.root, WORKSPACE_URL).home, f.home);
+  assert.equal(verifyFrontendImageAssets(f.root).home, f.home);
+  f.write("assets/app.js", `${PRIVATE_FRAME}const url="http://localhost:4454/";`);
+  assert.throws(() => verifyFrontendImageAssets(f.root), /active loopback/);
+});
+
+test("a matching URL in the private frame cannot satisfy the home check", t => {
+  const f = fixture(t, { workspaceUrl: "https://wrong.example/", sharedHome: true });
+  f.write("assets/app.js", `${PRIVATE_FRAME}const url=${JSON.stringify(WORKSPACE_URL)};`);
+  assert.throws(() => verifyFrontendImageAssets(f.root, WORKSPACE_URL), /configured URL/);
+});
+
+test("requires exactly one home with the full synchronization state", t => {
+  const f = fixture(t, { sharedHome: true });
+  f.write("assets/app.js", HOME);
+  assert.throws(() => verifyFrontendImageAssets(f.root), /Expected one home/);
+  f.write("assets/app.js", PRIVATE_FRAME);
+  f.write(f.home, PRIVATE_FRAME);
+  assert.throws(() => verifyFrontendImageAssets(f.root), /Expected one home/);
 });
 
 test("correct URL in an unrelated lazy page cannot hide wrong home configuration", t => {

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
+
+from .openscience_dev9001 import add_preload_hint, authentication_peer
+
 
 def _account_response(request, session, token=None):
     response = request.app.state.auth.response(session, token)
@@ -24,6 +28,7 @@ def _account_response(request, session, token=None):
         response["capabilities"] = capabilities(tier == "member" and not session["must_change_password"],
                                                 acceptance=acceptance, owner_id=str(session["user_id"]))
     response["account_type"] = tier
+    add_preload_hint(request, session, response["capabilities"])
     return response
 
 
@@ -70,8 +75,13 @@ def session(request: Request):
 async def login(body: LoginBody, request: Request, response: Response):
     auth = request.app.state.auth
     isolated_origin = _isolated_login_origin(request, auth)
-    session, token = await run_in_threadpool(auth.login,body.username,body.password,
-        request.client.host if request.client else 'unknown', isolated_origin=isolated_origin)
+    # Bound simultaneous password checks before they take a shared API
+    # thread. The isolated portal installs this limiter on its own app.
+    peer = authentication_peer(request, auth.settings)
+    limiter = getattr(request.app.state, "login_limiter", None)
+    async with limiter if limiter is not None else nullcontext():
+        session, token = await run_in_threadpool(auth.login, body.username, body.password,
+                                                 peer, isolated_origin=isolated_origin)
     response.set_cookie(auth.settings.cookie_name,token,max_age=session['session_max_age'],
                         secure=auth.settings.cookie_secure,httponly=True,samesite='lax',path='/')
     return await run_in_threadpool(_account_response, request, session, token)
@@ -88,7 +98,7 @@ async def register(body: LoginBody, request: Request, response: Response):
     if auth.settings.isolated_ab_session_policy is not None:
         raise HTTPException(403, '隔离验收入口不提供自助注册。')
     session, token = await run_in_threadpool(auth.register, body.username, body.password,
-                                            request.client.host if request.client else 'unknown')
+                                            authentication_peer(request, auth.settings))
     response.set_cookie(auth.settings.cookie_name, token, max_age=session['session_max_age'],
                         secure=auth.settings.cookie_secure, httponly=True, samesite='lax', path='/')
     return await run_in_threadpool(_account_response, request, session, token)

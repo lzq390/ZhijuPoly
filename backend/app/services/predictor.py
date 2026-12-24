@@ -146,6 +146,33 @@ def load_model(property_name: str, model_dir: Path | None = None):
         return model
 
 
+def _ipc_pair(mol) -> tuple[float, float]:
+    """RDKit 2023.09.1 AvgIpc and Ipc share the unweighted graph polynomial."""
+    from rdkit.Chem import GraphDescriptors as graph
+
+    distances = getattr(mol, "_adjMat", None)
+    if distances is None:
+        distances = Chem.GetDistanceMatrix(mol, 0)
+        mol._adjMat = distances
+    coefficients = abs(graph.Graphs.CharacteristicPolynomial(mol, np.equal(distances, 1)))
+    average = graph.entropy.InfoEntropy(coefficients)
+    # Preserve RDKit's summation order, including rounding on long chains.
+    return float(average), float(sum(coefficients) * average)
+
+
+def _native_estate_prefix() -> bool:
+    if not rf.isolated_nine_profile():
+        return False
+    from rdkit import rdBase
+    from rdkit.Chem.EState import EState
+
+    return (rdBase.rdkitVersion == "2023.09.1" and len(DESCRIPTOR_FUNCS) == 210
+            and DESCRIPTOR_FUNCS[0] is EState.MaxAbsEStateIndex
+            and DESCRIPTOR_FUNCS[1] is EState.MaxEStateIndex
+            and DESCRIPTOR_FUNCS[2] is EState.MinAbsEStateIndex
+            and DESCRIPTOR_FUNCS[3] is EState.MinEStateIndex)
+
+
 def smiles_to_features(smiles: str) -> np.ndarray:
     value = smiles.strip()
     if not value:
@@ -156,16 +183,43 @@ def smiles_to_features(smiles: str) -> np.ndarray:
         raise InvalidSmilesError(f"invalid smiles: {smiles}")
 
     descriptor_values: list[float] = []
-    for descriptor_func in DESCRIPTOR_FUNCS:
+    pair = None
+    reuse = os.getenv("RF_PREDICTION_REUSE_IPC_POLYNOMIAL") == "1"
+    share_indices = reuse and _native_estate_prefix()
+    for index, descriptor_func in enumerate(DESCRIPTOR_FUNCS):
+        # The first native descriptor computes atom indices on this fresh
+        # molecule. Its three immediate neighbours use the same indices.
+        # Keep RDKit's reductions, descriptor order and independent fallback.
+        if share_indices and 0 < index < 4:
+            try:
+                descriptor_values.append(float(descriptor_func(mol, force=False)))
+                continue
+            except Exception:
+                share_indices = False
+        if reuse and index == 26:
+            from rdkit import rdBase
+            from rdkit.Chem import GraphDescriptors as graph
+
+            if (rdBase.rdkitVersion == "2023.09.1" and len(DESCRIPTOR_FUNCS) == 210
+                    and descriptor_func is graph.AvgIpc and DESCRIPTOR_FUNCS[42] is graph.Ipc):
+                try:
+                    pair = _ipc_pair(mol)
+                except Exception:
+                    # Keep the original independent per-descriptor error handling.
+                    pass
+        if pair is not None and index in (26, 42):
+            descriptor_values.append(pair[0 if index == 26 else 1])
+            continue
         try:
             descriptor_values.append(float(descriptor_func(mol)))
         except Exception:
+            share_indices = False
             descriptor_values.append(float("nan"))
 
     return _normalize_feature_vector(descriptor_values)
 
 
-def _predict_single_row(model, features: np.ndarray) -> float:
+def _predict_single_row(model, features: np.ndarray, *, progress=None) -> float:
     """Avoid building a joblib batch per property on the resident numeric process."""
     from sklearn.ensemble import RandomForestRegressor
     from sklearn.tree import DecisionTreeRegressor
@@ -176,20 +230,35 @@ def _predict_single_row(model, features: np.ndarray) -> float:
             or np.max(np.abs(features)) > FEATURE_CLIP_ABS
             or not all(type(t) is DecisionTreeRegressor and t.n_features_in_ == DESCRIPTOR_COUNT
                        and t.n_outputs_ == 1 for t in model.estimators_)):
+        if progress is not None:
+            raise ValueError("Tree progress requires a supported single-row forest")
         return float(model.predict(features)[0])
     # The public forest predictor also validates once and passes float32 to
     # every tree. Preserve serial float64 accumulation order, including ties.
     row = np.ascontiguousarray(features, dtype=np.float32)
     total = 0.0
+    if progress is not None:
+        progress.start(len(model.estimators_))
+    # For the pinned sklearn release a single-output DecisionTreeRegressor
+    # delegates to Tree.predict and selects column zero. Avoid the repeated
+    # Python estimator checks for this already validated dense one-row input.
+    from sklearn import __version__ as sklearn_version
+    direct = sklearn_version == "1.8.0" and os.getenv("RF_PREDICTION_TREE_KERNEL") == "1"
     for tree in model.estimators_:
-        total += float(tree.predict(row, check_input=False)[0])
+        total += float(tree.tree_.predict(row)[0, 0] if direct else tree.predict(row, check_input=False)[0])
+        if progress is not None:
+            progress.after_tree()
     return total / len(model.estimators_)
 
 
-def _predict_property(property_name: str, features: np.ndarray, model_dir: Path) -> tuple[float, int]:
+def _predict_property(property_name: str, features: np.ndarray, model_dir: Path, *, progress=None) -> tuple[float, int]:
     model = load_model(property_name, model_dir)
+    if progress is not None:
+        if os.getenv("RF_PREDICTION_SINGLE_ROW") != "1":
+            raise ValueError("Tree progress requires single-row execution")
+        progress.ready()
     started = monotonic_ns()
-    value = (_predict_single_row(model, features) if os.getenv("RF_PREDICTION_SINGLE_ROW") == "1"
+    value = (_predict_single_row(model, features, progress=progress) if os.getenv("RF_PREDICTION_SINGLE_ROW") == "1"
              else float(model.predict(features)[0]))
     return value, (monotonic_ns() - started) // 1_000_000
 
@@ -201,7 +270,8 @@ def _compute(pool, ticket, fn, *args, renew=None):
 
     # Only the numerical call holds a CPU permit. The owner ticket is still
     # live across waits, independent metering transactions and all nine calls.
-    permits = rf.prediction_queue.compute_slots
+    queue = rf.prediction_queue
+    permits = queue.compute_slots
     before = monotonic_ns()
     if renew is None:
         permits.acquire()
@@ -209,7 +279,7 @@ def _compute(pool, ticket, fn, *args, renew=None):
         # If first start had to wait, release the wake-up permit before
         # rechecking this login and membership. No DB work holds a CPU slot.
         from fastapi import HTTPException
-        deadline = before + rf.prediction_queue.timeout * 1e9
+        deadline = before + queue.timeout * 1e9
         while True:
             # A slow recheck can exhaust the deadline even if a permit is
             # now free. Check the time before every attempt to start.
@@ -233,15 +303,19 @@ def _compute(pool, ticket, fn, *args, renew=None):
         with admission("cpu"):
             # The next owner's own checks may overlap this feature call.
             # Never hand off on a wake-up permit or on a forest call.
-            if renew is not None and rf.prediction_queue.early_handoff:
-                rf.prediction_queue.handoff(ticket)
-            return pool.call(fn, *args)
+            if renew is not None and queue.early_handoff:
+                queue.handoff(ticket)
+            result = pool.call(fn, *args)
     finally:
         elapsed = (monotonic_ns() - started) / 1e6
         ticket.timings.compute_slot_ms += elapsed
         if renew is not None:
             ticket.timings.feature_slot_ms = elapsed
         permits.release()
+    # Only completed work reaches this point. A temporary permit returned
+    # before reauthorization above must not advance the admission FIFO.
+    queue.numeric_call_finished()
+    return result
 
 
 def _predict_unbounded(smiles: str, properties: list[str], model_dir: Path | None = None, *,

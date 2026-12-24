@@ -1,4 +1,5 @@
-import { requestServiceAccess } from "../auth/guestAccess";
+import { getWorkbenchCanvasState } from "./structure-workbench/workbenchSuggestions";
+import { useWorkbenchAssistantAdapter } from "../hooks/useWorkbenchAssistantAdapter";
 import { BrowsingRecordingControls } from "./browsing-recording/BrowsingRecording";
 import type { StructureSyncResult } from "../structure/workspace";
 import { ModulePageHeader } from "./ModulePageHeader";
@@ -34,6 +35,7 @@ export type StructureCanvasOwnerHandle = {
 export type StructureWorkbenchHandle = StructureCanvasOwnerHandle;
 
 type StructureWorkbenchPageProps = {
+  active?: boolean;
   structure: StructureWorkspaceContext;
   onOpenModule: (moduleId: StructureWorkbenchModuleId) => void;
 };
@@ -41,13 +43,9 @@ type StructureWorkbenchPageProps = {
 export const StructureWorkbenchPage = forwardRef<
   StructureWorkbenchHandle,
   StructureWorkbenchPageProps
->(function StructureWorkbenchPage({ structure, onOpenModule }, forwardedRef) {
+>(function StructureWorkbenchPage({ active = true, structure, onOpenModule }, forwardedRef) {
   const [openPanel, setOpenPanel] = useState<StructureUtilityPanel>(null);
-  const [selectedModuleName, setSelectedModuleName] = useState("尚未选择任务");
   const [openingModuleId, setOpeningModuleId] = useState<StructureWorkbenchModuleId | null>(null);
-  const [assistantInput, setAssistantInput] = useState("");
-  const [assistantNotice, setAssistantNotice] = useState<string | null>(null);
-
   const [hasActivated3D, setHasActivated3D] = useState(false);
 
   const modulePanelRef = useRef<HTMLElement | null>(null);
@@ -56,11 +54,18 @@ export const StructureWorkbenchPage = forwardRef<
   const assistantButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreFocusFrameRef = useRef<number | null>(null);
 
-  const handleStructureChanged = useCallback(() => setAssistantNotice(null), []);
+  const handleStructureChanged = useCallback(() => {}, []);
   const canvas = useTgStructureCanvas({
     structure,
     onStructureChanged: handleStructureChanged
   });
+
+  const navigate = useCallback((id: StructureWorkbenchModuleId) => {
+    setOpenPanel(null);
+    onOpenModule(id);
+  }, [onOpenModule]);
+  const assistantAdapter = useWorkbenchAssistantAdapter(active, canvas, structure.workspace, navigate);
+  useEffect(() => { if (!active) setOpenPanel(null); }, [active]);
 
   const operationBusy = canvas.isBusy || Boolean(openingModuleId);
 
@@ -166,9 +171,8 @@ export const StructureWorkbenchPage = forwardRef<
     if (changed && activating) setHasActivated3D(true);
   }
 
-  async function openExternalModule(id: StructureWorkbenchModuleId, shortName: string) {
+  async function openExternalModule(id: StructureWorkbenchModuleId) {
     if (openingModuleId) return;
-    setSelectedModuleName(shortName);
     // This destination imports only after App commits its guarded navigation.
     if (id === "monomerRetrosynthesis") {
       closePanel(false);
@@ -184,11 +188,6 @@ export const StructureWorkbenchPage = forwardRef<
     }
     closePanel(false);
     onOpenModule(id);
-  }
-
-  function updateAssistantInput(value: string) {
-    setAssistantInput(value);
-    setAssistantNotice(null);
   }
 
   return (
@@ -237,23 +236,11 @@ export const StructureWorkbenchPage = forwardRef<
               modulePanelRef={modulePanelRef}
               assistantPanelRef={assistantPanelRef}
               openingModuleId={openingModuleId}
-              selectedModuleName={selectedModuleName}
-              structureSmiles={structure.smiles}
-              assistantInput={assistantInput}
-              assistantNotice={assistantNotice}
+              active={active}
+              canvasState={getWorkbenchCanvasState(canvas, structure.workspace.getSnapshot())}
+              assistantAdapter={assistantAdapter}
               onClose={closePanel}
-              onOpenExternal={(id, name) => void openExternalModule(id, name)}
-              onAssistantInputChange={updateAssistantInput}
-              onAssistantNew={() => {
-                setAssistantInput("");
-                setAssistantNotice(null);
-              }}
-              onAssistantSend={() => {
-                if (!requestServiceAccess()) return;
-                if (assistantInput.trim()) {
-                  setAssistantNotice("AI 对话接口尚未接入，本次内容未发送。");
-                }
-              }}
+              onOpenExternal={id => void openExternalModule(id)}
             />
           </main>
         </div>

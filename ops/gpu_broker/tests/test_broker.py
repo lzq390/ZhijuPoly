@@ -9363,6 +9363,7 @@ def test_systemd_claim_inventory_reads_environment_files_and_live_process(
     environment_file.write_text(
         f"CUDA_VISIBLE_DEVICES={gpu1}\n", encoding="utf-8"
     )
+    environment_file.chmod(0o600)
 
     def run(command, **_kwargs):
         if "list-units" in command and "--user" in command:
@@ -9428,8 +9429,10 @@ def test_systemd_claim_inventory_reads_repeated_and_prefixed_optional_files(
     control_group = "/user.slice/user-1001.slice/nexpoly-worker.service"
     unrelated = tmp_path / "unrelated.env"
     unrelated.write_text("LANG=C\n", encoding="utf-8")
+    unrelated.chmod(0o600)
     worker = tmp_path / "worker.env"
     worker.write_text(f"CUDA_VISIBLE_DEVICES={gpu1}\n", encoding="utf-8")
+    worker.chmod(0o600)
     missing = tmp_path / "missing.env"
     declaration = (
         "Id=nexpoly-worker.service\n"
@@ -9601,6 +9604,7 @@ def test_systemd_environment_file_rejects_path_replacement_while_read(
     environment_file = tmp_path / "worker.env"
     displaced = tmp_path / "worker.original.env"
     environment_file.write_text("CUDA_VISIBLE_DEVICES=none\n", encoding="utf-8")
+    environment_file.chmod(0o600)
     real_pread = os.pread
 
     def replace_after_read(descriptor: int, size: int, offset: int) -> bytes:

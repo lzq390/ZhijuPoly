@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Switch only the pinned, closed dev-9001 stack. Default is a read-only inspection."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dev9001_release as r
+from dev9001_host import BACK, CLOSED, NEW_API, NEW_WORKER, Host, SERVICES, private_dir
+from dev9001_release import require, scope
+
+OLD = set(scope.TARGETS)
+NEW = {CLOSED, NEW_API, NEW_WORKER}
+ROLLBACK = {BACK, scope.API, scope.BATCH}
+ACTIONS = {
+    "drain-old": ("original", "old-draining"),
+    "freeze-old": ("old-draining", "old-off"),
+    "deploy": ("old-off", "new-held"),
+    "resume-new": ("new-held", "new-live"),
+    "drain-new": ("new-live", "new-draining"),
+    "freeze-new": ("new-draining", "new-off"),
+    "L2": ("new-off", "rollback-held"),
+    "resume-old": ("rollback-held", "rollback-live"),
+    "drain-rollback": ("rollback-live", "rollback-draining"),
+}
+START = {"deploy": (NEW_API, NEW_WORKER, CLOSED), "L2": (scope.API, scope.BATCH, BACK)}
+STOP = {"freeze-old": (scope.FRONTEND, scope.BATCH, scope.API), "freeze-new": (CLOSED, NEW_WORKER, NEW_API)}
+REDRAIN = {"drain-new": ("new-held", "resume-new"), "drain-rollback": ("rollback-held", "resume-old")}
+
+
+def validate(inventory, package):
+    r.fields(inventory, {"scope", "protected", "dev_root", "database_oid", "control_sha256", "ca_sha256",
+                         "package_sha256", "actor", "api_mounts", "candidates", "worker_login"})
+    base, ticket = inventory["scope"], package["release"]
+    r.fields(inventory["protected"], {"9000", "9011"})
+    r.fields(inventory["candidates"], SERVICES)
+    r.fields(base["targets"], OLD)
+    r.fields(base["dependencies"], {scope.DB})
+    require(re.fullmatch("[a-z_][a-z0-9_]{0,62}", inventory["worker_login"])
+            and inventory["worker_login"] not in ("postgres", "nexpoly_dev", "m2_admin")
+            and type(inventory["database_oid"]) is int and 0 < inventory["database_oid"] < 2**32
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", inventory["actor"]), "Control identity")
+    for pin in (*inventory["protected"].values(), inventory["control_sha256"], inventory["ca_sha256"],
+                inventory["package_sha256"]):
+        r.digest(pin)
+    require(package["environment"] == ticket["environment"] == r.ENV and package["default"] == CLOSED
+            and package["gpu_granted"] is False and package["activation_permitted"] is False
+            and base["mode"] == ticket["mode"] == "cpu" and base["project"] == scope.PROJECT
+            and ticket["scope_sha256"] == scope.digest(base)
+            and package["old"]["targets"] == {k: v["id"] for k, v in base["targets"].items()}
+            and package["old"]["observe_only"] == {scope.DB: base["dependencies"][scope.DB]["id"]}
+            and package["old"]["network_id"] == base["network_id"], "Package does not match the CPU site")
+    ids = [*package["old"]["targets"].values(), *package["old"]["observe_only"].values(),
+           *inventory["candidates"].values()]
+    require(len(set(map(r.digest, ids))) == 8, "Reused target")
+
+
+def running(rows, *, parking=False, rollback=False):
+    require(set(rows) == OLD | NEW | {BACK}, "Incomplete inventory")
+    result = {}
+    for role, row in rows.items():
+        require(row["status"] in ("created", "exited", "running"), "Unstable service")
+        if row["status"] == "running":
+            require(row["health"] == "healthy" or (role in (BACK, CLOSED) and row["health"] is None)
+                    or (parking and role in (CLOSED, NEW_WORKER))
+                    or (rollback and role in (BACK, scope.BATCH)),
+                    "Service not healthy")
+            result[role] = row["started"]
+    require(len(result.keys() & {scope.API, NEW_API}) <= 1
+            and len(result.keys() & {scope.BATCH, NEW_WORKER}) <= 1
+            and len(result.keys() & {scope.FRONTEND, CLOSED, BACK}) <= 1, "Overlapping owners")
+    return result
+
+
+def authorize(approval, action, state, receipt_pin, inventory_pin):
+    r.fields(approval, ("action", "state_sha256", "inventory_sha256", "receipt_sha256", "expires"))
+    require(action in ACTIONS and approval["action"] == action
+            and approval["state_sha256"] == scope.digest(state)
+            and approval["inventory_sha256"] == inventory_pin
+            and approval["receipt_sha256"] == receipt_pin
+            and (action in START) == (receipt_pin is not None), "Wrong transition authorization")
+    check_time(approval)
+
+
+def check_time(approval):
+    require(type(approval["expires"]) is int and time.time() < approval["expires"] <= time.time() + 900,
+            "Approval expired or too long")
+
+
+def save(path, state):
+    # Only the complete prior or next checkpoint can survive a crash.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(json.dumps(state, sort_keys=True).encode())
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def initial(host, inventory_pin):
+    live = running(host.containers())
+    require(live == {k: v["started"] for k, v in host.base["targets"].items()}, "Wrong initial state")
+    return {"inventory_sha256": inventory_pin, "phase": "original", "running": live, "pending": None,
+            "drain": None, "history": []}
+
+
+def owned(status, host, expected, *, idle=True):
+    require(status["active_jobs_schema_version"] == 5, "Unexpected status schema")
+    count = r.validated_active_total(status, set())
+    drain = status["drain"]
+    require(drain["enabled"] is True and drain["activated_by"] == host.inventory["actor"]
+            and drain["release_sha"] == host.release["revision"] and drain["activated_at"] and drain["updated_at"]
+            and (expected is None or drain == expected) and (not idle or count == 0), "Drain or work changed")
+    return drain
+
+
+def handover(action, host, state, receipt):
+    handoff = r.handover(action, host.package, host.inventory["package_sha256"], receipt)
+    require(receipt["actor"] == host.inventory["actor"]
+            and scope.digest(receipt["status"]) == state["status_sha256"], "Unrelated drain receipt")
+    kind = "B0" if action == "deploy" else "B1"
+    require(state["frozen_us"] <= receipt[kind]["cutoff"] <= time.time_ns() // 1000, "Wrong backup epoch")
+    if action == "L2":
+        require(state["B0"] == scope.digest(receipt["B0"])
+                and handoff["legacy_socket_check_sha256"] == scope.digest(host.bridge),
+                "Unrelated B0 or adapter")
+
+
+def execute(host, state, action, approval, receipt, receipt_pin, persist):
+    before, after = ACTIONS[action]
+    # A healthy new API may be parked under its original drain, even if the
+    # portal failed smoke checks. It must still produce B1 before L2.
+    pending = (state["pending"] or {}).get("action")
+    park = action == "freeze-new" and state["phase"] in ("new-held", "old-off") and (
+        pending in ("deploy", "freeze-new") or (pending is None and state["phase"] == "new-held"))
+    attempt = {"action": action, "receipt_sha256": receipt_pin}
+    interrupted = action in REDRAIN and REDRAIN[action] == (state["phase"], pending)
+    require((state["phase"] == before and state["pending"] in (None, attempt)) or park or interrupted,
+            "Unexpected phase or pending action")
+    host.preflight(state["phase"] == "original")
+    actor = host.inventory["actor"]
+    if action in START:
+        handover(action, host, state, receipt)
+        if action == "deploy":
+            state["B0"] = scope.digest(receipt["B0"])
+
+    def observe():
+        rows = host.containers()
+        # A failed worker/edge may already have exited. A different start
+        # time or a missing API still blocks all recovery operations.
+        if action in REDRAIN:
+            for role in ((CLOSED, NEW_WORKER) if action == "drain-new" else (BACK, scope.BATCH)):
+                if rows[role]["status"] == "exited" and role in state["running"]:
+                    require(rows[role]["started"] == state["running"][role], "Unrelated exit")
+                    del state["running"][role]
+        return running(rows, parking=action in ("drain-new", "freeze-new"),
+                       rollback=action == "drain-rollback")
+
+    def check():
+        require(observe() == state["running"], "Startup generation or service set changed")
+        r.disk.admit(data_bytes=0)
+        check_time(approval)
+
+    def change(role, start):
+        check()
+        host.fence(state["drain"], closed=action != "freeze-old")
+        if role in (scope.BATCH, NEW_WORKER) and start:
+            host.worker_stopped()
+        state["changing"] = {"role": role, "start": start}
+        persist(state)
+        host.change(role, start)
+        current = observe()
+        wanted = dict(state["running"])
+        if start:
+            wanted[role] = current[role]
+        else:
+            del wanted[role]
+        require(current == wanted, "Unconfirmed container transition")
+        state["running"] = current
+        del state["changing"]
+        persist(state)
+
+    if step := state.get("changing"):
+        # A client timeout is not proof of failure. Accept only the exact
+        # checkpoint or the single intended transition, never another restart.
+        role = step["role"]
+        require(state["pending"] == attempt or (park and pending == "deploy" and step["start"]
+                and role in (CLOSED, NEW_WORKER)), "Finish the pending step first")
+        actual = observe()
+        expected = dict(state["running"])
+        if step["start"]:
+            if role in actual:
+                expected[role] = actual[role]
+        elif role not in actual:
+            del expected[role]
+        require(actual == expected, "Other service changed")
+        host.fence(state["drain"], closed=action != "freeze-old")
+        state["running"] = actual
+        del state["changing"]
+        persist(state)
+    if park and pending == "deploy":
+        require(NEW_API in state["running"], "Missing status authority")
+    check()
+    if interrupted:
+        # Resume may have committed before the worker lost its heartbeat.
+        # Persist the new pending action and its starting row together. A
+        # restart must never mistake the resume COMMIT for a drain COMMIT.
+        txn = state.pop("transaction", None)
+        live = host.current_drain()
+        if live == state["drain"] and (not txn or txn["before"] == live):
+            state["transaction"] = {"before": live, "after": live}
+        else:
+            require(txn and state["drain"] == txn["before"] and live == txn["after"]
+                    and live["enabled"] is False, "Unrelated write resumption")
+            state.update(drain=None, opened=live)
+        state["history"].append({"interrupted": pending, "row_sha256": scope.digest(live)})
+        state["phase"] = before
+    state["pending"] = attempt
+    persist(state)
+
+    def checkpoint(old, new):
+        if action in REDRAIN:
+            require(old == state["opened"], "Write control changed before re-drain")
+        state["transaction"] = {"before": old, "after": new}
+        persist(state)
+        check_time(approval)
+
+    committed = False
+    if txn := state.get("transaction"):
+        current = host.current_drain()
+        require(current in (txn["before"], txn["after"]), "Unknown control transaction")
+        committed = current == txn["after"]
+    if action.startswith("drain-"):
+        api = NEW_API if action == "drain-new" else scope.API
+        if not committed:
+            status = host.status(api)
+            require(status["active_jobs_schema_version"] == 5 and status["drain"]["enabled"] is False,
+                    "Existing maintenance")
+            r.validated_active_total(status, set())
+            if action in REDRAIN:
+                require(status["drain"] == state["opened"], "Unexpected open epoch")
+            check()
+            host.fence(None, action="drain", actor=actor, checkpoint=checkpoint)
+        state["drain"] = owned(host.status(api), host, state["transaction"]["after"], idle=False)
+        state.pop("opened", None)
+    elif action in STOP:
+        edge, worker, api = STOP[action]
+        require((api in state["running"] or (not state["running"] and "status_sha256" in state))
+                and state["running"].keys() <= set(STOP[action]),
+                "Missing API or unexpected writer")
+        for role in (edge, worker, api):
+            if role in state["running"]:
+                status = host.status(api)
+                owned(status, host, state["drain"])
+                if role == api:
+                    host.worker_stopped()
+                    state["status"] = status
+                    state["status_sha256"] = scope.digest(status)
+                change(role, False)
+        state["frozen_us"] = time.time_ns() // 1000
+    elif action in START:
+        api, worker, edge = START[action]
+        require(state["running"].keys() <= set(START[action]), "Unexpected writer")
+        for role in (api, worker, edge):
+            if role not in state["running"]:
+                if role != api:
+                    owned(host.status(api), host, state["drain"])
+                if role == edge:
+                    host.worker_ready(worker)
+                if role == BACK:
+                    check()
+                    host.fence(state["drain"], closed=True)
+                    host.bridge_up(start=not state.get("bridge"))
+                    state["bridge"] = scope.digest(host.bridge)
+                    persist(state)
+                change(role, True)
+        host.smoke(edge)
+        owned(host.status(api), host, state["drain"])
+    else:
+        api, worker, edge = START["deploy" if action == "resume-new" else "L2"]
+        require(state["running"].keys() == {api, worker, edge}, "Incomplete release")
+        host.smoke(edge)
+        if not committed:
+            owned(host.status(api), host, state["drain"])
+            check()
+            host.fence(state["drain"], action="resume", closed=True, checkpoint=checkpoint)
+        state["drain"] = None
+        require(host.status(api)["drain"] == state["transaction"]["after"]
+                and state["transaction"]["after"]["enabled"] is False, "Unconfirmed write resumption")
+        state["opened"] = state["transaction"]["after"]
+        host.worker_ready(worker, resumed=True)
+    check()
+    host.fence(state["drain"], closed=after not in ("old-draining", "old-off"))
+    state.pop("transaction", None)
+    state["history"].append({**attempt, "at_us": time.time_ns() // 1000, "approval": scope.digest(approval)})
+    state.update(phase=after, pending=None)
+    persist(state)
+
+
+def lock_path():
+    runtime = Path(f"/run/user/{os.getuid()}")
+    private_dir(runtime)
+    return runtime / "nexpoly-dev9001-cutover.lock"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--inventory-sha256", required=True)
+    parser.add_argument("--apply", choices=tuple(ACTIONS))
+    parser.add_argument("--approval-sha256")
+    args = parser.parse_args(argv)
+    root = args.directory
+    try:
+        os.umask(0o077)
+        require(bool(args.apply) == bool(args.approval_sha256), "Explicit action and approval required")
+        private_dir(root)
+        inv = r.document(root / "inventory.json", args.inventory_sha256)
+        package = r.document(root / "package.json", inv["package_sha256"])
+        validate(inv, package)
+        host = Host(root, inv, package)
+        path = root / "state.json"
+        with os.fdopen(os.open(lock_path(), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            state = (json.loads(r.runtime._private(path, 65536), object_pairs_hook=r.unique)
+                     if os.path.lexists(path) else initial(host, args.inventory_sha256))
+            require(state["inventory_sha256"] == args.inventory_sha256, "Wrong inventory")
+            if args.apply:
+                approval = r.document(root / "approval.json", args.approval_sha256)
+                pin = approval["receipt_sha256"]
+                authorize(approval, args.apply, state, pin, args.inventory_sha256)
+                receipt = r.document(root / (args.apply + ".json"), pin) if pin else None
+                execute(host, state, args.apply, approval, receipt, pin, lambda s: save(path, s))
+            else:
+                host.preflight(state["phase"] == "original")
+                if state["pending"]:
+                    print(json.dumps({"pending": state["pending"], "state_sha256": scope.digest(state),
+                                      "writes_blocked": host.current_drain()["enabled"],
+                                      "requires_reconciliation": True}, sort_keys=True))
+                    return 1
+                require(running(host.containers()) == state["running"], "State drift")
+                host.fence(state["drain"], closed=state["phase"] not in ("original", "old-draining", "old-off"))
+            print(json.dumps({"phase": state["phase"], "pending": state["pending"],
+                              "state_sha256": scope.digest(state), "applied": args.apply,
+                              "legacy_socket_check_sha256": scope.digest(host.bridge)}, sort_keys=True))
+        return 0
+    except Exception:
+        # SQL, Docker stderr, environment values and the receipt may be sensitive.
+        print("9001 transition unconfirmed. Check the checkpoint, drain and service identities. "
+              "Do not assume traffic resumed or any step was undone.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

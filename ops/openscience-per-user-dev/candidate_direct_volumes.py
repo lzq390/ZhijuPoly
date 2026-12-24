@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import stat
@@ -28,16 +29,70 @@ def device(number):
     return f"{os.major(number)}:{os.minor(number)}"
 
 
+def fresh_9001(root, registry, data):
+    # A first enrollment has no existing native_claim or disk_watermark.
+    # Reserve the exact target before creating any files. A partial preparation
+    # stays closed for inspection and must never silently allocate a second set.
+    import dev9001_registry as dev
+    dev.check_registry(data, registry)
+    if data["format"] != 6 or root.exists() or root.is_symlink():
+        raise ValueError("Expected an unbound registry and a new 9001 media directory")
+    profile = data["dev9001"]
+    policy = dev.watermark(profile)
+    parent = root.parent.stat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o022
+            or not re.fullmatch(r"/[\w./-]+", str(root), re.ASCII)
+            or len(os.fsencode(root / "rpc/guard.sock")) > 107):
+        raise ValueError("Expected a short canonical development storage parent owned by the operator")
+    check_backing(root, registry, data, parent, policy)
+    owners = profile["owners"]
+    dev.create_exclusive(registry / "dev9001-source.json", dev.source_record(root, profile))
+    return dict(deployment=profile["deployment"], registry_sha256=hashlib.sha256(os.fsencode(registry)).hexdigest(),
+                filesystem_uuids={role: owner["filesystem_uuid"] for role, owner in owners.items()}), policy
+
+
+def check_backing(root, registry, data, parent, policy):
+    profile = data["dev9001"]
+    node = (Path("/dev/disk/by-uuid") / policy["filesystem_uuid"]).stat()
+    types = {line.split(" - ", 1)[1].split()[0] for line in Path("/proc/self/mountinfo").read_text().splitlines()
+             if line.split()[2] == device(parent.st_dev)}
+    if (not stat.S_ISBLK(node.st_mode) or parent.st_dev != node.st_rdev or types != {"ext4"}
+            or registry.stat().st_dev == parent.st_dev):
+        raise ValueError("Expected the dedicated 9001 ext4 backing disk, separate from the registry")
+    owners = profile["owners"]
+    free = os.statvfs(root.parent)
+    reserve = max(policy["recover_bytes"], data["capacity"]["volume_free_floor_mib"] * 1024**2)
+    if free.f_bavail * free.f_frsize < reserve + len(owners) * 3 * 1024**3:
+        raise ValueError("Insufficient space for all 9001 volumes and the recovery floor")
+    sys.path.insert(0, str(OPS.parents[1] / "scripts"))
+    import openscience_per_user_dev as manager
+    manager.check_candidate_headroom(profile["max_active"], manager.validated_capacity(data["capacity"]),
+                                     [free.f_bavail * free.f_frsize // 1024**2], [device(parent.st_dev)])
+
+
 def prepare(root, registry):
     if root != root.resolve() or registry != registry.resolve():
         raise ValueError("Expected canonical absolute paths")
+    data = json.loads((registry / "registry.json").read_bytes())
+    if "dev9001" in data:
+        import dev9001_registry as dev
+        if stat.S_IMODE(registry.stat().st_mode) != 0o700 or registry.stat().st_uid != os.getuid():
+            raise ValueError("Expected a private 9001 registry")
+        with (registry / "supervisor.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            data = dev.read(registry / "registry.json")
+            claim, policy = fresh_9001(root, registry, data)
+            return _prepare(root, registry, data, claim, policy)
+    if any(row.get("environment") == "dev-9001" for row in data["candidate_owners"].values()):
+        raise ValueError("Missing 9001 storage plan")
+    return _prepare(root, registry, data, data["native_claim"], data["disk_watermark"])
+
+
+def _prepare(root, registry, data, claim, policy):
     root.mkdir(mode=0o700)  # never format or clean an existing staging directory
     for name in ("admin", "rpc", "published", "images"):
         (root / name).mkdir(mode=0o700)
-    data = json.loads((registry / "registry.json").read_bytes())
-    claim = data["native_claim"]
     owners = data["candidate_owners"]
-    policy = data["disk_watermark"]
     image_device = (root / "images").stat().st_dev
     node = (Path("/dev/disk/by-uuid") / policy["filesystem_uuid"]).stat()
     if (not stat.S_ISBLK(node.st_mode) or node.st_rdev != image_device
@@ -51,7 +106,8 @@ def prepare(root, registry):
         if len(role) != 1 or role not in "abcdefghijklmnopqrstu":
             raise ValueError("Invalid candidate role")
         file = root / "images" / (role + ".ext4")
-        fs_uuid, label = str(uuid4()), quota.volume_label(identity, "src")
+        fs_uuid = claim["filesystem_uuids"][role] if "dev9001" in data else str(uuid4())
+        label = quota.volume_label(identity, "src")
         with file.open("xb") as image:
             image.truncate(3 * 1024**3)
         run("mkfs.ext4", "-q", "-m", "0", "-O", "quota", "-E", "quotatype=usrquota:grpquota",

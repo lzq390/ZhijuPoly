@@ -32,9 +32,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from scripts.dev_gpu_cohort import CohortError, DevGpuCohort, private_json as cohort_private_json
 from scripts.gpu1_audit import query_gpu1_inventory, query_gpu1_compute_processes
+from ops.gpu_broker.server import DEV9001_M4_CLAIM_ENV, parse_dev9001_m4_claim
 
 COHORT: DevGpuCohort | None = None
 COHORT_ACTIVE_SESSION_ID: str | None = None
+DEV9001_M4_CLAIM: str | None = None
 RUNTIME_ROOT = REPO_ROOT / ".runtime"
 SESSION_ROOT = RUNTIME_ROOT / "gpu-session"
 RUNS_ROOT = SESSION_ROOT / "runs"
@@ -349,6 +351,15 @@ def _private_directory(path: Path, *, create: bool) -> None:
         raise DevGpuSessionError(f"session directory is not owner-private: {path}")
 
 
+def _gpu1_docker_claims() -> tuple:
+    from ops.gpu_broker.server import query_docker_gpu_claims
+
+    options = {"dev9001_m4_claim": DEV9001_M4_CLAIM} if DEV9001_M4_CLAIM else {}
+    return tuple(
+        claim for claim in query_docker_gpu_claims(**options) if GPU_UUID in claim.gpu_uuids
+    )
+
+
 def collect_target_snapshot(*, system_configuration_factory=None) -> TargetSnapshot:
     """Collect the native GPU1 inventory with an explicit verified factory."""
 
@@ -357,7 +368,6 @@ def collect_target_snapshot(*, system_configuration_factory=None) -> TargetSnaps
 
     from ops.gpu_broker.server import (
         EXPECTED_GPU_UUIDS,
-        query_docker_gpu_claims,
         query_systemd_gpu_claims,
     )
 
@@ -375,14 +385,11 @@ def collect_target_snapshot(*, system_configuration_factory=None) -> TargetSnaps
         systemd_options = {'system_configuration_factory': system_configuration_factory}
     elif COHORT is not None:
         systemd_options = COHORT.systemd_configuration_options()
-    docker_claims = tuple(
-        claim for claim in query_docker_gpu_claims() if GPU_UUID in claim.gpu_uuids
-    )
+    docker_claims = _gpu1_docker_claims()
     systemd_claims = tuple(
         claim
         for claim in query_systemd_gpu_claims(
             compute_processes=processes,
-            compute_process_query=query_gpu1_compute_processes,
             compute_process_identities={
                 pid: (
                     declarer.process_start_ticks,
@@ -3043,6 +3050,7 @@ class SessionController:
             ),
             "dft_stabilized": self.dft_stabilized,
             "updated_at": datetime.now(timezone.utc).isoformat(),
+            **({"dev9001_m4_claim": DEV9001_M4_CLAIM} if DEV9001_M4_CLAIM else {}),
             **({"direct_start": True} if self.direct_start else {}),
             **({"cohort_config": str(self.cohort.path), "cohort_sha256": self.cohort.sha256,
                 "cohort_device": self.cohort.device, "cohort_inode": self.cohort.inode}
@@ -3201,6 +3209,8 @@ class SessionController:
             "XDG_RUNTIME_DIR": runtime_directory,
         }
         environment.update(extra)
+        if DEV9001_M4_CLAIM:
+            environment[DEV9001_M4_CLAIM_ENV] = DEV9001_M4_CLAIM
         if self.cohort is not None:
             for key in ("NEXPOLY_DEV_GPU_COHORT_CONFIG", "NEXPOLY_DEV_GPU_COHORT_SHA256",
                         "NEXPOLY_DEV_GPU_COHORT_DEVICE", "NEXPOLY_DEV_GPU_COHORT_INODE"):
@@ -4003,7 +4013,6 @@ class SessionController:
         from ops.gpu_broker.server import (
             EXPECTED_GPU_UUIDS,
             process_is_exact_dft_residency_descendant,
-            query_docker_gpu_claims,
         )
 
         if (
@@ -4046,11 +4055,7 @@ class SessionController:
         compute_before_declarers = capture_compute_process_declarers(
             compute_before
         )
-        docker_before = tuple(
-            claim
-            for claim in query_docker_gpu_claims()
-            if GPU_UUID in claim.gpu_uuids
-        )
+        docker_before = _gpu1_docker_claims()
         clients_before = frozenset(
             client.client_pid for client in mps_before.clients
         )
@@ -4070,11 +4075,7 @@ class SessionController:
         compute_after_declarers = capture_compute_process_declarers(
             compute_after
         )
-        docker_after = tuple(
-            claim
-            for claim in query_docker_gpu_claims()
-            if GPU_UUID in claim.gpu_uuids
-        )
+        docker_after = _gpu1_docker_claims()
         mps_after = self._mps_authority_for_audit(client)
         authorized_after = mps_after.server_pids
         clients_after = frozenset(
@@ -4570,7 +4571,6 @@ class SessionController:
                 from ops.gpu_broker.server import (
                     SystemdMembershipChanged,
                     SystemdProcessDisappeared,
-                    query_docker_gpu_claims,
                     query_systemd_gpu_claims,
                 )
 
@@ -4582,11 +4582,7 @@ class SessionController:
                     capture_compute_process_declarers(unsealed_compute)
                 )
                 try:
-                    trailing_docker = tuple(
-                        claim
-                        for claim in query_docker_gpu_claims()
-                        if GPU_UUID in claim.gpu_uuids
-                    )
+                    trailing_docker = _gpu1_docker_claims()
                 except BrokerError as exc:
                     if retryable_docker_rollout_churn(
                         exc,
@@ -4601,7 +4597,6 @@ class SessionController:
                         claim
                         for claim in query_systemd_gpu_claims(
                             compute_processes=trailing_process_map,
-                            compute_process_query=query_gpu1_compute_processes,
                             compute_process_identities={
                                 pid: (
                                     declarer.process_start_ticks,
@@ -6195,8 +6190,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global DEV9001_M4_CLAIM
     args = parse_args(argv)
     try:
+        DEV9001_M4_CLAIM = None
+        if args.command in {"up", "serve"} and DEV9001_M4_CLAIM_ENV in os.environ:
+            if args.direct_start or os.environ.get("NEXPOLY_DEV_GPU_DIRECT_START") == "1":
+                raise DevGpuSessionError("M4 requires full GPU1 inventory")
+            claim = os.environ[DEV9001_M4_CLAIM_ENV]
+            parse_dev9001_m4_claim(claim)
+            DEV9001_M4_CLAIM = claim
         path = args.cohort_config or os.environ.get("NEXPOLY_DEV_GPU_COHORT_CONFIG")
         digest = args.cohort_sha256 or os.environ.get("NEXPOLY_DEV_GPU_COHORT_SHA256")
         device = args.cohort_device if args.cohort_device is not None else os.environ.get("NEXPOLY_DEV_GPU_COHORT_DEVICE")

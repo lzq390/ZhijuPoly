@@ -1,0 +1,32 @@
+.tg-assistant-action-card > .wb-assistant-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-block: 8px;
+}
+
+.wb-assistant-comparison figure {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--np-sw-input-border);
+  border-radius: 8px;
+  padding: 7px;
+  background: #fff;
+}
+
+.wb-assistant-comparison img {
+  width: 100%;
+  max-height: 115px;
+  object-fit: contain;
+}
+
+.wb-assistant-comparison figcaption,
+.wb-assistant-comparison code {
+  font-size: var(--tg-assistant-meta-font-size);
+}
+
+.wb-assistant-comparison code {
+  display: block;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
