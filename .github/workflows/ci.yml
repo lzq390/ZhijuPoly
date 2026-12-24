@@ -558,6 +558,7 @@ jobs:
             scripts/tests/test_dev9001_water.py \
             scripts/tests/test_build_dev9001_web.py \
             ops/openscience-per-user-dev/dev9001/test_authority_db.py \
+            ops/openscience-per-user-dev/dev9001/test_runtime_db.py \
             ops/openscience-per-user-dev/dev9001/test_edge.py
           python - "$RUNNER_TEMP/dev9001.xml" <<'PY'
           import sys
@@ -571,6 +572,8 @@ jobs:
           if missing or failed:
               raise SystemExit(f"Incomplete dev9001 coverage: missing={sorted(missing)}, skipped or failed={failed}")
           PY
+          PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py
+          PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py
 
       - name: Run OpenScience M2/M3 authority integration
         if: matrix.shard == 0

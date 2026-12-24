@@ -1,0 +1,235 @@
+"""Offline PG16 verification. Run directly with the locked backend Python.
+
+Requires the CI PostgreSQL image in the local Docker cache. No arguments,
+network, published ports, external DSNs, persistent volumes or credentials.
+"""
+from contextlib import contextmanager
+from dataclasses import replace
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from time import monotonic, sleep
+from unittest.mock import patch
+from uuid import uuid4
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+
+import runtime_db
+from app import dev9001_config, dev9001_runtime
+from app.auth.cutover import apply_identity_cutover
+from app.auth.service_privileges import apply_service_auth_least_privilege
+from app.billing_migrations import migrate_memberships
+from app.postgres_migrations import MIGRATIONS_DIR, apply_postgres_migrations
+from app.retrosynthesis_migrations import migrate_retrosynthesis
+
+IMAGE = "postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
+
+
+@contextmanager
+def _cluster():
+    uid, gid = os.getuid(), os.getgid()
+    if not uid:
+        raise RuntimeError("Run this check as the unprivileged CI user")
+    with tempfile.TemporaryDirectory(prefix="dev9001-pg16-", dir="/tmp") as private:
+        root = Path(private)
+        server = root / "socket"
+        server.mkdir(mode=0o700)
+        passwd = root / "passwd"
+        passwd.write_text(f"offline:x:{uid}:{gid}:Offline PG16:/tmp:/bin/sh\n")
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", f"{uid}:{gid}",
+            "--mount", f"type=bind,src={passwd},dst=/etc/passwd,readonly",
+            "--mount", f"type=bind,src={server},dst=/pgsocket",
+            "--tmpfs", f"/tmp:uid={uid},gid={gid},mode=0700,size=512m",
+            "--tmpfs", "/var/lib/postgresql/data:size=1m", "--entrypoint", "sh", IMAGE, "-ec",
+            "initdb -D /tmp/pg --locale=C --encoding=UTF8 --auth-host=reject --auth-local=trust >/dev/null; "
+            "exec postgres -D /tmp/pg -k /pgsocket -c listen_addresses= -c unix_socket_permissions=0700",
+        ], text=True).strip()
+        try:
+            # The host socket directory was created exclusively for this
+            # process. Never fall back to libpq's default target.
+            def dsn(user="offline", db="nexpoly_dev"):
+                return make_conninfo(host=str(server), port="5432", user=user, dbname=db, connect_timeout=2)
+
+            deadline = monotonic() + 30
+            while True:
+                try:
+                    with psycopg.connect(dsn(db="postgres"), autocommit=True) as conn:
+                        if conn.execute("""SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses')=''
+                            AND current_setting('unix_socket_directories')='/pgsocket'
+                            AND current_setting('data_directory')='/tmp/pg'
+                            AND current_setting('server_version_num')::int/10000=16""").fetchone() != (True,):
+                            raise RuntimeError("Unexpected verification cluster")
+                        conn.execute("CREATE DATABASE nexpoly_dev")
+                    break
+                except psycopg.OperationalError:
+                    if monotonic() > deadline:
+                        raise
+                    sleep(0.1)
+            yield dsn
+        finally:
+            subprocess.run(["docker", "rm", "-f", container], check=True, stdout=subprocess.DEVNULL)
+
+
+def _standard_database(dsn, users):
+    apply_postgres_migrations(dsn(), allowed_kinds={"baseline", "expand"}, allow_contract_on_fresh_database=True)
+    with psycopg.connect(dsn()) as conn:
+        conn.execute("CREATE ROLE offline_auth LOGIN IN ROLE nexpoly_auth")
+        conn.execute("CREATE ROLE offline_app LOGIN IN ROLE nexpoly_api")
+        conn.execute("CREATE ROLE offline_service LOGIN IN ROLE nexpoly_service")
+        with conn.cursor() as cursor:
+            cursor.executemany("""INSERT INTO auth.users(user_id,username,password_hash,must_change_password)
+                                   VALUES (%s,%s,'!',false)""", [(uid, "offline" + str(i)) for i, uid in enumerate(users)])
+    apply_identity_cutover(dsn(), users[0])
+    apply_service_auth_least_privilege(dsn(), service_roles=["offline_service"], expected_database="nexpoly_dev")
+    with psycopg.connect(dsn()) as conn:
+        for entry in runtime_db.reviewed.registered_retrosynthesis_ledger()[19:24]:
+            source = (MIGRATIONS_DIR / (entry["version"] + ".sql")).read_bytes()
+            if sha256(source).hexdigest() != entry["checksum"]:
+                raise ValueError("Standard extension checksum mismatch")
+            conn.execute(source.decode())
+            conn.execute("INSERT INTO governance.schema_migrations(version,checksum) VALUES (%s,%s)",
+                         (entry["version"], entry["checksum"]))
+    migrate_memberships(dsn(), apply=True)
+    migrate_retrosynthesis(dsn(), apply=True)
+
+
+@contextmanager
+def _reject(error):
+    try:
+        yield
+    except error:
+        return
+    raise AssertionError(f"Expected {error.__name__}")
+
+
+@contextmanager
+def _constraint(conn, name):
+    try:
+        with conn.transaction():
+            yield
+    except psycopg.errors.CheckViolation as exc:
+        if exc.diag.constraint_name != name:
+            raise
+        return
+    raise AssertionError(f"Expected check constraint {name}")
+
+
+def _scope_guards(conn, owner, control):
+    """Probe the native authority's effective grants. Keep no synthetic receipts."""
+    operation = uuid4()
+    with conn.transaction(force_rollback=True):
+        def tool(user, name):
+            conn.execute("""INSERT INTO openscience_m3.operations
+                (operation_id, environment, owner_id, login_id, workspace_user_id, workspace_session,
+                 turn_id, call_id, tool, arguments_sha256, confirmed, workspace_generation, turn_expires_ms)
+                VALUES (%s,'dev-9001',%s,%s,%s,'session','turn','call',%s,repeat('a',64),false,repeat('b',64),1)
+                """, (operation, user, uuid4(), user, name))
+
+        with _constraint(conn, "dev9001_owner"):
+            tool(control, "predict_polymer_properties")
+        with _constraint(conn, "dev9001_prediction"):
+            tool(owner, "polymerize_monomers")
+        tool(owner, "predict_polymer_properties")
+        for method, path in ((None, "/api/v1/predict"), ("GET", "/api/v1/predict"), ("POST", "/other")):
+            with _constraint(conn, "dev9001_native"):
+                conn.execute("""INSERT INTO openscience_m3.delegations
+                    (token_hash, operation_id, audience, expires_at, method, path, query, request_sha256)
+                    VALUES (%s,%s,'nexpoly-native',now(),%s,%s,'',repeat('c',64))
+                    """, (os.urandom(32), operation, method, path))
+        with _constraint(conn, "dev9001_only"):
+            conn.execute("""INSERT INTO openscience_m4.model_requests
+                (request_id, environment, owner_id, login_id, workspace_user_id, workspace_session,
+                 turn_id, model, protocol, reserved_input, max_output, request_tag, workspace_generation_fingerprint)
+                VALUES (%s,'dev-9001',%s,%s,%s,'session','turn','external','responses',1,1,%s,repeat('d',64))
+                """, (uuid4(), owner, uuid4(), owner, os.urandom(32)))
+
+
+def _exercise(dsn):
+    users = [str(uuid4()) for _ in range(21)]
+    owners, control = frozenset(users[:20]), users[20]
+    _standard_database(dsn, users)
+    profile = dev9001_config.RuntimeProfile(owners, b"", b"", b"", "", "", control)
+    os.environ.update({k: v for k, v in dev9001_config.REQUIRED.items() if k.startswith("NEXPOLY_DB_POOL_")})
+    os.environ.update({name: dsn("offline_" + key) for key, name in dev9001_config.DSNS.items()})
+
+    with psycopg.connect(dsn(db="postgres"), autocommit=True) as other:
+        with _reject(ValueError):
+            runtime_db.install(other, owners, control)
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        with _reject(ValueError):
+            runtime_db.install(conn, owners, str(uuid4()))
+        # Interrupt after all DDL, constraints and bindings, before recording
+        # the catalog. Every extension and trigger must disappear together.
+        with patch.object(runtime_db.reviewed, "_catalog_digest", side_effect=RuntimeError("interrupted")):
+            with _reject(RuntimeError):
+                runtime_db.install(conn, owners, control)
+        if conn.execute("""SELECT EXISTS(SELECT FROM pg_namespace WHERE starts_with(nspname,'openscience_'))
+            OR EXISTS(SELECT FROM pg_trigger WHERE starts_with(tgname,'openscience_'))""").fetchone() != (False,):
+            raise AssertionError("Extension transaction did not roll back")
+        runtime_db.install(conn, owners, control)
+        runtime_db.verify_closed(conn, owners, control)
+        with _reject(ValueError):
+            runtime_db.install(conn, owners, control)
+        dev9001_runtime.check_database(profile)
+        for privilege in ("UPDATE(enabled) ON openscience_m2.environments",
+                          "UPDATE(enabled) ON openscience_m2.workspace_bindings",
+                          "CREATE ON SCHEMA openscience_m3"):
+            conn.execute(f"GRANT {privilege} TO offline_auth")
+            with _reject(RuntimeError):
+                dev9001_runtime.check_database(profile)
+            conn.execute(f"REVOKE {privilege} FROM offline_auth")
+            dev9001_runtime.check_database(profile)
+        for relation, trigger in (("auth.sessions", "openscience_logout"),
+                                  ("openscience_m2.environments", "openscience_disable_environment"),
+                                  ("openscience_m2.workspace_bindings", "openscience_rebind_or_disable"),
+                                  ("billing.accounts", "openscience_member_access"),
+                                  ("billing.subscriptions", "openscience_paid_access")):
+            conn.execute(f"ALTER TABLE {relation} DISABLE TRIGGER {trigger}")
+            with _reject(RuntimeError):
+                dev9001_runtime.check_database(profile)
+            conn.execute(f"ALTER TABLE {relation} ENABLE TRIGGER {trigger}")
+            dev9001_runtime.check_database(profile)
+        swapped = replace(profile, owners=(owners - {users[0]}) | {control}, control=users[0])
+        with _reject(RuntimeError):
+            dev9001_runtime.check_database(swapped)
+        with _reject(psycopg.errors.CheckViolation):
+            conn.execute("UPDATE openscience_m2.workspace_bindings SET enabled=true WHERE is_control")
+        with _reject(psycopg.errors.CheckViolation):
+            conn.execute("UPDATE openscience_m2.workspace_bindings SET workspace_user_id='other' WHERE is_control")
+        with psycopg.connect(dsn("offline_auth"), autocommit=True) as auth:
+            with _reject(psycopg.errors.InsufficientPrivilege):
+                auth.execute("UPDATE openscience_m2.environments SET enabled=true")
+            _scope_guards(auth, users[0], control)
+        conn.execute("ALTER TABLE openscience_m3.operations NO FORCE ROW LEVEL SECURITY")
+        with _reject(RuntimeError):
+            dev9001_runtime.check_database(profile)
+        with _reject(ValueError):
+            runtime_db.verify_closed(conn, owners, control)
+        conn.execute("ALTER TABLE openscience_m3.operations FORCE ROW LEVEL SECURITY")
+        runtime_db.verify_closed(conn, owners, control)
+        from verify_runtime_sessions import verify_sessions
+        verify_sessions(dsn, users, profile)
+        runtime_db.verify_closed(conn, owners, control)
+
+
+def main():
+    for key in list(os.environ):
+        if (key.startswith(("PG", "POSTGRES_", "DEV9001_", "OPENSCIENCE_", "NEXPOLY_", "AUTH_",
+                            "M3_", "M4_", "RF_PREDICTION_", "USAGE_", "DATABASE_"))
+                or key.endswith("_DSN")):
+            del os.environ[key]
+    with _cluster() as dsn:
+        try:
+            _exercise(dsn)
+        finally:
+            dev9001_runtime.close_runtime_pools()
+    print("Offline PG16 extension, rollback, roster, three-role preflight, sessions, M2/M3 and M4 usage passed")
+
+
+if __name__ == "__main__":
+    main()
