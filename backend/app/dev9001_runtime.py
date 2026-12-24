@@ -40,7 +40,8 @@ def compose(profile):
             or not state.settings.deployment_drain_enabled or state.billing.settings.enabled
             or state.billing.settings.available_providers
             or state.settings.pi_postgres_dsn != state.settings.app_postgres_dsn
-            or state.settings.lab_data_postgres_dsn != state.settings.app_postgres_dsn):
+            or state.settings.lab_data_postgres_dsn != os.environ[config.DSNS["lab"]]
+            or state.settings.lab_data_postgres_dsn == state.settings.app_postgres_dsn):
         raise RuntimeError("Inconsistent portal and development authority configuration")
     state.dev9001_runtime = True
     state.dev9001_owners = profile.owners
@@ -66,10 +67,17 @@ def compose(profile):
 
 def check_database(profile):
     """Read-only preflight before the platform lifespan starts any background jobs."""
+    from app.auth.isolation_ledger import database_identity
+
     roles = {"auth": "nexpoly_auth", "app": "nexpoly_api", "service": "nexpoly_service"}
+    target = None
     for key, role in roles.items():
         with runtime_connection(key, os.environ[config.DSNS[key]]) as conn:
             conn.execute("SET TRANSACTION READ ONLY")
+            identity = database_identity(conn)
+            if target is not None and identity != target:
+                raise RuntimeError("Development roles connect to different databases")
+            target = identity
             row = conn.execute("""
                 SELECT current_database()='nexpoly_dev' AND current_user=session_user
                        AND current_setting('server_version_num')::int/10000=16
@@ -90,8 +98,102 @@ def check_database(profile):
                   sorted((set(roles.values()) - {role}) | {"pg_read_all_data", "pg_write_all_data"}))).fetchone()
             if not row or not row["valid"] or row["access"] != [key == "auth"] * 3:
                 raise RuntimeError(f"Unexpected development database role or capacity for {key}")
+            _check_lab_reader(conn, service=key == "service")
             if key == "auth":
                 _check_bindings(conn, profile)
+    with runtime_connection("lab", os.environ[config.DSNS["lab"]]) as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        if database_identity(conn) != target:
+            raise RuntimeError("Lab and application must share the development database")
+        _check_lab(conn)
+
+
+def _check_lab_reader(conn, *, service):
+    """Keep the background reader from migration 0018. No Lab grants to app/auth."""
+    # Only the service login must have both reads. Apply the upper bound to
+    # each login and every PG16 SET ROLE target, including inherited grants.
+    row = conn.execute("""
+        WITH access AS (SELECT %s::boolean AS reader),
+             identities AS (SELECT oid AS actor FROM pg_roles
+                            WHERE rolname=current_user OR pg_has_role(oid,'SET'))
+        SELECT (NOT reader OR (has_schema_privilege('lab','USAGE') AND (
+                   SELECT count(*)=2 AND bool_and(relkind='r' AND has_table_privilege(oid,'SELECT'))
+                     FROM pg_class WHERE relnamespace='lab'::regnamespace
+                       AND relname IN ('test_projects','sample_measurements'))))
+           AND NOT EXISTS (
+               SELECT FROM identities
+                WHERE has_schema_privilege(actor,'lab','CREATE,USAGE WITH GRANT OPTION')
+                   OR (NOT reader AND has_schema_privilege(actor,'lab','USAGE')))
+           AND NOT EXISTS (
+               SELECT FROM pg_proc p CROSS JOIN identities
+                WHERE p.pronamespace='lab'::regnamespace
+                  AND ((p.prosecdef AND has_function_privilege(actor,p.oid,'EXECUTE'))
+                       OR has_function_privilege(actor,p.oid,'EXECUTE WITH GRANT OPTION')))
+           AND NOT EXISTS (
+               SELECT FROM pg_class CROSS JOIN identities WHERE relnamespace='lab'::regnamespace AND
+               CASE WHEN relkind='S' THEN has_sequence_privilege(actor,oid,'USAGE,SELECT,UPDATE')
+                    WHEN relkind IN ('r','p','v','m','f') THEN
+                       has_table_privilege(actor,oid,'DELETE,TRUNCATE,TRIGGER')
+                       OR has_any_column_privilege(actor,oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
+                       OR (has_any_column_privilege(actor,oid,'SELECT') AND
+                           NOT (reader AND relname IN ('test_projects','sample_measurements')))
+                    ELSE false END) AS valid
+          FROM access
+    """, (service,)).fetchone()
+    if not row or not row["valid"]:
+        raise RuntimeError("Unexpected development Lab reader privileges")
+
+
+def _check_lab(conn):
+    """Allow project reads and measurement reads/appends. No ID or sequence writes."""
+    row = conn.execute("""
+        WITH objects AS (
+            SELECT c.oid, c.relkind, c.relowner, n.nspname, c.relname
+              FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+             WHERE NOT starts_with(n.nspname, 'pg_') AND n.nspname<>'information_schema'
+        )
+        SELECT current_user=session_user AND rolcanlogin AND NOT rolinherit
+           AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
+           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid)
+           AND NOT EXISTS (SELECT FROM pg_shdepend WHERE refclassid='pg_authid'::regclass
+                           AND refobjid=r.oid AND deptype='o'
+                           AND dbid IN (0, (SELECT oid FROM pg_database WHERE datname=current_database())))
+           AND NOT has_database_privilege(current_database(),
+                   'CREATE,CONNECT WITH GRANT OPTION,TEMPORARY WITH GRANT OPTION')
+           AND has_schema_privilege('lab', 'USAGE')
+           AND NOT EXISTS (
+               SELECT FROM pg_namespace WHERE NOT starts_with(nspname,'pg_')
+                 AND nspname<>'information_schema' AND (
+                     has_schema_privilege(oid,'CREATE,USAGE WITH GRANT OPTION')
+                     OR (nspname NOT IN ('lab','public') AND has_schema_privilege(oid,'USAGE'))))
+           AND NOT EXISTS (
+               SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname IN ('lab','public') AND has_schema_privilege(n.oid,'USAGE')
+                  AND ((p.prosecdef AND has_function_privilege(p.oid,'EXECUTE'))
+                       OR has_function_privilege(p.oid,'EXECUTE WITH GRANT OPTION')))
+           AND (SELECT count(*)=2 AND bool_and(relkind='r' AND has_table_privilege(oid,'SELECT'))
+                  FROM objects WHERE nspname='lab' AND relname IN ('test_projects','sample_measurements'))
+           AND NOT EXISTS (
+               SELECT FROM objects WHERE relowner=r.oid
+                OR CASE WHEN relkind='S' THEN has_sequence_privilege(oid,'USAGE,SELECT,UPDATE') ELSE false END
+                OR (relkind IN ('r','p','v','m','f') AND (
+                    has_table_privilege(oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    OR has_any_column_privilege(oid,'UPDATE,REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION')
+                    OR (has_any_column_privilege(oid,'SELECT') AND
+                        NOT (nspname='lab' AND relname IN ('test_projects','sample_measurements')))
+                    OR (has_any_column_privilege(oid,'INSERT') AND
+                        NOT (nspname='lab' AND relname='sample_measurements')))))
+           AND EXISTS (SELECT FROM pg_attribute WHERE attrelid='lab.sample_measurements'::regclass
+                       AND attname='id' AND attidentity IN ('d','a') AND NOT attisdropped)
+           AND ARRAY(SELECT attname::text FROM pg_attribute
+                      WHERE attrelid='lab.sample_measurements'::regclass AND attnum>0 AND NOT attisdropped
+                        AND has_column_privilege(attrelid,attnum,'INSERT') ORDER BY attname)
+               = ARRAY['collection_time','concentration','experiment_project','instrument_id','operator',
+                       'remarks','result_unit','result_value','sample_id','temperature'] AS valid
+          FROM pg_roles r WHERE rolname=current_user
+    """).fetchone()
+    if not row or not row["valid"]:
+        raise RuntimeError("Unexpected development Lab role or privileges")
 
 
 def _check_bindings(conn, profile):

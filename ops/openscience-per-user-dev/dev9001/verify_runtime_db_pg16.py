@@ -98,6 +98,12 @@ def _standard_database(dsn, users):
         conn.execute("CREATE ROLE offline_auth LOGIN IN ROLE nexpoly_auth")
         conn.execute("CREATE ROLE offline_app LOGIN IN ROLE nexpoly_api")
         conn.execute("CREATE ROLE offline_service LOGIN IN ROLE nexpoly_service")
+        conn.execute("CREATE ROLE offline_lab LOGIN NOINHERIT")
+        conn.execute("GRANT USAGE ON SCHEMA lab TO offline_lab")
+        conn.execute("GRANT SELECT ON lab.test_projects, lab.sample_measurements TO offline_lab")
+        conn.execute("""GRANT INSERT (sample_id, experiment_project, instrument_id, operator,
+            collection_time, temperature, concentration, result_value, result_unit, remarks)
+            ON lab.sample_measurements TO offline_lab""")
         with conn.cursor() as cursor:
             cursor.executemany("""INSERT INTO auth.users(user_id,username,password_hash,must_change_password)
                                    VALUES (%s,%s,'!',false)""", [(uid, "offline" + str(i)) for i, uid in enumerate(users)])
@@ -196,12 +202,171 @@ def _verify_restore(conn, restore_ledger, owners, control):
     runtime_db.verify_closed(conn, owners, control)
 
 
+def _verify_lab(conn, profile, users):
+    """Exercise the authenticated Lab route with the existing application budget."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+
+    from app.auth.context import Identity, service_context, user_context
+    from app.auth.settings import AuthSettings
+    from app.models import LabDataSampleMeasurementCreate
+    from app.postgres_database import PostgresUnavailableError, dev9001_lab_connection, runtime_postgres_connection
+    from app.postgres_pool import _get_pool
+    from app.routers.lab_data import get_lab_data_service
+    from app.services.lab_data_repository import LabDataDuplicateSampleIdError
+
+    dsns = {key: os.environ[name] for key, name in dev9001_config.DSNS.items()}
+    auth = AuthSettings(dsns["app"], dsns["auth"], dsns["service"])
+    state = SimpleNamespace(dev9001_runtime=True, auth=SimpleNamespace(settings=auth),
+                            settings=SimpleNamespace(lab_data_postgres_dsn=dsns["lab"]))
+    request = SimpleNamespace(app=SimpleNamespace(state=state), method="POST")
+    lab = contextmanager(get_lab_data_service)
+    if {k: _get_pool(k, v).max_size for k, v in dsns.items()} != {
+            "auth": 8, "app": 22, "lab": 2, "service": 8}:
+        raise AssertionError("Unexpected physical connection limits")
+
+    class Rollback(Exception):
+        pass
+
+    with _reject(PostgresUnavailableError), dev9001_lab_connection(dsns["lab"]):
+        pass
+    with user_context(Identity(users[0]), auth):
+        with service_context(auth), _reject(PostgresUnavailableError), dev9001_lab_connection(dsns["lab"]):
+            pass
+        with _reject(PostgresUnavailableError), dev9001_lab_connection(dsns["app"]):
+            pass
+        sample = LabDataSampleMeasurementCreate(
+            sample_id=str(uuid4()), experiment_project="Tg", instrument_id="offline",
+            operator="test", collection_time="2026-01-01T00:00:00", result_value=301, result_unit="K")
+        with _reject(Rollback), lab(request) as service:
+            service.create_measurement(sample)
+            raise Rollback()
+        with lab(request) as service:
+            saved = service.create_measurement(sample)
+        with _reject(LabDataDuplicateSampleIdError), lab(request) as service:
+            service.create_measurement(sample)
+        for statement in ("SELECT * FROM auth.sessions", "SELECT * FROM openscience_m2.handoffs",
+                          "INSERT INTO lab.sample_measurements(id) VALUES (1)",
+                          "DELETE FROM lab.sample_measurements", "UPDATE lab.test_projects SET id=1"):
+            with _reject(psycopg.errors.InsufficientPrivilege), dev9001_lab_connection(dsns["lab"]) as cur:
+                cur.execute(statement)
+        with _reject(psycopg.errors.InsufficientPrivilege), runtime_postgres_connection(dsns["app"]) as cur:
+            cur.execute("SELECT * FROM lab.test_projects")
+        with ExitStack() as held:
+            for _ in range(2):
+                held.enter_context(dev9001_lab_connection(dsns["lab"]))
+            # A saturated Lab pool cannot steal a general application connection.
+            with runtime_postgres_connection(dsns["app"]) as app:
+                app.execute("SELECT 1")
+            started = monotonic()
+            with _reject(PostgresUnavailableError), dev9001_lab_connection(dsns["lab"]):
+                pass
+            if not 2.9 <= monotonic() - started < 5:
+                raise AssertionError("Expected the three-second Lab checkout timeout")
+    with user_context(Identity(users[1]), auth):
+        request.method = "GET"
+        with lab(request) as service:
+            service.list_test_projects()
+            if service.count_measurements().count != 1 or service.list_measurements().items != [saved]:
+                raise AssertionError("Unexpected shared Lab result")
+        with dev9001_lab_connection(dsns["lab"], readonly_snapshot=True) as cur:
+            probe = cur.execute("""SELECT current_user AS login, current_setting('app.user_id') AS owner,
+                current_setting('transaction_read_only') AS readonly""").fetchone()
+            if probe != {"login": "offline_lab", "owner": users[1], "readonly": "on"}:
+                raise AssertionError("Lab checkout did not rebind the request")
+
+    for privilege, role in (("SELECT ON auth.sessions", "offline_lab"),
+                            ("INSERT (id) ON lab.sample_measurements", "offline_lab"),
+                            ("USAGE ON SEQUENCE lab.sample_measurements_id_seq", "offline_lab"),
+                            ("CREATE ON SCHEMA lab", "offline_service"),
+                            ("UPDATE ON lab.test_projects", "offline_service"),
+                            ("INSERT (remarks) ON lab.sample_measurements", "offline_service"),
+                            ("USAGE ON SEQUENCE lab.sample_measurements_id_seq", "offline_auth"),
+                            ("nexpoly_api", "offline_lab"), ("SELECT ON lab.test_projects", "offline_app")):
+        conn.execute(f"GRANT {privilege} TO {role}")
+        with _reject(RuntimeError):
+            dev9001_runtime.check_database(profile)
+        conn.execute(f"REVOKE {privilege} FROM {role}")
+        dev9001_runtime.check_database(profile)
+    for change, undo in (
+        ("REVOKE SELECT ON lab.test_projects FROM nexpoly_service",
+         "GRANT SELECT ON lab.test_projects TO nexpoly_service"),
+        ("ALTER ROLE offline_lab INHERIT", "ALTER ROLE offline_lab NOINHERIT"),
+        ("CREATE TYPE public.probe AS ENUM ('a'); ALTER TYPE public.probe OWNER TO offline_lab",
+         "DROP TYPE public.probe"),
+        ("CREATE FUNCTION lab.probe() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
+         "DROP FUNCTION lab.probe()"),
+        ("REVOKE INSERT (remarks) ON lab.sample_measurements FROM offline_lab",
+         "GRANT INSERT (remarks) ON lab.sample_measurements TO offline_lab"),
+    ):
+        conn.execute(change)
+        with _reject(RuntimeError):
+            dev9001_runtime.check_database(profile)
+        conn.execute(undo)
+        dev9001_runtime.check_database(profile)
+    for privilege in ("SELECT ON lab.test_projects", "CONNECT ON DATABASE nexpoly_dev", "USAGE ON SCHEMA public"):
+        conn.execute(f"GRANT {privilege} TO offline_lab WITH GRANT OPTION")
+        with _reject(RuntimeError):
+            dev9001_runtime.check_database(profile)
+        conn.execute(f"REVOKE GRANT OPTION FOR {privilege} FROM offline_lab")
+        dev9001_runtime.check_database(profile)
+
+
+def _verify_lab_memberships(conn, profile):
+    """Check PG16 SET paths, including privileges inherited only after switching."""
+    # Keep the probes private so PUBLIC or the dedicated Lab login cannot
+    # cause rejection independently of the service reader check.
+    with conn.transaction():
+        conn.execute("CREATE FUNCTION lab.privileged_read() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'")
+        conn.execute("CREATE FUNCTION lab.plain_read() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+        conn.execute("REVOKE EXECUTE ON FUNCTION lab.privileged_read(), lab.plain_read() FROM PUBLIC")
+    conn.execute("CREATE ROLE lab_bridge")
+    conn.execute("CREATE ROLE lab_target")
+    conn.execute("CREATE ROLE lab_grants")
+    conn.execute("GRANT lab_target TO lab_bridge WITH INHERIT FALSE, SET TRUE")
+    conn.execute("GRANT lab_grants TO lab_target WITH INHERIT TRUE, SET FALSE")
+    for login, privileges in (
+        ("offline_auth", ("USAGE ON SCHEMA lab", "USAGE ON SEQUENCE lab.sample_measurements_id_seq")),
+        ("offline_app", ("SELECT ON lab.test_projects", "SELECT (remarks) ON lab.sample_measurements")),
+        ("offline_service", ("CREATE ON SCHEMA lab", "INSERT (remarks) ON lab.sample_measurements",
+                             "EXECUTE ON FUNCTION lab.privileged_read()",
+                             "EXECUTE ON FUNCTION lab.plain_read() WITH GRANT OPTION",
+                             "SELECT ON lab.test_projects WITH GRANT OPTION")),
+    ):
+        conn.execute(f"GRANT lab_bridge TO {login} WITH INHERIT FALSE, SET TRUE")
+        # A switchable role with no privileges does not need the service login's reads.
+        dev9001_runtime.check_database(profile)
+        for privilege in privileges:
+            grant, suffix, _ = privilege.partition(" WITH GRANT OPTION")
+            conn.execute(f"GRANT {grant} TO lab_grants{suffix}")
+            with _reject(RuntimeError):
+                dev9001_runtime.check_database(profile)
+            conn.execute(f"REVOKE {grant} FROM lab_grants")
+            dev9001_runtime.check_database(profile)
+        conn.execute(f"REVOKE lab_bridge FROM {login}")
+    # The app cannot reach this grant. The service may switch to this
+    # narrower reader, but must still have both reads without switching.
+    conn.execute("GRANT SELECT ON lab.test_projects TO lab_grants")
+    conn.execute("GRANT lab_bridge TO offline_app WITH INHERIT FALSE, SET FALSE")
+    conn.execute("GRANT lab_bridge TO offline_service WITH INHERIT FALSE, SET TRUE")
+    dev9001_runtime.check_database(profile)
+    conn.execute("REVOKE SELECT ON lab.test_projects FROM nexpoly_service")
+    with _reject(RuntimeError):
+        dev9001_runtime.check_database(profile)
+    conn.execute("GRANT SELECT ON lab.test_projects TO nexpoly_service")
+    conn.execute("REVOKE SELECT ON lab.test_projects FROM lab_grants")
+    conn.execute("DROP ROLE lab_bridge, lab_target, lab_grants")
+    conn.execute("DROP FUNCTION lab.privileged_read(), lab.plain_read()")
+    dev9001_runtime.check_database(profile)
+
+
 def _exercise(dsn, restore_ledger):
     users = [str(uuid4()) for _ in range(21)]
     owners, control = frozenset(users[:20]), users[20]
     _standard_database(dsn, users)
     profile = dev9001_config.RuntimeProfile(owners, b"", b"", b"", "", "", control)
     os.environ.update({k: v for k, v in dev9001_config.REQUIRED.items() if k.startswith("NEXPOLY_DB_POOL_")})
+    os.environ["NEXPOLY_DEV9001_RUNTIME"] = "1"
     os.environ.update({name: dsn("offline_" + key) for key, name in dev9001_config.DSNS.items()})
 
     with psycopg.connect(dsn(db="postgres"), autocommit=True) as other:
@@ -224,6 +389,8 @@ def _exercise(dsn, restore_ledger):
         with _reject(ValueError):
             runtime_db.install(conn, owners, control)
         dev9001_runtime.check_database(profile)
+        _verify_lab(conn, profile, users)
+        _verify_lab_memberships(conn, profile)
         for privilege in ("UPDATE(enabled) ON openscience_m2.environments",
                           "UPDATE(enabled) ON openscience_m2.workspace_bindings",
                           "CREATE ON SCHEMA openscience_m3"):
@@ -276,7 +443,7 @@ def main():
             _exercise(dsn, restore_ledger)
         finally:
             dev9001_runtime.close_runtime_pools()
-    print("Offline PG16 extension, rollback, roster, three-role preflight, sessions, M2/M3 and M4 usage passed")
+    print("Offline PG16 extension, rollback, roster, four-role preflight, Lab, sessions, M2/M3 and M4 usage passed")
 
 
 if __name__ == "__main__":

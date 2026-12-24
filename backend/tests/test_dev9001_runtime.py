@@ -36,6 +36,12 @@ def settings():
     {"NEXPOLY_DB_POOL_AUTH_MAX": "16"}, {"RF_PREDICTION_QUEUE_CAPACITY": "13"}, {"WEB_CONCURRENCY": "2"},
     {"USAGE_ENTITLEMENTS_ALLOW_EXAMPLE": "true"}, {"FORWARDED_ALLOW_IPS": "*"},
     {"PI_POSTGRES_DSN": "dbname=wrong"}, {"LAB_DATA_POSTGRES_DSN": "dbname=wrong"},
+    {"LAB_DATA_POSTGRES_DSN": ""}, {"NEXPOLY_DB_POOL_LAB_MAX": "8"},
+    {"LAB_DATA_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_app"},
+    {"LAB_DATA_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_auth"},
+    {"LAB_DATA_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_service"},
+    {"LAB_DATA_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_lab options=unsafe"},
+    {"PI_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_lab"},
     {"APP_POSTGRES_DSN": "dbname=nexpoly_prod host=lab-postgres user=tenant_api"},
     {"APP_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_service"},
     {"AUTH_POSTGRES_DSN": "dbname=nexpoly_dev host=lab-postgres user=tenant_auth hostaddr=127.0.0.1"},
@@ -115,6 +121,8 @@ async def build():
     assert portal.state.mixed_gate is private.state.mixed_gate
     assert portal.state.mixed_gate.queue is prediction_queue.prediction_queue
     assert portal.state.dev9001_owners == profile.owners
+    assert portal.state.settings.lab_data_postgres_dsn == os.environ["LAB_DATA_POSTGRES_DSN"]
+    assert portal.state.settings.lab_data_postgres_dsn != portal.state.settings.app_postgres_dsn
     assert portal.state.inflight_api_writes is private.state.inflight_api_writes
     assert portal.state.usage_collector is private.state.usage_collector
     assert portal.state.entitlement_repository is private.state.entitlement_repository

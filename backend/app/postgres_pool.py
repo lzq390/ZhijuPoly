@@ -62,7 +62,16 @@ def _get_pool(role, dsn):
             if dsn != saved_dsn:
                 raise psycopg.OperationalError("Runtime database configuration changed; restart the API worker")
             return pool
-        size = int(os.getenv(f"NEXPOLY_DB_POOL_{role.upper()}_MAX", str(_ROLE_LIMITS[role])))
+        if os.getenv("NEXPOLY_DEV9001_RUNTIME") == "1" and role in ("app", "lab"):
+            from app.dev9001_config import LAB_POOL_SIZE, POOL_LIMITS
+
+            # Both logins have their own physical sessions. Never add Lab
+            # slots on top of the fixed application connection budget.
+            if os.getenv("NEXPOLY_DB_POOL_APP_MAX") != str(POOL_LIMITS["app"]):
+                raise ValueError("Expected the development application pool budget")
+            size = LAB_POOL_SIZE if role == "lab" else POOL_LIMITS["app"] - LAB_POOL_SIZE
+        else:
+            size = int(os.getenv(f"NEXPOLY_DB_POOL_{role.upper()}_MAX", str(_ROLE_LIMITS[role])))
         timeout = float(os.getenv("NEXPOLY_DB_POOL_TIMEOUT_SECONDS", "3"))
         if not 1 <= size <= 128 or not 0 < timeout <= 30:
             raise ValueError("Database pool size must be 1–128 and checkout timeout must be in (0, 30] seconds")

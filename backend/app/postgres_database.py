@@ -15,8 +15,12 @@ def runtime_postgres_connection(dsn: str, *, readonly_snapshot: bool = False) ->
     return _connection(dsn, readonly_snapshot, runtime=True)
 
 
+def dev9001_lab_connection(dsn: str, *, readonly_snapshot: bool = False) -> AbstractContextManager:
+    return _connection(dsn, readonly_snapshot, runtime=True, lab=True)
+
+
 @contextmanager
-def _connection(dsn, readonly_snapshot, *, runtime):
+def _connection(dsn, readonly_snapshot, *, runtime, lab=False):
     from app.auth.context import database_settings, is_service_context, current_owner_id
     from app.postgres_pool import runtime_connection
     import os
@@ -24,7 +28,15 @@ def _connection(dsn, readonly_snapshot, *, runtime):
     role = None
     # Trusted background services explicitly opt in; an API request can never
     # elevate by supplying a header or owner argument.
-    if is_service_context():
+    if lab:
+        if (not runtime or os.getenv("NEXPOLY_DEV9001_RUNTIME") != "1"
+                or os.getenv("NEXPOLY_DB_POOL_ENABLED") != "1" or is_service_context()
+                or settings is None or not current_owner_id(required=False)
+                or not dsn or dsn != os.getenv("LAB_DATA_POSTGRES_DSN")
+                or dsn in (settings.application_dsn, settings.auth_dsn, settings.service_dsn)):
+            raise PostgresUnavailableError("Expected an authenticated development Lab connection")
+        role = "lab"
+    elif is_service_context():
         dsn = getattr(settings, "service_dsn", None) or os.getenv("APP_SERVICE_POSTGRES_DSN", dsn)
         if dsn and dsn == getattr(settings, "service_dsn", None):
             role = "service"

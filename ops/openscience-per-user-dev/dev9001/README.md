@@ -54,19 +54,28 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 | --- | --- |
 | 开关和环境 | `NEXPOLY_DEV9001_RUNTIME=1`、`GPU_BROKER_ENVIRONMENT=dev`、`OPENSCIENCE_M2_ENVIRONMENT=dev-9001`、`WEB_CONCURRENCY=1`、`DEPLOYMENT_DRAIN_ENABLED=true` |
 | 会话 | `AUTH_COOKIE_SECURE=true`、`AUTH_COOKIE_NAME=nexpoly_dev_9001`、`ALLOWED_ORIGINS` 仅等于下文的门户源。禁止生产 HTTP、临时登录和旧授权例外。登录检查上限 8，保留真实 IP 限速 |
-| 数据库 | `AUTH_POSTGRES_DSN`、`APP_POSTGRES_DSN`、`APP_SERVICE_POSTGRES_DSN` 分别为专用登录身份。仅连接 `lab-postgres:5432/nexpoly_dev`，分别继承 nexpoly_auth、nexpoly_api、nexpoly_service。PI 与实验数据复用应用 DSN。禁止管理员、跨角色及服务重定向 |
-| 连接池 | `NEXPOLY_DB_POOL_ENABLED=1`、`NEXPOLY_DB_POOL_TIMEOUT_SECONDS=3`、`NEXPOLY_DB_POOL_AUTH_MAX=8`、`NEXPOLY_DB_POOL_APP_MAX=24`、`NEXPOLY_DB_POOL_SERVICE_MAX=8`。三个池合计上限 40，其他进程和非池化任务须另算 |
+| 数据库 | `AUTH_POSTGRES_DSN`、`APP_POSTGRES_DSN`、`APP_SERVICE_POSTGRES_DSN` 分别为专用登录身份。仅连接 `lab-postgres:5432/nexpoly_dev`，分别继承 nexpoly_auth、nexpoly_api、nexpoly_service。PI 复用应用 DSN，实验数据使用独立的 `LAB_DATA_POSTGRES_DSN`。禁止管理员、跨角色及服务重定向 |
+| 连接池 | `NEXPOLY_DB_POOL_ENABLED=1`、`NEXPOLY_DB_POOL_TIMEOUT_SECONDS=3`、`NEXPOLY_DB_POOL_AUTH_MAX=8`、`NEXPOLY_DB_POOL_APP_MAX=24`、`NEXPOLY_DB_POOL_SERVICE_MAX=8`。认证 8、通用应用 22、Lab 2、服务 8。Lab 从应用预算 24 内划分，不另设上限。四池合计 40，其他进程和非池化任务须另算 |
 | 权益与计量 | `USAGE_METERING_ENABLED=true`、`USAGE_ENTITLEMENTS_ENABLED=true`、`USAGE_ENTITLEMENTS_ALLOW_EXAMPLE=false`，`USAGE_ENTITLEMENTS_POLICY_FILE` 指向已审核的私有策略。文件与库中不可变版本的摘要须匹配。关闭支付。禁止照搬测试配额或模拟账本 |
 | RF | `RF_PREDICTION_NUMERIC_PROCESSES=8`、`RF_PREDICTION_DISPATCH_LIMIT=8`、`RF_PREDICTION_QUEUE_CAPACITY=12`、`RF_PREDICTION_QUEUE_TIMEOUT_SECONDS=120`。以下同前缀参数均设为 1，分别为 `SPLIT`、`EARLY_HANDOFF`、`SINGLE_ROW`、`REUSE_IPC_POLYNOMIAL`、`TREE_KERNEL`、`PARALLEL_METERING`。模型目录与原平台数据源、性质筛选 CSV、分析快照均需就绪 |
 | M4 | `M4_LOCAL_MODEL=qwen2.5-7b-instruct`、`M4_MODEL_SOCKET=/m4provider/model.sock`。密钥从下文规定的文件读取。不要继承单独票据服务的令牌路径、旧网关变量、模型工作进程参数或演练开关 |
 
 常规平台与专用授权运行在同一事件循环。双方共用停写状态、权益仓库、计量、排队和数值池。只有平台负责完整后台任务与 RF 生命周期。私有授权只复用原生预测 POST，须先核对一次性委派。名册中 A 至 T 按当前绑定复核，撤权后禁止预测、按性质检索以及取回历史 RF 结果，保留本人计量凭证。U 禁止使用助手与 RF。未登记且无历史绑定的普通会员保持原平台预测权益，无专属助手权限。结构检索不进入 RF。网页离开与工具调用通道异常断开具有不同语义。仅在尚未运行时确认取消，已经执行的任务需等待结算。
 
+### Lab 连接与回退
+
+实验数据为原平台共享运维数据。普通会员和对照均无权通过门户访问，不能把独立数据库登录解释为向工作区开放接口。保留现有 Lab 登录和原授权供旧版回退，勿把表权限给通用应用或认证角色。仅在隔离恢复库上为专用服务新建独立登录，由受控凭据管理单独提供密码。四个身份应连接到同一数据库。
+
+- Lab 登录为非特权、无角色成员关系、无对象所有权、无创建和转授权能力。仅允许 `lab` 的 USAGE、`lab.test_projects` 和 `lab.sample_measurements` 的 SELECT，以及测量表业务列的 INSERT。列集是 `sample_id, experiment_project, instrument_id, operator, collection_time, temperature, concentration, result_value, result_unit, remarks`。主键须由 identity 分配，禁止显式写 id 或授予序列权限。
+- 保持 PI、认证、服务与 Lab 连接分离规则。后台服务按 0018 迁移保留 Lab 两表只读权限。专用 Lab 登录使用 `NOINHERIT`，不得拥有库内对象、获得数据库或模式转授权，或执行可见的 Lab 和 public 模式下的 SECURITY DEFINER 函数。启动预检核对每个登录的数据库身份和实际权限。专用模式禁止复用旧 Lab 账户的整表 INSERT 或序列权限。检验事务回滚、重复值、越权拒绝及 Lab 池耗尽时的应用可用性。关闭专用模式后按旧版连接配置回退，核对已有实验记录仍可读。
+- 认证、应用和服务登录均核对当前权限、PG16 可切换角色以及每个身份继承的权限。服务登录本身须能读取两表。所有可切换身份都不得突破所属登录的权限上限，包括执行 Lab 模式的 SECURITY DEFINER 例程或转授例程执行权。
+- 客户端权限矩阵由门户中间件执行。集成检查要求会员 A 与对照 U 的六个 Lab 请求均被拒绝，且拒绝期间 Lab 池借用次数不增加。不得用跨户行级隔离的结论描述这两张共享表。
+
 ### 独立扩展与恢复
 
 1. 从实际 21 个已完成首次登录设置、有效非系统用户生成并单独核验名册，以最后一项 U 作为拒绝对照。独立记录计划文件原始字节的摘要，核实数据卷、UID、目录和密钥。不可将临时库用户迁入。
 2. 仅在经授权的维护窗口使用本地 Unix 维护连接。先验证备份能在独立副本恢复、关闭入口并停止所有写者。专用模块 `runtime_db.install(conn, owners, control)` 的输入来自 `app.dev9001_config.read_roster(raw, digest)`。需要空闲的 psycopg 默认元组连接，目标为 PG16 开发库、完整标准 0026 账本和全空扩展命名空间。逐个校验脚本摘要后在同一事务中安装 M2、M3、M4 与名册约束。拒绝重复安装，不执行演练的 0013，不改标准账本。数据库名本身无法证明该库是副本，维护方须另验实例身份。
-3. 用相同参数调用 `runtime_db.verify_closed` 核对目录摘要、账本、21 项绑定与全闭开关。U 由约束禁止启用。服务启动前读取三角色权限、强制行级隔离、撤权触发器及绑定。启动后还要验收真实登录、平台后台任务、数据库余量、委派、模型服务和入口，才可另行批准逐级放行。
+3. 用相同参数调用 `runtime_db.verify_closed` 核对目录摘要、账本、21 项绑定与全闭开关。U 由约束禁止启用。服务启动前读取四角色权限、强制行级隔离、撤权触发器及绑定。启动后还要验收真实登录、平台后台任务、数据库余量、委派、模型服务和入口，才可另行批准逐级放行。
 4. 撤回时先关入口和总授权，确认旧票据、代次与委派失效，停止新任务并排空队列、计量和后台写者，核对结算与回执。确认退出后再移除专用进程、套接字挂载和环境配置。保留扩展和数据用于核对。旧版本须先通过同库兼容回退演练。有新写入时先保存切换点 B1，再做差异核对与恢复，禁止直接覆盖为 B0 或删除库表及用户卷。
 
 **PG16 逻辑恢复后的权限复核**

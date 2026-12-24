@@ -45,6 +45,28 @@ async def post(client, path, status=200, **kwargs):
     return response.json()
 
 
+async def check_lab_denied(*portals):
+    """A shared Lab login must not grant portal users access to operations data."""
+    from app.postgres_pool import _get_pool
+
+    pool = _get_pool("lab", os.environ[config.DSNS["lab"]])
+    before = pool.get_stats()["requests_num"]
+    for portal in portals:
+        for method, path in (
+            ("GET", "test-projects"),
+            ("GET", "sample-measurements"),
+            ("GET", "sample-measurements/count"),
+            ("GET", "sample-measurements/stats/by-project"),
+            ("GET", "sample-measurements/stats/summary"),
+            ("POST", "sample-measurements"),
+        ):
+            response = await portal.request(method, "/api/v1/lab-data/" + path)
+            if response.status_code != 403 or response.json().get("code") != "operation_forbidden":
+                raise AssertionError(f"Expected an operations-only response for {method} {path}")
+    if pool.get_stats()["requests_num"] != before:
+        raise AssertionError("Denied Lab requests used the dedicated connection pool")
+
+
 async def requests(conn, profile, root, password, paths):
     from app.auth import openscience_delegation_dev as m3
     from app.services.predictor import PROPERTY_MODELS
@@ -66,6 +88,7 @@ async def requests(conn, profile, root, password, paths):
             return portal, state["user"]["id"]
 
         (a, uid), (b, other), (u, _) = await asyncio.gather(login(0), login(1), login(20))
+        await check_lab_denied(a, u)
         tickets = await client(paths[1])
         tickets.cookies = a.cookies
         tickets.headers.update(a.headers)

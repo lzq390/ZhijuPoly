@@ -19,6 +19,8 @@ assembling = ContextVar("dev9001_assembling", default=False)
 ROOT = Path("/run/dev9001")
 ROLES = "abcdefghijklmnopqrstu"
 POOL_LIMITS = {"auth": 8, "app": 24, "service": 8}
+# Lab uses a separate login. Reserve its connections inside the app budget.
+LAB_POOL_SIZE = 2
 MODEL = "qwen2.5-7b-instruct"
 
 # Explicit values matter: several queue settings are consumed at module import.
@@ -40,7 +42,8 @@ REQUIRED = {
 }
 PARENT = "OPENSCIENCE_DEV9001_PARENT_ORIGIN"
 AGENT = "OPENSCIENCE_DEV9001_AGENT_ORIGIN"
-DSNS = {"auth": "AUTH_POSTGRES_DSN", "app": "APP_POSTGRES_DSN", "service": "APP_SERVICE_POSTGRES_DSN"}
+DSNS = {"auth": "AUTH_POSTGRES_DSN", "app": "APP_POSTGRES_DSN",
+        "service": "APP_SERVICE_POSTGRES_DSN", "lab": "LAB_DATA_POSTGRES_DSN"}
 
 
 @dataclass(frozen=True)
@@ -71,9 +74,10 @@ def validate_environment(env):
         if (value and key.startswith(("DEV9001_", "OPENSCIENCE_", "M3_", "M4_", "NEXPOLY_CAPACITY20_"))
                 and key not in REQUIRED and key not in {PARENT, AGENT}):
             raise ValueError("Unexpected legacy, seed or disposable runtime settings")
-    if any(env.get(k) and env[k] != env.get("APP_POSTGRES_DSN")
-           for k in ("PI_POSTGRES_DSN", "LAB_DATA_POSTGRES_DSN")):
-        raise ValueError("Expected a single owner-bound development application connection")
+    if env.get("PI_POSTGRES_DSN") and env["PI_POSTGRES_DSN"] != env.get("APP_POSTGRES_DSN"):
+        raise ValueError("PI requires the owner-bound development application connection")
+    if env.get("NEXPOLY_DB_POOL_LAB_MAX"):
+        raise ValueError("Lab uses a fixed share of the application pool budget")
     logins = set()
     for var in DSNS.values():
         try:
@@ -85,7 +89,7 @@ def validate_environment(env):
                 or options.get("port", "5432") != "5432" or not user or user in logins
                 or user in {"postgres", "m2_admin", "nexpoly_dev"} or user.startswith("m2_")
                 or any(options.get(k) for k in ("service", "hostaddr", "options"))):
-            raise ValueError("Expected three scoped users on the private development PostgreSQL target")
+            raise ValueError("Expected four scoped users on the private development PostgreSQL target")
         logins.add(user)
     return parent, agent
 
