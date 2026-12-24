@@ -4,7 +4,7 @@ from app.services.entitlement_sync import entitled_sync
 
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from time import monotonic
+from time import monotonic, monotonic_ns
 from uuid import UUID
 from starlette.concurrency import run_in_threadpool
 
@@ -31,9 +31,26 @@ def confirm_http_identity(request: Request):
         raise HTTPException(403, {"code":"password_change_required", "message":"请先修改初始密码。"})
 
 
+def _upstream_admission(request: Request):
+    # Only an in-process ASGI gate can supply a ticket. Never trust a
+    # request header, identifier, copied ticket, or already consumed grant.
+    upstream = getattr(request.state, "prediction_admission", None)
+    if upstream is not None:
+        queue = rf.prediction_queue
+        if (not isinstance(upstream, tuple) or len(upstream) != 2 or not callable(upstream[1])
+                or queue is None or queue.compute_slots is None
+                or not queue.owns_running(current_owner_id(), upstream[0])):
+            raise HTTPException(403, "Invalid prediction admission")
+    return upstream
+
+
 @asynccontextmanager
 async def prepare_prediction(request: Request, arguments):
     queue = rf.prediction_queue
+    if _upstream_admission(request) is not None:
+        # The pre-metering gate owns release, even on downstream errors.
+        yield
+        return
     if queue is None:
         yield
         return
@@ -58,8 +75,19 @@ async def prepare_prediction(request: Request, arguments):
 
 def predict_for_request(request: Request, smiles: str, properties: list[str]) -> dict[str, float]:
     """Run after HTTP admission, including a new session check after any compute wait."""
+    stamps = getattr(request.state, "rf_prepare_stamps", None)
+    if stamps is not None:
+        stamps["native_ns"] = monotonic_ns()
     slot = getattr(request.state, "prediction_slot", None)
     model_dir = request.app.state.settings.model_dir_path
+    upstream = _upstream_admission(request)
+    if upstream is not None:
+        ticket, revalidate = upstream
+        def confirm_grant():
+            if not revalidate():
+                raise HTTPException(403, {"code": "workspace_denied"})
+        return predict_properties(smiles, properties, model_dir=model_dir, slot=ticket,
+                                  confirm_session=confirm_grant)
     if slot is None:
         return predict_properties(smiles, properties, model_dir=model_dir)
     try:
@@ -76,7 +104,7 @@ def predict_for_request(request: Request, smiles: str, properties: list[str]) ->
 
 
 @router.post("/predict", response_model=PredictResponse, response_model_exclude_none=True)
-@entitled_sync("predict", prepare=prepare_prediction)
+@entitled_sync("predict", prepare=prepare_prediction, share_rf_worker=True)
 async def predict(request_body: PredictRequest, request: Request,
                   x_prediction_request_id: UUID | None = Header(default=None)) -> PredictResponse:
     slot = getattr(request.state, "prediction_slot", None)
@@ -96,7 +124,8 @@ async def predict(request_body: PredictRequest, request: Request,
             )
 
         compute_started = monotonic()
-        predictions = await run_in_threadpool(
+        run = getattr(request.state, "rf_start_worker", run_in_threadpool)
+        predictions = await run(
             predict_for_request, request, request_body.smiles, request_body.properties,
         )
         if slot is not None:

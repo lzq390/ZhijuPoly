@@ -1,5 +1,6 @@
 """Pure ASGI accounting inside authentication, without inspecting request bodies."""
 from __future__ import annotations
+from time import monotonic_ns
 from uuid import uuid4
 import anyio
 from starlette.responses import JSONResponse
@@ -33,6 +34,9 @@ class UsageMeteringMiddleware:
             if message["type"] == "http.response.start":
                 response_started, status_code = True, message["status"]
             await send(message)
+            if (message["type"] == "http.response.start"
+                    and scope.get("state", {}).get("rf_delivery_denied") is True):
+                status_code = 403
             if message["type"] == "http.response.body" and not message.get("more_body", False):
                 response_finished = True
 
@@ -49,6 +53,9 @@ class UsageMeteringMiddleware:
                 # No business execution or request body consumption precedes the
                 # first durable event. The blocking repository runs off-loop.
                 await anyio.to_thread.run_sync(span.start)
+                stamps = scope.get("state", {}).get("rf_prepare_stamps")
+                if stamps is not None:
+                    stamps["metered_ns"] = monotonic_ns()
                 await self.app(scope, metered_receive, metered_send)
                 terminal = ("interrupted" if disconnected and not response_finished else
                             "completed" if response_finished and status_code < 400 else
@@ -66,4 +73,17 @@ class UsageMeteringMiddleware:
                 # Waiting children/retentions defer the root terminal event until
                 # the actual producer ends, even when HTTP has disconnected.
                 with anyio.CancelScope(shield=True):
-                    await anyio.to_thread.run_sync(lambda: span.finish(terminal))
+                    observe = scope.get("state", {}).get("rf_finish_observation")
+                    if terminal == "completed" and observe is not None:
+                        from app.services.entitlement_sync import _run_rf_worker
+
+                        def finish_rf():
+                            # Preserve the original transaction boundaries
+                            # and ordering. Join even on direct Task.cancel()
+                            # before the outer middleware checks for fallback.
+                            span.finish(terminal)
+                            observe()
+
+                        await _run_rf_worker(finish_rf)
+                    else:
+                        await anyio.to_thread.run_sync(lambda: span.finish(terminal))

@@ -14,33 +14,50 @@ COLUMNS = {
 }
 
 
-def validate_retrosynthesis_schema(connection):
-    source = Path(__file__).resolve().parents[2] / "migrations/postgres" / (RETROSYNTHESIS_VERSION + ".sql")
-    if hashlib.sha256(source.read_bytes()).hexdigest() != RETROSYNTHESIS_CHECKSUM:
-        raise ValueError("Retrosynthesis SQL differs from the reviewed release")
-    rows = connection.execute("""SELECT a.attname AS name,format_type(a.atttypid,a.atttypmod) AS type
+_CHECKS = {
+    "columns": """SELECT a.attname AS name,format_type(a.atttypid,a.atttypmod) AS type
         FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname='retrosynthesis' AND c.relname='jobs' AND a.attnum>0 AND NOT a.attisdropped""").fetchall()
-    if {row["name"]: row["type"] for row in rows} != COLUMNS:
-        raise ValueError("Retrosynthesis columns differ from the reviewed contract")
-    row = connection.execute("""SELECT c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity AS protected
+        WHERE n.nspname='retrosynthesis' AND c.relname='jobs' AND a.attnum>0 AND NOT a.attisdropped""",
+    "isolation": """SELECT c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity AS protected
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname='retrosynthesis' AND c.relname='jobs'""").fetchone()
-    if row is None or not row["protected"]:
-        raise ValueError("Retrosynthesis requires forced owner isolation")
-    rows = connection.execute("""SELECT pg_get_userbyid(acl.grantee) AS role,acl.privilege_type AS privilege,
+        WHERE n.nspname='retrosynthesis' AND c.relname='jobs'""",
+    "grants": """SELECT pg_get_userbyid(acl.grantee) AS role,acl.privilege_type AS privilege,
         acl.is_grantable AS grantable FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         CROSS JOIN LATERAL aclexplode(c.relacl) acl
         WHERE n.nspname='retrosynthesis' AND c.relname='jobs' AND acl.grantee<>c.relowner
-        ORDER BY 1,2""").fetchall()
+        ORDER BY 1,2""",
+    # A missing table must still fail the columns check first, even when
+    # all four queries are sent before inspecting their results.
+    "unique": """SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=pg_catalog.to_regclass('retrosynthesis.jobs')
+        AND contype='u' AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=pg_catalog.to_regclass('retrosynthesis.jobs') AND attname='owner_user_id'),
+        (SELECT attnum FROM pg_attribute WHERE attrelid=pg_catalog.to_regclass('retrosynthesis.jobs') AND attname='idempotency_key')]) AS valid""",
+}
+
+
+def validate_retrosynthesis_schema(connection, *, pipeline=False):
+    source = Path(__file__).resolve().parents[2] / "migrations/postgres" / (RETROSYNTHESIS_VERSION + ".sql")
+    if hashlib.sha256(source.read_bytes()).hexdigest() != RETROSYNTHESIS_CHECKSUM:
+        raise ValueError("Retrosynthesis SQL differs from the reviewed release")
+    if pipeline:
+        with connection.pipeline():
+            pending = {key: connection.execute(query) for key, query in _CHECKS.items()}
+
+    def read(key):
+        return pending[key] if pipeline else connection.execute(_CHECKS[key])
+
+    rows = read("columns").fetchall()
+    if {row["name"]: row["type"] for row in rows} != COLUMNS:
+        raise ValueError("Retrosynthesis columns differ from the reviewed contract")
+    row = read("isolation").fetchone()
+    if row is None or not row["protected"]:
+        raise ValueError("Retrosynthesis requires forced owner isolation")
+    rows = read("grants").fetchall()
     expected = sorted([("nexpoly_api", p, False) for p in ("SELECT",)]
                       + [("nexpoly_service", p, False) for p in ("SELECT", "INSERT", "UPDATE")]
                       + [("nexpoly_mutable_audit", "SELECT", False)])
     if [(r["role"], r["privilege"], r["grantable"]) for r in rows] != expected:
         raise ValueError("Retrosynthesis grants differ from the reviewed contract")
-    row = connection.execute("""SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid='retrosynthesis.jobs'::regclass
-        AND contype='u' AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='retrosynthesis.jobs'::regclass AND attname='owner_user_id'),
-        (SELECT attnum FROM pg_attribute WHERE attrelid='retrosynthesis.jobs'::regclass AND attname='idempotency_key')]) AS valid""").fetchone()
+    row = read("unique").fetchone()
     if not row["valid"]:
         raise ValueError("Retrosynthesis requires owner-scoped persistent idempotency")
     return {"version": RETROSYNTHESIS_VERSION, "validated": True}

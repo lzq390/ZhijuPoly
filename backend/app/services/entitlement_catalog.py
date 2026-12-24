@@ -4,6 +4,7 @@ Every caller already holds a fresh transaction. The first caller checks the
 public contract on its own connection, so a full pool cannot starve the check.
 Only completion is shared. No owner, connection or entitlement enters a batch.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import json
 import logging
@@ -38,13 +39,18 @@ def _validate(conn, key, owner):
     # Roll back the temporary GUC even on success. Keep the outer transaction
     # open and recheck the original role and owner before releasing the batch.
     with conn.transaction(force_rollback=True):
-        conn.execute("SELECT set_config('app.user_id','',true)")
-        conn.execute("LOCK TABLE governance.schema_migrations IN ACCESS SHARE MODE")
-        ledger = conn.execute("""
-            SELECT relkind='r' AND NOT relrowsecurity AS common FROM pg_catalog.pg_class
-            WHERE oid='governance.schema_migrations'::regclass
-        """).fetchone()
-        options = {"pipeline": True} if os.getenv("NEXPOLY_CAPACITY20_PIPELINE") == "1" else {}
+        pipeline = os.getenv("NEXPOLY_CAPACITY20_PIPELINE") == "1"
+        # Send in order. Do not read the ledger until the lock and its
+        # owner-independent visibility check have both succeeded.
+        with conn.pipeline() if pipeline else nullcontext():
+            conn.execute("SELECT set_config('app.user_id','',true)")
+            conn.execute("LOCK TABLE governance.schema_migrations IN ACCESS SHARE MODE")
+            checked = conn.execute("""
+                SELECT relkind='r' AND NOT relrowsecurity AS common FROM pg_catalog.pg_class
+                WHERE oid='governance.schema_migrations'::regclass
+            """)
+        ledger = checked.fetchone()
+        options = {"pipeline": True} if pipeline else {}
         if not ledger or not ledger["common"] or not validate_access_tier_schema(conn, **options):
             raise EntitlementPolicyError("A shared release ledger and completed cutover are required")
     if _identity(conn, owner) != key:
@@ -55,6 +61,7 @@ def _validate(conn, key, owner):
 class _Batch:
     deadline: float
     members: int = 1
+    flush: bool = False
     done: Event = field(default_factory=Event)
     passed: bool = False
 
@@ -67,7 +74,7 @@ class _Batches:
         self.pending = {}
         self.running = set()
 
-    def check(self, conn, *, owner):
+    def check(self, conn, *, owner, delivery=False):
         key = _identity(conn, owner)
         with self.condition:
             deadline = monotonic() + self.timeout
@@ -82,7 +89,12 @@ class _Batches:
                 try:
                     # Form the NEXT group while the previous check runs. New
                     # arrivals can never join or reuse the in-flight check.
-                    self.condition.wait_for(lambda: batch.members >= 20, min(self.window, self.timeout))
+                    # Allow a small coalescing window on the delivery path.
+                    # A delivery joining an open batch can end its idle wait,
+                    # but must still wait behind any check already in progress.
+                    window = min(self.window, 0.003) if delivery else self.window
+                    self.condition.wait_for(lambda: batch.members >= 20 or batch.flush,
+                                            min(window, self.timeout))
                     free = self.condition.wait_for(lambda: key not in self.running,
                                                    max(0, deadline - monotonic()))
                     if not free or monotonic() >= deadline:
@@ -94,7 +106,9 @@ class _Batches:
                     self.condition.notify_all()
             else:
                 batch.members += 1
-                if batch.members == 20:
+                if delivery:
+                    batch.flush = True
+                if batch.members == 20 or delivery:
                     self.condition.notify_all()
 
         if leader:

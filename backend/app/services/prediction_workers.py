@@ -3,10 +3,15 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextvars import ContextVar
 from multiprocessing import get_context
 from os import environ, getpid
 from pathlib import Path
 from threading import Lock
+
+
+# Process-local and unset outside the explicitly scoped offline rehearsal.
+_call_probe = ContextVar("rf_call_probe", default=None)
 
 
 def numeric_processes() -> int:
@@ -59,6 +64,12 @@ class NumericWorkers:
             return self._pool
 
     def call(self, fn, *args):
+        probe = _call_probe.get()
+        if probe is not None:
+            return probe(self, fn, args)
+        return self._submit(fn, *args)
+
+    def _submit(self, fn, *args):
         pool = self.start()
         try:
             return pool.submit(fn, *args).result()

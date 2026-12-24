@@ -5,13 +5,16 @@ here, and quota state never changes the native execution/resource guards.
 """
 from __future__ import annotations
 from functools import wraps, partial
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from io import BytesIO
+import asyncio
 import hashlib
 import inspect
 import json
 from typing import get_type_hints
 import math
+import os
+import time
 from uuid import uuid4
 
 import anyio
@@ -151,7 +154,186 @@ async def _call(repository, name, **values):
     return await run_in_threadpool(partial(getattr(repository, name), **values))
 
 
-def entitled_sync(module, *, prepare=None):
+def _reuse_rf_connection(request, module, prepare):
+    if (module != "predict" or prepare is None or os.getenv("NEXPOLY_CAPACITY20_CATALOG") != "1"
+            or os.getenv("NEXPOLY_CAPACITY20_RF_START") != "1"):
+        return False
+    from app.auth.context import is_service_context
+    from app.routers.predict import prepare_prediction, _upstream_admission
+
+    return (prepare is prepare_prediction and not is_service_context()
+            and _upstream_admission(request) is not None)
+
+
+def _admitted_rf_policy(request, module, prepare, spec):
+    """An already admitted RF POST can use reserve's own replay checks."""
+    if module != "predict" or getattr(request.state, "rf_prepare_stamps", None) is None:
+        return None
+    from app.services.entitlement_repository import _isolated_billing
+    if not _isolated_billing() or not _reuse_rf_connection(request, module, prepare):
+        return None
+    policy = getattr(request.app.state, "entitlement_policy", None)
+    if policy is None:
+        return None
+    try:
+        normalize_spec(policy, module, spec)
+    except (KeyError, TypeError, ValueError):
+        # A stored key remains replayable even after a policy change.
+        # Preserve the original lookup-before-rejection path in this case.
+        return None
+    return policy
+
+
+def _start_admitted_rf(repository, reservation, confirmed):
+    """Borrow once for three durable transitions, then return the connection before compute."""
+    from app.postgres_database import runtime_postgres_connection
+
+    owner = reservation["owner_user_id"]
+    with runtime_postgres_connection(repository.dsn) as connection:
+        result = repository.reserve(connection=connection, **reservation)
+        proceed = result["created"]
+        executor = "sync:" + uuid4().hex
+        for transition in (repository.begin_dispatch, repository.claim_running):
+            if not proceed:
+                break
+            # Keep the original recovery boundaries. Only acknowledged states
+            # may guide failure cleanup, even if the next commit loses its ACK.
+            connection.commit()
+            operation = result["operation"]
+            confirmed.append(operation)
+            # SET LOCAL expires at commit. Restore owner RLS before any query
+            # in the next transaction, exactly as a fresh checkout would.
+            connection.execute("SELECT set_config('app.user_id', %s, true)", (owner,))
+            result = transition(connection=connection, owner_user_id=owner,
+                                operation_id=operation["operation_id"], generation=operation["generation"],
+                                executor_id=executor)
+            proceed = result["transitioned"]
+    # Cancellation while reading a replay must never change that operation.
+    if proceed:
+        confirmed.append(result["operation"])
+    else:
+        confirmed.clear()
+    return proceed, result["operation"]
+
+
+async def _run_rf_worker(function, *args, limiter=None):
+    # Join the transaction before cancellation cleanup can inspect its result
+    # or release the upstream ticket. Task.cancel() can interrupt any COMMIT.
+    await anyio.lowlevel.checkpoint_if_cancelled()
+    interrupted = None
+    worker = asyncio.create_task(anyio.to_thread.run_sync(function, *args, limiter=limiter))
+    try:
+        with anyio.CancelScope(shield=True):
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError as exc:
+                    interrupted = exc
+        result = worker.result()
+    except Exception as exc:
+        if interrupted is not None:
+            raise interrupted from exc
+        raise
+    if interrupted is not None:
+        raise interrupted
+    await anyio.lowlevel.checkpoint_if_cancelled()
+    return result
+
+
+@asynccontextmanager
+async def _start_worker(request, share):
+    """Use one ordinary API token for the two sequential RF start calls."""
+    if not share:
+        yield _run_rf_worker
+        return
+    # Keep the default pool's FIFO place across the acknowledged running
+    # transition and native dispatch. Each call still joins its worker on
+    # cancellation. No DB checkout or numeric permit crosses the boundary.
+    async with anyio.to_thread.current_default_thread_limiter():
+        run = partial(_run_rf_worker, limiter=anyio.CapacityLimiter(1))
+        request.state.rf_start_worker = run
+        try:
+            yield run
+        finally:
+            del request.state.rf_start_worker
+
+
+async def _wait_for_rf_start(repository, reservation, remember, run):
+    confirmed = []
+    try:
+        started, operation = await run(_start_admitted_rf, repository, reservation, confirmed)
+    except BaseException:
+        if confirmed:
+            remember(confirmed[-1])
+        raise
+    remember(operation)
+    return started
+
+
+def _reconcile_operation(repository, owner, operation_id, reason, undispatched):
+    """Resolve uncertainty from a fresh receipt. Never reopen a terminal operation."""
+    current = repository.get(owner_user_id=owner, operation_id=operation_id)
+    if current and current["state"] not in core.TERMINAL_STATES:
+        identity = dict(owner_user_id=owner, operation_id=current["operation_id"],
+                        generation=current["generation"])
+        if undispatched and current["state"] == "reserved":
+            current = repository.release(**identity, reason="local_dispatch_not_started",
+                                         proof={"kind": "not_dispatched"})["operation"]
+        else:
+            current = repository.mark_unknown(**identity, reason=reason)["operation"]
+    return current
+
+
+async def _reconcile(repository, owner, operation, reuse_rf, reason, *, undispatched=False):
+    # A second Task.cancel() can interrupt an AnyIO shield. Join both the
+    # read-back and conditional write as one RF worker, including when the
+    # first cancellation happened during COMMIT.
+    run = _run_rf_worker if reuse_rf else run_in_threadpool
+    with anyio.CancelScope(shield=True):
+        try:
+            return await run(_reconcile_operation, repository, owner, operation["operation_id"],
+                             reason, undispatched)
+        except Exception:
+            return None  # The last durable state still holds the reservation.
+
+
+def _settlement_record(frozen, module, operation, body, data, request=None):
+    decision = qualify(frozen, module, operation["spec"], _facts(module, body, data, request), "completed")
+    if not decision["terminal"]:
+        return decision, None
+    record = {"http_status": 200, "payload": data}
+    try:
+        size = len(json.dumps(record, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+        failure = "result_retention_limit" if size > frozen["result_max_bytes"] else None
+    except (ValueError, TypeError):
+        failure = "invalid_result"
+    if failure:
+        record = {"http_status": 502, "payload": {"detail": {"code": failure,
+                  "message": "The operation did not produce a retainable result."}}}
+        decision = {"outcome": failure, "qualified": False}
+    return decision, record
+
+
+def _settle_admitted_rf(repository, owner, operation, body, data):
+    """Read the frozen policy and commit the receipt on one fresh owner checkout."""
+    from app.postgres_database import runtime_postgres_connection
+
+    with runtime_postgres_connection(repository.dsn) as connection:
+        frozen = repository.get_policy(connection=connection, policy_version=operation["policy_version"])
+        decision, record = _settlement_record(frozen, "predict", operation, body, data)
+        identity = dict(connection=connection, owner_user_id=owner, operation_id=operation["operation_id"],
+                        generation=operation["generation"])
+        if record is None:
+            settled = repository.mark_unknown(**identity, reason="result_evidence_missing")
+        else:
+            settled = repository.settle(**identity, outcome=decision["outcome"], qualified=decision["qualified"],
+                                        result_json=record)
+    # Timestamp only after the connection manager acknowledges COMMIT and
+    # returns the checkout. Response authorization happens outside this scope.
+    return settled, record, time.monotonic_ns()
+
+
+def entitled_sync(module, *, prepare=None, share_rf_worker=False):
     """Wrap a typed FastAPI endpoint, inside validation and existing authentication."""
     def decorate(function):
         hints = get_type_hints(function)
@@ -185,52 +367,74 @@ def entitled_sync(module, *, prepare=None):
             key = request_idempotency_key(request)
             preparation = AsyncExitStack()
             operation = None
+            def remember(value):
+                nonlocal operation
+                operation = value
+                request.state.usage_operation_id = str(value["operation_id"])
+                request.state.usage_operation_state = value["state"]
+
             execution_started = False
             body = {}
             try:
                 body, spec = await _request_data(module, arguments, request)
                 fingerprint = request_fingerprint(body)
-                existing = await _call(repository, "lookup", owner_user_id=owner, module=module,
-                                       idempotency_key=key, request_fingerprint=fingerprint)
-                if existing:
-                    request.state.usage_operation_id = str(existing["operation_id"])
-                    request.state.usage_operation_state = existing["state"]
-                    return _replay(existing)
-                _, policy = service_from_request(request)
-                try:
-                    normalize_spec(policy, module, spec)
-                except ValueError as exc:
-                    raise HTTPException(422, detail={"code": "usage_specification_exceeded",
-                                                    "message": "Task exceeds its permitted specification."}) from exc
+                policy = _admitted_rf_policy(request, module, prepare, spec)
+                share_start = share_rf_worker and policy is not None
+                if policy is None:
+                    existing = await _call(repository, "lookup", owner_user_id=owner, module=module,
+                                           idempotency_key=key, request_fingerprint=fingerprint)
+                    if existing:
+                        request.state.usage_operation_id = str(existing["operation_id"])
+                        request.state.usage_operation_state = existing["state"]
+                        return _replay(existing)
+                    _, policy = service_from_request(request)
+                    try:
+                        normalize_spec(policy, module, spec)
+                    except ValueError as exc:
+                        raise HTTPException(422, detail={"code": "usage_specification_exceeded",
+                                                        "message": "Task exceeds its permitted specification."}) from exc
                 # Queued local work owns no quota or executor while it waits. A replay above never queues.
                 if prepare is not None:
                     await preparation.enter_async_context(prepare(request, arguments))
-                reserved = await _call(repository, "reserve", owner_user_id=owner, module=module,
+                reservation = dict(owner_user_id=owner, module=module,
                     idempotency_key=key, request_fingerprint=fingerprint,
                     policy_version=policy["version"], spec=spec)
-                operation = reserved["operation"]
-                request.state.usage_operation_id = str(operation["operation_id"])
-                request.state.usage_operation_state = operation["state"]
-                if not reserved["created"]:
-                    return _replay(operation)
-                executor = "sync:" + uuid4().hex
-                dispatch = await _call(repository, "begin_dispatch", owner_user_id=owner,
-                    operation_id=operation["operation_id"], generation=operation["generation"], executor_id=executor)
-                operation = dispatch["operation"]
-                request.state.usage_operation_state = operation["state"]
-                if not dispatch["transitioned"]:
-                    return _replay(operation)
-                claim = await _call(repository, "claim_running", owner_user_id=owner,
-                    operation_id=operation["operation_id"], generation=operation["generation"], executor_id=executor)
-                operation = claim["operation"]
-                request.state.usage_operation_state = operation["state"]
-                if not claim["transitioned"]:
-                    return _replay(operation)
-                execution_started = True
+                reuse_rf = _reuse_rf_connection(request, module, prepare)
+                if not reuse_rf:
+                    reserved = await _call(repository, "reserve", **reservation)
+                    remember(reserved["operation"])
+                    if not reserved["created"]:
+                        return _replay(operation)
+                    executor = "sync:" + uuid4().hex
+                    dispatch = await _call(repository, "begin_dispatch", owner_user_id=owner,
+                        operation_id=operation["operation_id"], generation=operation["generation"], executor_id=executor)
+                    remember(dispatch["operation"])
+                    if not dispatch["transitioned"]:
+                        return _replay(operation)
+                    claim = await _call(repository, "claim_running", owner_user_id=owner,
+                        operation_id=operation["operation_id"], generation=operation["generation"], executor_id=executor)
+                    remember(claim["operation"])
+                    if not claim["transitioned"]:
+                        return _replay(operation)
                 try:
-                    result = await invoke(*args, **kwargs)
+                    if reuse_rf:
+                        stamps = getattr(request.state, "rf_prepare_stamps", None)
+                        if stamps is not None:
+                            stamps["request_ns"] = time.monotonic_ns()
+                        async with _start_worker(request, share_start) as run:
+                            if not await _wait_for_rf_start(repository, reservation, remember, run):
+                                return _replay(operation)
+                            if stamps is not None:
+                                stamps["running_ns"] = time.monotonic_ns()
+                            execution_started = True
+                            result = await invoke(*args, **kwargs)
+                    else:
+                        execution_started = True
+                        result = await invoke(*args, **kwargs)
                     await preparation.aclose()
                 except HTTPException as exc:
+                    if not execution_started:
+                        raise
                     if module == "online_knowledge" and exc.status_code >= 500:
                         with anyio.CancelScope(shield=True):
                             marked = await _call(repository, "mark_unknown", owner_user_id=owner,
@@ -252,46 +456,36 @@ def entitled_sync(module, *, prepare=None):
                     raise
                 # The stored response bypasses FastAPI's response model on both delivery and replay.
                 data = jsonable_encoder(result, exclude_none=module == "predict")
-                frozen = await _call(repository, "get_policy", policy_version=operation["policy_version"])
-                decision = qualify(frozen, module, operation["spec"], _facts(module, body, data, request), "completed")
-                if not decision["terminal"]:
-                    await _call(repository, "mark_unknown", owner_user_id=owner,
-                        operation_id=operation["operation_id"], generation=operation["generation"],
-                        reason="result_evidence_missing")
+                if reuse_rf:
+                    request.state.rf_settle_start_ns = time.monotonic_ns()
+                    settled, record, committed_ns = await _run_rf_worker(
+                        _settle_admitted_rf, repository, owner, operation, body, data)
+                    if settled["transitioned"] and settled["operation"]["state"] == "succeeded":
+                        request.state.rf_settled_ns = committed_ns
+                else:
+                    frozen = await _call(repository, "get_policy", policy_version=operation["policy_version"])
+                    decision, record = _settlement_record(frozen, module, operation, body, data, request)
+                    if record is None:
+                        await _call(repository, "mark_unknown", owner_user_id=owner,
+                            operation_id=operation["operation_id"], generation=operation["generation"],
+                            reason="result_evidence_missing")
+                    else:
+                        with anyio.CancelScope(shield=True):
+                            settled = await _call(repository, "settle", owner_user_id=owner,
+                                operation_id=operation["operation_id"], generation=operation["generation"],
+                                outcome=decision["outcome"], qualified=decision["qualified"], result_json=record)
+                if record is None:
                     request.state.usage_operation_state = "unknown"
                     raise HTTPException(503, detail={"code": "usage_result_unconfirmed"},
                                         headers=operation_header(operation))
-                record = {"http_status": 200, "payload": data}
-                try:
-                    size = len(json.dumps(record, ensure_ascii=True, sort_keys=True, separators=(",",":"), allow_nan=False).encode())
-                    failure = "result_retention_limit" if size > frozen["result_max_bytes"] else None
-                except (ValueError,TypeError):
-                    failure = "invalid_result"
-                if failure:
-                    record = {"http_status":502, "payload":{"detail":{"code":failure,
-                              "message":"The operation did not produce a retainable result."}}}
-                    decision = {"outcome":failure,"qualified":False}
-                with anyio.CancelScope(shield=True):
-                    settled = await _call(repository, "settle", owner_user_id=owner,
-                        operation_id=operation["operation_id"], generation=operation["generation"],
-                        outcome=decision["outcome"], qualified=decision["qualified"], result_json=record)
                 request.state.usage_operation_state = settled["operation"]["state"]
                 return JSONResponse(record["payload"], status_code=record["http_status"],
                                     headers=operation_header(settled["operation"]))
             except core.EntitlementError as exc:
                 if operation is not None:
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            current = await _call(repository, "get", owner_user_id=owner,
-                                                  operation_id=operation["operation_id"])
-                            if current and current["state"] not in core.TERMINAL_STATES:
-                                current = (await _call(repository, "mark_unknown", owner_user_id=owner,
-                                    operation_id=current["operation_id"], generation=current["generation"],
-                                    reason="entitlement_ack_unconfirmed"))["operation"]
-                            if current:
-                                request.state.usage_operation_state = current["state"]
-                        except Exception:
-                            pass
+                    current = await _reconcile(repository, owner, operation, reuse_rf, "entitlement_ack_unconfirmed")
+                    if current:
+                        request.state.usage_operation_state = current["state"]
                 failure = public_entitlement_error(exc)
                 if operation is not None:
                     failure.headers = {**(failure.headers or {}), **operation_header(operation)}
@@ -302,21 +496,8 @@ def entitled_sync(module, *, prepare=None):
                 if operation is not None:
                     # A database ACK may be lost after commit. Never execute a
                     # second time or release uncertain in-flight work here.
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            current = await _call(repository, "get", owner_user_id=owner,
-                                                  operation_id=operation["operation_id"])
-                            if current and current["state"] not in core.TERMINAL_STATES:
-                                if not execution_started and current["state"] == "reserved":
-                                    await _call(repository, "release", owner_user_id=owner,
-                                        operation_id=current["operation_id"], generation=current["generation"],
-                                        reason="local_dispatch_not_started", proof={"kind": "not_dispatched"})
-                                else:
-                                    await _call(repository, "mark_unknown", owner_user_id=owner,
-                                        operation_id=current["operation_id"], generation=current["generation"],
-                                        reason="local_result_unconfirmed")
-                        except Exception:
-                            pass  # Last durable state keeps the reservation held.
+                    await _reconcile(repository, owner, operation, reuse_rf, "local_result_unconfirmed",
+                                     undispatched=not execution_started)
                 raise
             finally:
                 await preparation.aclose()

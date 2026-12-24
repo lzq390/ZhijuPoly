@@ -51,6 +51,13 @@ def test_readiness_backup_and_membership_survive_new_ledger(retro_schema_db, mon
         c.execute("SELECT set_config('app.user_id',%s,true)", (owner,))
         assert resolve_access_tier(c, owner_user_id=owner) == "free"
         assert validate_retrosynthesis_schema(c)["validated"]
+        c.execute("SET LOCAL search_path=pg_catalog,public")
+        state = "SELECT current_setting('app.user_id'), current_setting('search_path') AS path"
+        before = c.execute(state).fetchone()
+        assert validate_application_migration_ledger(
+            c, require_usage=False, require_entitlements=False, pipeline=True
+        ) == expected_isolation_ledger(RETROSYNTHESIS_VERSION)
+        assert c.execute(state).fetchone() == before
 
 
 @pytest.mark.parametrize("target", ["user-isolation-current", "membership-0025", "retrosynthesis-0026"])
@@ -93,12 +100,21 @@ def test_membership_preflight_rejects_unregistered_successor(retro_schema_db, dr
             c.execute("DELETE FROM governance.schema_migrations WHERE version='0027_unregistered'")
 
 
-def test_privilege_drift_is_rejected(retro_schema_db):
+@pytest.mark.parametrize("ddl, error", [
+    ("GRANT UPDATE ON retrosynthesis.jobs TO nexpoly_api", "grants"),
+    ("ALTER TABLE retrosynthesis.jobs NO FORCE ROW LEVEL SECURITY", "forced owner isolation"),
+    ("ALTER TABLE retrosynthesis.jobs DROP CONSTRAINT jobs_owner_user_id_idempotency_key_key", "idempotency"),
+    ("ALTER TABLE retrosynthesis.jobs RENAME TO missing_jobs", "columns"),
+])
+def test_catalog_drift_is_rejected_by_both_readers(retro_schema_db, ddl, error):
     with psycopg.connect(retro_schema_db["admin"], row_factory=dict_row) as c:
-        c.execute("GRANT UPDATE ON retrosynthesis.jobs TO nexpoly_api")
-        with pytest.raises(ValueError, match="grants"):
-            validate_retrosynthesis_schema(c)
-        c.rollback()
+        with c.transaction(force_rollback=True):
+            c.execute(ddl)
+            for pipeline in (False, True):
+                with pytest.raises(ValueError, match=error):
+                    validate_application_migration_ledger(
+                        c, require_usage=False, require_entitlements=False, pipeline=pipeline)
+        assert validate_retrosynthesis_schema(c, pipeline=True)["validated"]
 
 
 def test_dump_restore_preserves_jobs_idempotency_and_owner_isolation(retro_schema_db, tmp_path):

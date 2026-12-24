@@ -67,7 +67,9 @@ def test_keys_unique_per_task_kind_attempt_and_stable_on_retry():
     assert all(len(key) <= 256 for key in keys)
 
 
-def test_root_waits_for_real_child_and_cross_context_close():
+@pytest.mark.parametrize("parallel", ["0", "1"])
+def test_root_waits_for_real_child_and_cross_context_close(monkeypatch, parallel):
+    monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", parallel)
     usage, repo = collector()
     span = root(usage)
     with usage_scope(span.context, collector=usage):
@@ -147,10 +149,11 @@ def test_independent_rf_starts_overlap_but_must_commit_before_execution(monkeypa
     assert sorted(seen) == sorted([OWNER, OTHER])
 
 
-def test_rf_write_failure_still_blocks_start_and_retries_exact_terminal(monkeypatch):
+@pytest.mark.parametrize("kind", ["task", "execution"])
+def test_rf_write_failure_still_blocks_start_and_retries_exact_terminal(monkeypatch, kind):
     monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", "1")
     usage, repo = collector()
-    context = UsageContext(OWNER, "predict", "request:a", kind="execution")
+    context = UsageContext(OWNER, "predict", "request:" + str(uuid4()), kind=kind)
     repo.fail = lambda event: True
     with pytest.raises(UsageMeteringUnavailable):
         with UsageSpan(context, usage):
@@ -162,7 +165,7 @@ def test_rf_write_failure_still_blocks_start_and_retries_exact_terminal(monkeypa
     failed = repo.attempts[-1]
     assert usage.snapshot()["pending_terminal_events"] == 1
     repo.fail = lambda event: False
-    with UsageSpan(UsageContext(OTHER, "predict", "request:b", kind="execution"), usage):
+    with UsageSpan(UsageContext(OTHER, "predict", "request:" + str(uuid4()), kind=kind), usage):
         assert repo.attempts[-2] == failed
     assert not usage.snapshot()["degraded"]
 
@@ -190,7 +193,44 @@ def run_request(app, usage, method="POST", path="/api/v1/predict", owner=OWNER):
     return output
 
 
-def test_begin_failure_503_prevents_business_and_body_read():
+def test_parallel_rf_http_roots_commit_before_business_and_after_children(monkeypatch):
+    from threading import Barrier
+
+    monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", "1")
+    usage, repo = collector()
+    starts, finishes = Barrier(2, timeout=5), Barrier(2, timeout=5)
+
+    def observe(event):
+        assert current_owner_id() == event["owner_user_id"]
+        if event["kind"] == "task":
+            (starts if event["status"] == "running" else finishes).wait()
+        return False
+
+    repo.fail = observe
+
+    async def app(scope, receive, send):
+        context = current_usage_context()
+        assert context.owner_user_id == current_owner_id()
+        assert any(e["task_id"] == context.task_id and e["status"] == "running" for e in repo.events)
+        with usage_span("predict"):
+            pass
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    with ThreadPoolExecutor(2) as pool:
+        requests = [pool.submit(run_request, app, usage, owner=user) for user in (OWNER, OTHER)]
+        assert all(request.result(timeout=12)[0]["status"] == 200 for request in requests)
+    for user in (OWNER, OTHER):
+        events = [e for e in repo.events if e["owner_user_id"] == user]
+        assert [(e["kind"], e["status"]) for e in events] == [
+            ("task", "running"), ("execution", "running"), ("execution", "completed"), ("task", "completed")]
+        assert {e["root_task_id"] for e in events} == {events[0]["task_id"]}
+    assert not usage.snapshot()["degraded"]
+
+
+@pytest.mark.parametrize("parallel", ["0", "1"])
+def test_begin_failure_503_prevents_business_and_body_read(monkeypatch, parallel):
+    monkeypatch.setenv("RF_PREDICTION_PARALLEL_METERING", parallel)
     usage, repo = collector()
     repo.fail = lambda event: True
     async def app(scope, receive, send):

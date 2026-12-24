@@ -149,7 +149,9 @@ def test_prediction_queue_rejects_invalid_bounds(monkeypatch, capacity, timeout)
         rf.configured_queue()
 
 
-def test_single_row_matches_all_nine_serial_forests_bit_for_bit(monkeypatch):
+@pytest.mark.parametrize("kernel", ["0", "1"])
+def test_single_row_matches_all_nine_serial_forests_bit_for_bit(monkeypatch, kernel):
+    monkeypatch.setenv("RF_PREDICTION_TREE_KERNEL", kernel)
     assert len(predictor.PROPERTY_MODELS) == 9
     rows = [predictor.smiles_to_features("*CC*"), predictor.smiles_to_features("CCOC"),
             predictor._normalize_feature_vector([np.nan, np.inf, -np.inf, 1e9, -1e9] * 42)]
@@ -160,6 +162,11 @@ def test_single_row_matches_all_nine_serial_forests_bit_for_bit(monkeypatch):
         references = [float(forest.predict(x)[0]) for x in rows]
         # A fallback for every input would trivially match the reference.
         monkeypatch.setattr(forest, "predict", lambda x: pytest.fail("single-row path not used"))
+        if kernel == "1":
+            import sklearn
+            if sklearn.__version__ == "1.8.0":
+                monkeypatch.setattr(forest.estimators_[0], "predict",
+                                    lambda *a, **kw: pytest.fail("direct tree path not used"))
         for features, expected in zip(rows, references, strict=True):
             value = predictor._predict_single_row(forest, features)
             assert type(value) is float and value.hex() == expected.hex(), name

@@ -35,6 +35,51 @@ def accepted_release_ledgers():
     return [base, polymer, literature, billing, [*billing, {"version": RETROSYNTHESIS_VERSION, "checksum": RETROSYNTHESIS_CHECKSUM}]]
 
 
+_BILLING_SCHEMA = """SELECT count(*) AS n,bool_and(c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity) AS protected
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='billing' AND c.relname IN ('accounts','subscriptions')"""
+_BILLING_TIER = """SELECT CASE WHEN a.override_tier IS NOT NULL THEN a.override_tier
+                  WHEN a.legacy_member OR s.paid_through>clock_timestamp() THEN 'member' ELSE 'free' END AS tier"""
+_BILLING_FROM = """ FROM billing.accounts a LEFT JOIN billing.subscriptions s USING(owner_user_id)
+                WHERE a.owner_user_id=%s"""
+
+
+def resolve_billing_membership(connection, *, owner_user_id):
+    """Read tier and subscription deadline together on a billing-only, owner-bound path.
+
+    Never fall back to a pre-cutover membership. Validate the live catalog and
+    exact ledger before issuing any query touching private billing rows.
+    """
+    try:
+        owner = str(UUID(str(owner_user_id)))
+    except (ValueError, TypeError, AttributeError):
+        raise EntitlementPolicyError("Invalid access owner") from None
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("""
+            SELECT to_regclass('usage_entitlements.owner_entitlements') AS tiers,
+                   to_regclass('governance.schema_migrations') AS ledger,
+                   current_setting('app.user_id',true) AS actor,
+                   (SELECT json_agg(entry ORDER BY entry.version)
+                      FROM (SELECT version,checksum FROM governance.schema_migrations) AS entry) AS releases,
+                   checked.n, checked.protected
+              FROM (""" + _BILLING_SCHEMA + """) AS checked""")
+        contract = cursor.fetchone()
+        if (not contract or contract["tiers"] is None or contract["ledger"] is None or
+                contract["actor"] != owner or contract["n"] != 2 or not contract["protected"]):
+            raise EntitlementPolicyError("Membership access-tier isolation is invalid")
+        ledger = contract["releases"]
+        if (not ledger or ledger not in accepted_release_ledgers() or
+                ledger[-1]["version"] not in {BILLING_VERSION, RETROSYNTHESIS_VERSION}):
+            raise EntitlementPolicyError("An exact billing release ledger is required")
+        cursor.execute(_BILLING_TIER + """,
+               CASE WHEN a.override_tier='member' OR (a.override_tier IS NULL AND a.legacy_member)
+                    THEN NULL ELSE s.paid_through END AS paid_until""" + _BILLING_FROM, (owner,))
+        row = cursor.fetchone()
+        if row is not None and row["tier"] not in {"member", "free"}:
+            raise EntitlementPolicyError("Unrecognized membership access tier")
+        return row
+
+
 def resolve_access_tier(connection,*,owner_user_id):
     """Read only, no commits/auth locks/fallback on errors; caller owns start lock."""
     try: owner=str(UUID(str(owner_user_id)))
@@ -55,16 +100,11 @@ def resolve_access_tier(connection,*,owner_user_id):
         if ledger[-1]["version"] in {BILLING_VERSION, RETROSYNTHESIS_VERSION}:
             # Authority is evaluated on every HTTP admission and first start;
             # expiration does not depend on a scheduler or the collection flag.
-            cursor.execute("""SELECT count(*) AS n,bool_and(c.relkind='r' AND c.relrowsecurity AND c.relforcerowsecurity) AS protected
-                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                WHERE n.nspname='billing' AND c.relname IN ('accounts','subscriptions')""")
+            cursor.execute(_BILLING_SCHEMA)
             schema = cursor.fetchone()
             if schema["n"] != 2 or not schema["protected"]:
                 raise EntitlementPolicyError("Membership access-tier isolation is invalid")
-            cursor.execute("""SELECT CASE WHEN a.override_tier IS NOT NULL THEN a.override_tier
-                  WHEN a.legacy_member OR s.paid_through>clock_timestamp() THEN 'member' ELSE 'free' END AS tier
-                FROM billing.accounts a LEFT JOIN billing.subscriptions s USING(owner_user_id)
-                WHERE a.owner_user_id=%s""", (owner,))
+            cursor.execute(_BILLING_TIER + _BILLING_FROM, (owner,))
             row = cursor.fetchone()
             if row is None:
                 return "free"

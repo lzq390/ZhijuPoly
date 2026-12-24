@@ -123,13 +123,18 @@ class UsageCollector:
         ).hexdigest()
         key = (context.owner_user_id, context.module, context.task_id, context.attempt_id,
                context.kind, str(event["event_key"]))
-        # Only independently admitted RF executions can write in parallel.
-        # Each uses its own owner-bound transaction, and the span still waits
-        # for a durable start before invoking the next forest. Always serialize
-        # initialization, pending retries and caller-owned transactions.
+        # The synchronous prediction middleware creates one fresh request ID
+        # and UsageSpan per HTTP call. Its span lock orders start and finish,
+        # and child retentions keep the root open until execution has ended.
+        # Each write still waits for its own owner-bound transaction to commit.
+        parallel_rf = self._parallel_rf and context.module == "predict" and (
+            context.kind == "execution" or
+            (context.kind == "task" and context.parent_task_id is None
+             and context.root_task_id == context.task_id and context.task_id.startswith("request:")
+             and context.source == "runtime" and context.attempt_id == "1")
+        )
         with self._lock:
-            independent = (self._parallel_rf and context.module == "predict" and context.kind == "execution"
-                           and connection is None and self._repository is not None
+            independent = (parallel_rf and connection is None and self._repository is not None
                            and not self._pending and not self._degraded)
         if independent:
             try:

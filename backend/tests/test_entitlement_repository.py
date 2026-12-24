@@ -703,3 +703,20 @@ def test_access_tier_rejects_ledger_drift_before_reading_a_tier(monkeypatch, mut
     with pytest.raises(ent.EntitlementPolicyError, match="exact release-known"):
         resolve_access_tier(connection, owner_user_id="10000000-0000-0000-0000-000000000001")
     assert connection.tier_reads == 0
+
+
+def test_finished_observation_keeps_ownership_and_exact_replay(entitlement_db, owner):
+    p = policy(entitlement_db, owner)
+    with connection(entitlement_db, owner) as c:
+        op = reserve(c, owner, p)["operation"]
+        values = dict(owner_user_id=owner, module="predict", request_id=str(uuid4()),
+                      phase="finished", occurred_at=datetime.now(timezone.utc), http_status=403,
+                      operation_id=op["operation_id"], outcome="response_finished")
+        assert ent.record_request(c, **values) == {"inserted": True}
+        assert ent.record_request(c, **values) == {"inserted": False}
+        for changes, code in ((dict(http_status=200), "request_observation_conflict"),
+                              (dict(module="query"), "operation_not_found"),
+                              (dict(operation_id=str(uuid4())), "operation_not_found")):
+            with pytest.raises(ent.EntitlementConflict) as conflict:
+                ent.record_request(c, **{**values, **changes})
+            assert conflict.value.code == code

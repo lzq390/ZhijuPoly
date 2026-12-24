@@ -66,15 +66,33 @@ def _resolve_access_tier(self, *, owner_user_id, connection=None):
     if connection is not None:
         return read_access_tier(connection, owner_user_id=owner_user_id)
     with postgres_connection(self.dsn) as active:
-        if os.getenv("NEXPOLY_CAPACITY20_CATALOG") == "1":
-            from app.auth.context import current_owner_id, is_service_context
-            if not is_service_context() and current_owner_id(required=False) == str(owner_user_id):
-                from app.services.entitlement_catalog import check_catalog
-                check_catalog(active, owner=str(owner_user_id))
-                return core.resolve_access_tier(active, owner_user_id=owner_user_id)
-        return read_access_tier(active, owner_user_id=owner_user_id)
+        return read_runtime_access_tier(active, owner_user_id=owner_user_id)
+
+
+def read_runtime_access_tier(active, *, owner_user_id):
+    """Read current rights in a fresh, owner-bound runtime transaction."""
+    if os.getenv("NEXPOLY_CAPACITY20_CATALOG") == "1":
+        from app.auth.context import current_owner_id, is_service_context
+        if not is_service_context() and current_owner_id(required=False) == str(owner_user_id):
+            from app.services.entitlement_catalog import check_catalog
+            check_catalog(active, owner=str(owner_user_id))
+            if _isolated_billing():
+                from task_usage.entitlement_access import resolve_billing_membership
+                current = resolve_billing_membership(active, owner_user_id=owner_user_id)
+                return current["tier"] if current else "free"
+            return core.resolve_access_tier(active, owner_user_id=owner_user_id)
+    return read_access_tier(active, owner_user_id=owner_user_id)
 
 EntitlementRepository.resolve_access_tier = _resolve_access_tier
+
+def _isolated_billing():
+    # The disposable chain has a known billing cutover. Never assume it
+    # for a general API or for an ownerless service transaction.
+    return all(os.getenv(key) == "1" for key in (
+        "DEV9001_DISPOSABLE_CI", "DEV9001_CHAIN_MIXED", "NEXPOLY_CAPACITY20_CATALOG",
+        "NEXPOLY_CAPACITY20_RF_START", "NEXPOLY_CAPACITY20_PIPELINE",
+    ))
+
 
 def _saved_schema_available(active):
     """Historical private results remain readable when collection is disabled."""
@@ -90,10 +108,13 @@ def _saved_schema_available(active):
                 if cursor.fetchone():
                     raise ValueError("Entitlement migration claims missing saved-operation tables")
             return False
-    ledger=validate_application_migration_ledger(active,require_usage=False,require_entitlements=False)
+    # Preserve the private repeatable-read snapshot. Only pipeline the
+    # catalog statements, never join a different transaction's batch.
+    options = {"pipeline": True} if _isolated_billing() else {}
+    ledger=validate_application_migration_ledger(active,require_usage=False,require_entitlements=False, **options)
     if not any(row["version"] == ENTITLEMENT_VERSION for row in ledger):
         raise ValueError("Saved entitlement schema has no exact known migration")
-    validate_entitlement_schema(active)
+    validate_entitlement_schema(active, **options)
     return True
 
 def _read_saved(self,name,*,owner_user_id,connection=None,**kwargs):
