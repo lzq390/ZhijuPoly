@@ -598,17 +598,116 @@ def load_external_reservations(path: Path) -> ExternalReservationPolicy:
     )
 
 
+DEV9001_M4_CLAIM_ENV = "NEXPOLY_DEV9001_M4_CLAIM"
+
+
+def parse_dev9001_m4_claim(claim: str) -> tuple[str, str]:
+    """Bind one Docker identity to a reviewed non-Broker physical UUID."""
+    if not isinstance(claim, str) or not re.fullmatch(
+        r"[0-9a-f]{64}@GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", claim
+    ):
+        raise ValueError("invalid dev9001 M4 container and GPU identity")
+    container_id, uuid = claim.split("@")
+    if uuid in EXPECTED_GPU_UUIDS.values():
+        raise ValueError("M4 cannot use a managed GPU")
+    return container_id, uuid
+
+
+def _require_dev9001_m4_device(raw: dict, uuid: str) -> None:
+    """Validate the *entire* pinned M4 declaration before normal token resolution."""
+    host = raw["HostConfig"]
+    config = raw["Config"]
+    requests = host.get("DeviceRequests")
+    if (
+        not isinstance(requests, list)
+        or len(requests) != 1
+        or not isinstance(requests[0], dict)
+        or requests[0].get("Driver") not in ("", "nvidia")
+        or type(requests[0].get("Count")) is not int
+        or requests[0]["Count"] != 0
+        or requests[0].get("DeviceIDs") != [uuid]
+        or requests[0].get("Capabilities") != [["gpu"]]
+        or requests[0].get("Options") not in (None, {})
+        or host.get("Privileged") is not False
+        or host.get("ReadonlyRootfs") is not True
+        or host.get("NetworkMode") != "none"
+        or host.get("Runtime") != "runc"
+        or host.get("CapDrop") != ["ALL"]
+        or any(host.get(field) not in (None, []) for field in (
+            "Devices", "DeviceCgroupRules", "CapAdd", "CDIDevices"
+        ))
+        or any(key.startswith("com.nexpoly.gpu.") for key in (config.get("Labels") or {}))
+        or raw["RestartCount"] != 0
+        or raw["State"].get("Paused") or raw["State"].get("Restarting")
+    ):
+        raise ValueError("invalid M4 Docker device authority")
+    if not isinstance(raw.get("Mounts"), list):
+        raise ValueError("M4 Docker mount inventory is unavailable")
+    for mount in raw["Mounts"]:
+        if not isinstance(mount, dict) or mount.get("Type") not in ("bind", "tmpfs"):
+            raise ValueError("unexpected M4 Docker mount")
+        paths = [mount.get("Destination")]
+        if mount["Type"] == "bind":
+            paths.append(mount.get("Source"))
+        for path in paths:
+            if (
+                not isinstance(path, str) or not path.startswith("/")
+                or path == "/" or "//" in path or ".." in Path(path).parts or str(Path(path)) != path
+                or path.split("/")[1] in {"dev", "sys", "proc"}
+                or path.endswith("/docker.sock")
+            ):
+                raise ValueError("unexpected M4 Docker device mount")
+    required = {
+        "NEXPOLY_DEV9001_RUNTIME": "1",
+        "M4_LOCAL_MODEL": "qwen2.5-7b-instruct",
+        "M4_LOCAL_MODEL_QUEUE": "1",
+        "NVIDIA_VISIBLE_DEVICES": uuid,
+        "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+        "CUDA_VISIBLE_DEVICES": "0",
+    }
+    seen = set()
+    for entry in config.get("Env") or []:
+        if not isinstance(entry, str):
+            raise ValueError("invalid M4 environment")
+        key, _, value = entry.partition("=")
+        if key.startswith(("CUDA_MPS_", "NEXPOLY_GPU_")):
+            raise ValueError("M4 must be independent of MPS and Broker")
+        if key in required:
+            if key in seen or required[key] != value:
+                raise ValueError("ambiguous M4 GPU environment")
+            seen.add(key)
+    if seen != required.keys():
+        raise ValueError("incomplete M4 GPU environment")
+
+
 def query_docker_gpu_claims(
     *,
     run=subprocess.run,
     deadline: float | None = None,
     monotonic: Callable[[], float] = time.monotonic,
+    dev9001_m4_claim: str | None = None,
 ) -> tuple[DockerGpuClaim, ...]:
     run = _deadline_bounded_run(
         run,
         deadline=deadline,
         monotonic=monotonic,
     )
+
+    m4_id = m4_uuid = None
+    if dev9001_m4_claim is not None:
+        try:
+            m4_id, m4_uuid = parse_dev9001_m4_claim(dev9001_m4_claim)
+            identity = run(
+                ["nvidia-smi", "-i", "0", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
+                check=True, capture_output=True, text=True, timeout=5,
+            )
+            rows = [[v.strip() for v in row.split(",")] for row in identity.stdout.splitlines()]
+            if rows != [["0", m4_uuid]]:
+                raise ValueError("M4 physical GPU0 identity differs")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise BrokerError(
+                "gpu_claim_inventory_unavailable", "M4 physical GPU0 identity is unavailable"
+            ) from exc
 
     def list_container_ids() -> tuple[str, ...]:
         _ensure_admission_open(deadline, monotonic=monotonic)
@@ -629,7 +728,8 @@ def query_docker_gpu_claims(
             line.strip() for line in listed.stdout.splitlines() if line.strip()
         )
         if (
-            len(container_ids) != len(set(container_ids))
+            (m4_id is not None and m4_id not in container_ids)
+            or len(container_ids) != len(set(container_ids))
             or any(
                 len(container_id) != 64
                 or any(
@@ -696,6 +796,9 @@ def query_docker_gpu_claims(
                 if (
                     not isinstance(container_id, str)
                     or container_id not in expected_ids
+                    or not isinstance(state, dict)
+                    or not isinstance(config, dict)
+                    or not isinstance(host_config, dict)
                     or state.get("Running") is not True
                     or isinstance(state.get("Pid"), bool)
                     or not isinstance(state.get("Pid"), int)
@@ -715,6 +818,19 @@ def query_docker_gpu_claims(
                     state.get("StartedAt")
                 )
                 labels = config.get("Labels") or {}
+                if container_id == m4_id:
+                    # Keep the complete identity in both Docker CAS passes. GPU0
+                    # never enters the managed policy, registration or allocator.
+                    _require_dev9001_m4_device(raw, m4_uuid)
+                    claims.append(DockerGpuClaim(
+                        container_id=container_id, init_pid=state["Pid"],
+                        started_at=started_at, restart_count=restart_count,
+                        registration_id=None, component=None, environment=None,
+                        compose_project=labels.get("com.docker.compose.project"),
+                        compose_service=labels.get("com.docker.compose.service"),
+                        gpu_uuids=frozenset({m4_uuid}),
+                    ))
+                    continue
                 device_request_claims: set[str] = set()
                 environment_claims: set[str] = set()
                 has_gpu_device_request = False
@@ -739,6 +855,10 @@ def query_docker_gpu_claims(
                 for environment_entry in config.get("Env") or []:
                     if not isinstance(environment_entry, str):
                         raise ValueError("invalid Docker environment")
+                    # The CPU portal also names M4_LOCAL_MODEL as a socket
+                    # client. Only the provider owns the local model queue.
+                    if m4_id is not None and environment_entry == "M4_LOCAL_MODEL_QUEUE=1":
+                        raise ValueError("unexpected second M4 model container")
                     if not environment_entry.startswith(
                         "NVIDIA_VISIBLE_DEVICES="
                     ):
@@ -3470,6 +3590,7 @@ class ExternalGpuGuard:
         authorized_mps_server_pids=None,
         mps_authority_query=None,
         allow_descriptor_mps_authority: bool = False,
+        dev9001_m4_claim: str | None = None,
         cache_seconds: float = 0.0,
         admission_timeout_seconds: float = (
             DEFAULT_EXTERNAL_ADMISSION_TIMEOUT_SECONDS
@@ -3502,6 +3623,18 @@ class ExternalGpuGuard:
         self._authorized_mps_server_pids = authorized_mps_server_pids
         self._mps_authority_query = mps_authority_query
         self._allow_descriptor_mps_authority = allow_descriptor_mps_authority
+        self._docker_options = {}
+        if dev9001_m4_claim is not None:
+            if (
+                not allow_descriptor_mps_authority
+                or mps_authority_query is None
+                or os.environ.get("NEXPOLY_GPU1_ONLY_SESSION") != "1"
+                or docker_claim_query is not query_docker_gpu_claims
+                or systemd_claim_query is not query_systemd_gpu_claims
+            ):
+                raise ValueError("M4 requires the native GPU1 development authorities")
+            parse_dev9001_m4_claim(dev9001_m4_claim)
+            self._docker_options["dev9001_m4_claim"] = dev9001_m4_claim
         self._native_cohort = None
         self._native_cohort_session = None
         cohort_path = os.environ.get("NEXPOLY_DEV_GPU_COHORT_CONFIG")
@@ -3584,6 +3717,8 @@ class ExternalGpuGuard:
         if self._allow_descriptor_mps_authority and (
             admission.environment != "dev" or index == 2
         ):
+            return True
+        if self._docker_options and (index != 1 or uuid != EXPECTED_GPU_UUIDS[1]):
             return True
         if (self._native_cohort is not None
                 and self._native_cohort.systemd_inventory_provider == "root-unix-v1"
@@ -4059,6 +4194,7 @@ class ExternalGpuGuard:
                     self._docker_claim_query,
                     deadline=deadline,
                     monotonic=self._monotonic,
+                    **self._docker_options,
                 )
                 authority_futures.append(docker_future)
                 systemd_future = executor.submit(
@@ -6774,6 +6910,9 @@ def main() -> int:
             "GPU broker must run as the shared 1001:1001 service identity",
         )
     trusted_dev_gpu_index = args.trusted_dev_gpu_index
+    m4_claim = os.environ.get(DEV9001_M4_CLAIM_ENV)
+    if m4_claim is not None and trusted_dev_gpu_index is not None:
+        raise BrokerError("gpu_claim_inventory_unavailable", "M4 requires full GPU1 inventory")
     args.socket = process_stable_descriptor_path(args.socket)
     if trusted_dev_gpu_index is None:
         assert args.external_reservations is not None
@@ -6805,6 +6944,7 @@ def main() -> int:
             external_policy,
             unmanaged_mps_client_query=mps_guard.unmanaged_client_alive,
             allow_descriptor_mps_authority=descriptor_mps_authority,
+            dev9001_m4_claim=m4_claim,
             **mps_authority_kwargs,
         )
     else:

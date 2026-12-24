@@ -87,6 +87,12 @@ if [[ "$trusted_dev_start" == "1" &&
   echo "--trusted-dev-start requires formal descriptor authority and Default compute mode" >&2
   exit 1
 fi
+if [[ "$action" == "start" && -v NEXPOLY_DEV9001_M4_CLAIM &&
+  ( "$index" != "1" || "$trusted_dev_start" != "0" ||
+    "$descriptor_authority" != "1" || "$require_default_mode" != "1" ) ]]; then
+  echo "M4 requires formal GPU1 descriptor authority and full inventory" >&2
+  exit 1
+fi
 
 if [[ "$descriptor_authority" == "1" ]]; then
   if [[ "$index" == "2" ]]; then
@@ -334,6 +340,7 @@ if [[ "$action" == "start" ]]; then
   if [[ "$trusted_dev_start" == "0" ]]; then
     /usr/bin/python3 - "$external_reservations" "$expected_uuid" <<'PY'
 from pathlib import Path
+import os
 import sys
 
 from ops.gpu_broker.server import (
@@ -346,7 +353,10 @@ policy = load_external_reservations(Path(sys.argv[1]))
 expected_uuid = sys.argv[2]
 if expected_uuid in policy.blocked_gpu_uuids:
     raise SystemExit("GPU remains blocked by the external reservation inventory")
-for claim in query_docker_gpu_claims():
+docker_options = {}
+if "NEXPOLY_DEV9001_M4_CLAIM" in os.environ:
+    docker_options["dev9001_m4_claim"] = os.environ["NEXPOLY_DEV9001_M4_CLAIM"]
+for claim in query_docker_gpu_claims(**docker_options):
     if expected_uuid in claim.gpu_uuids:
         raise SystemExit(
             f"GPU remains claimed by Docker container {claim.container_id[:12]}"
