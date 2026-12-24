@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only host budget checks and a single-output, unprivileged 9001 writer.
 
-Run writers as standalone processes. Never grant an external program a directory
-or descriptor to write through this interface. Only probe/admit are library APIs.
+Run writers as standalone processes. Only probe/admit are library APIs.
+The sibling workspace writer shares the internal anonymous reservation protocol.
 """
 from __future__ import annotations
 
@@ -73,9 +73,9 @@ def probe():
     return _sample(_devices())
 
 
-def _check(row, remaining, overhead):
+def _check(row, remaining, overhead, memory_extra=0):
     _need(row["docker_free_bytes"] >= FLOOR, "Docker disk below floor")
-    _need(row["available_memory_bytes"] >= MEMORY_FLOOR, "MemAvailable below floor")
+    _need(row["available_memory_bytes"] >= MEMORY_FLOOR + memory_extra, "MemAvailable below floor")
     _need(row["data_free_bytes"] >= FLOOR + remaining + overhead, "insufficient data disk reserve")
 
 
@@ -151,13 +151,23 @@ def _require_operator():
 
 def _write(path, kind, size, source, expected=None):
     """Irreversibly lowers RLIMIT_FSIZE. Only call from the dedicated writer CLI."""
-    _require_operator()
-    overhead = _budget(size, 0)
-    _need(size > 0 and kind in ("archive", "restore", "media"), "invalid output kind or limit")
+    _need(type(size) is int and size > 0 and kind in ("archive", "restore", "media"), "invalid output kind or limit")
     if kind == "restore":
         _need(expected and re.fullmatch("[0-9a-f]{64}", expected), "expected restore SHA-256")
     elif kind == "media":
         _need(size % 4096 == 0, "raw disk size must be a multiple of 4096")
+
+    def fill(fd, check):
+        return (size, None) if kind == "media" else _stream(fd, source, size, expected, check)
+
+    return _store(path, kind, size, fill)
+
+
+def _store(path, kind, size, fill, memory_extra=0):
+    """One preallocated anonymous file shared only by the two trusted CLIs."""
+    _require_operator()
+    overhead = _budget(size, 0)
+    _need(size > 0, "invalid output limit")
     devices = _devices()
     with ExitStack() as stack:
         data_fd = os.open(DATA, DIR)
@@ -165,23 +175,24 @@ def _write(path, kind, size, source, expected=None):
         _need(os.fstat(data_fd).st_dev == devices[1], "data device changed")
         fcntl.flock(data_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         parent = _target(stack, data_fd, path)
-        _check(_sample(devices), size, overhead)
+        _check(_sample(devices), size, overhead, memory_extra)
         _hard_limit(size)
         fd = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=parent)
         stack.callback(os.close, fd)
         for offset in range(0, size, RESERVATION_STEP):
-            _check(_sample(devices), size - offset, overhead)
+            _check(_sample(devices), size - offset, overhead, memory_extra)
             os.posix_fallocate(fd, offset, min(size - offset, RESERVATION_STEP))
         os.fsync(fd)
         meta = os.fstat(fd)
         _need(meta.st_size == size and meta.st_blocks * 512 >= size and meta.st_nlink == 0,
               "incomplete output reservation")
 
-        def check():
-            _check(_sample(devices), 0, 0)
+        def check(extra=0):
+            _check(_sample(devices), 0, 0, extra)
 
-        check()
-        count, sha = (size, None) if kind == "media" else _stream(fd, source, size, expected, check)
+        check(memory_extra)
+        count, sha = fill(fd, check)
+        _need(0 < count <= size, "invalid output size")
         os.fsync(fd)
         meta = os.fstat(fd)
         _need(meta.st_size == count and meta.st_blocks * 512 >= count and meta.st_nlink == 0 and

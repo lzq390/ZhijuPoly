@@ -1,6 +1,6 @@
-# 9001 宿主写入预算与单文件硬限额
+# 9001 宿主写入预算、单文件和离线工作盘硬限额
 
-适用场景为离线归档、恢复一份已知摘要的文件和分配固定容量的 raw 介质。脚本只允许本机 UID/GID 1001 写新文件。没有创建介质、挂载文件系统、启动虚拟机或部署服务的隐式动作。
+普通写入使用 `scripts/dev9001_disk.py`。多文件恢复与 Docker 构建另用 `scripts/dev9001_workspace.py`，该命令会启动一次性离线客体。两者只允许本机 UID/GID 1001 写新文件。发布、回退、宿主引擎导入及服务启动不在这两个命令内。
 
 ## 决定是否有空间
 
@@ -30,8 +30,44 @@ python3 -IB scripts/dev9001_disk.py probe --data-bytes "$peak_bytes" --docker-by
 
 归档生产方必须独立成功，管道启用 `set -o pipefail` 并逐项核对退出码。生产方中途退出也可能留下较短但非空的归档。未完成截止点、清单及解密校验前，禁止标记为可恢复备份。出现短写、空间不足、超限、身份变化或其他错误，应保持停写并重新核对。发布前失败，匿名文件随进程退出而释放。发布后同步、核对或回执失败，保留现场，禁止覆盖或自动删除。
 
-## 受限范围
+## 单文件工具的受限范围
 
 这个流程仅对该进程的单个输出提供硬限额。并行批次仍须按峰值统一准入，锁不能约束其他写入者。它不会为整台主机、Docker 守护进程、数据库卷或任意解包目录建立配额。要求普通目录内自由展开多文件、构建镜像或写入未知大小临时文件的操作一律阻止，直至这些输出另有可验证的硬边界。禁止用宿主 `tar -xf`、递归复制、轮询水位或访客配额替代受限写入。
 
 若后续在隔离客体使用 raw 介质，应在交接前重新核对主机设备、inode、逻辑尺寸、完整预分配和独占写者，固定 raw 格式与容量，禁用 discard、稀疏化、自动扩容及外置快照。恢复和临时文件须全部落在有界介质内，客体配额和水位继续独立生效。此脚本不接管后续虚拟机或其他进程，无法证明上述条件时保持阻断。
+
+## Docker 构建与多文件恢复
+
+`scripts/dev9001_workspace.py` 仅处理已核准的离线输入。它复用上述锁、匿名文件、预分配、限额及发布协议。启动前须另外留出客体 RAM 加 2,048 MiB，原有磁盘和内存门槛不变。工作时每秒复查水位，客体运行上限两小时，串口输出上限 64 KiB。超限、进程失败、缺失正常卸载回执或输入身份变化均不发布。出现失败先核对现场和所有仍存活的写入者，禁止自动重试、转到普通目录或改用宿主 Docker 构建。
+
+- 使用本机 x86_64 的 QEMU TCG、e2fsprogs、静态 BusyBox、GNU tar。构建还使用 root 持有的 Docker CLI、Buildx、dockerd、containerd 及 runc 二进制。所需工具和动态库进入密封的内存 initramfs。客体没有宿主网络、共享目录、Docker 套接字或凭据。宿主 Docker 仅通过已有 `info` 只读检查确认根盘。
+- 独立提供经复核、内建 virtio-pci、virtio-blk、ext4、devtmpfs、cgroup v2 和 MBR 支持的 Linux 内核。内核和每份输入必须为绝对路径、单硬链接、仅所有者可访问的普通文件，指定独立审核的 SHA-256。原件在全程保持冻结。已打开的源归档仅作为只读 raw 块设备传入。严禁把在线数据盘、运行中的 Docker 根或未审核的构建上下文当作输入。
+- 客体只有一块可写 raw 盘。禁止 discard、稀疏化、写零卸载和外部快照。宿主只对匿名文件内的固定区域创建 ext4，不挂载客体文件系统。日志、缓存、中间层、临时文件和导出均限制在工作盘或客体 RAM 内。宿主文件大小硬限额、逻辑大小、分配块数和匿名 inode 一起核验。即使客体内写满也不可增加宿主限额。
+
+### 多文件恢复
+
+```bash
+python3 -IB scripts/dev9001_workspace.py restore-tree \
+  --kernel "$KERNEL" --kernel-sha256 "$KERNEL_SHA" \
+  --input "$TREE_TAR" --input-sha256 "$TREE_SHA" \
+  --workspace-mib "$RESTORE_MIB" --output "$OUTPUT/tree.raw"
+```
+
+- 接受未压缩 POSIX ustar，512 字节对齐，使用相对路径并明确列出目录，最多 100 万项，仅普通文件和目录。拒绝路径穿越、特殊权限位、链接、设备、稀疏与扩展头。归档至少含一份非空文件。创建归档时用 `--format=ustar`，从目录中列出顶层名称，避免 `./` 前缀。
+- 容量为 `RESTORE_MIB` MiB，至少 64 MiB，须额外计入 ext4 元数据、日志、inode 和块舍入。客体 RAM 为 512 MiB。在禁执行的独立 ext4 中按数值属主和权限恢复到 `/tree`，同步后用 GNU tar 逐项核对归档并卸载。输出是可单独交接的完整 ext4 raw 和 SHA-256。恢复结果不自动替换运行目录或在线盘。数据库一致性、ACL、扩展属性、专盘、角色与写后增量仍需各自的适用恢复流程，此格式无法承载的元数据不能丢弃后当作完整备份。
+
+### Docker 离线构建
+
+```bash
+python3 -IB scripts/dev9001_workspace.py build \
+  --kernel "$KERNEL" --kernel-sha256 "$KERNEL_SHA" \
+  --input "$CONTEXT_TAR" --input-sha256 "$CONTEXT_SHA" \
+  --bases "$BASE_IMAGES_TAR" --bases-sha256 "$BASE_IMAGES_SHA" \
+  --revision "$REVISION" --tree "$SOURCE_TREE" --dockerfile "$DOCKERFILE" \
+  --workspace-mib "$WORK_MIB" --export-mib "$EXPORT_MIB" --output "$OUTPUT/image.tar"
+```
+
+- 输入是经审查的构建上下文 tar 和已备好的 `docker save` 基础镜像 tar，两份都需按 512 字节对齐。先从独立清单核实上下文与 Git 提交、源树和 Dockerfile 的对应关系。两个 Git ID 为 40 位小写十六进制。要求构建可在无外网时完成，所需依赖全部随上下文或基础镜像提供。缺依赖时停止。
+- 客体 RAM 为 4,096 MiB。预分配总量为 `1 + WORK_MIB + EXPORT_MIB` MiB，包含 MBR 对齐区、单独的 ext4 工作分区及定长导出分区。工作区至少 1,024 MiB，须容纳 VFS 完整层副本、基础镜像、BuildKit 缓存、日志及一份完整的未压缩 `docker save`。导出区须同时容纳第二份完整镜像。按总量及元数据余量准入，不能只按最终 tar 大小计费。
+- 客体私有引擎只在内部 Unix 套接字运行，使用 VFS 和禁网构建。写入版本与源树标签，导出归档后停止引擎、卸载、关机。宿主在同一匿名 inode 内将尾部导出区前移，检查长度与摘要后截断工作区，最终只交付镜像 tar。回执中的 `image_id` 是镜像配置摘要，`sha256` 是整个 tar 的摘要，两者用途不同。
+- 该工具不调用宿主 `docker load`、`pull` 或 `build`。正式切换仍由 `dev9001_release.py` 对宿主已缓存镜像逐个复核 ID 与标签。宿主缺少目标镜像时停止，需先有独立受限的镜像导入或交付渠道。客体构建通过不能授权向当前宿主引擎解层。
