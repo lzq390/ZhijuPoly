@@ -76,12 +76,12 @@ describe("实验工具目录接入", () => {
     expandAll();
     fireEvent.click(screen.getByRole("button", { name: label }));
     await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe(module));
-    expect(window.location.pathname).toBe(path);
+    expect(window.location.pathname + window.location.search).toBe(path);
     expect(screen.getByRole("button", { name: "实验工具" }).getAttribute("aria-current")).toBe("page");
     app.unmount();
     render(<App />);
     await waitFor(() => expect(screen.getByTestId("module-fixture").textContent).toBe(module));
-    expect(window.location.pathname).toBe(path);
+    expect(window.location.pathname + window.location.search).toBe(path);
   });
 
   it("打开高通量旧链接时替换当前地址，保留查询参数、锚点和历史状态", async () => {

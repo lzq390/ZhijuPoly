@@ -253,13 +253,27 @@ export function replaceLegacyHighThroughputUrl() {
   }
 }
 
+export function routeFromLocation(): AppRoute {
+  const route = routeFromPath(window.location.pathname);
+  if (route.module === "monomerMdSimulation" && window.location.search) {
+    const url = new URL(window.location.href);
+    const jobs = url.searchParams.getAll("job");
+    // A legacy tool button passed its React click event as the job ID.
+    if (jobs.length === 1 && jobs[0] === "[object Object]") {
+      url.searchParams.delete("job");
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }
+  return route;
+}
+
 export function getInitialRoute() {
   if (typeof window === "undefined") {
     return { module: "home", datasetKey: null } satisfies AppRoute;
   }
 
   replaceLegacyHighThroughputUrl();
-  const route = routeFromPath(window.location.pathname);
+  const route = routeFromLocation();
   if (!isSubscriptionEnabled() && normalizePath(window.location.pathname) === "/account/subscription") {
     window.history.replaceState(route, "", "/");
   } else if (normalizePath(window.location.pathname) === LEGACY_POLYTAO_ROUTE) {
