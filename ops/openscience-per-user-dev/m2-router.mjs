@@ -62,9 +62,10 @@ async function body(req, limit) {
   }
   return Buffer.concat(parts)
 }
-function rpc(socketPath, data, timeoutMs = 35000) {
+function rpc(socketPath, data, timeoutMs = 35000, signal) {
   return new Promise((accept, reject) => {
-    const client = net.createConnection(socketPath)
+    signal?.throwIfAborted()
+    const client = net.createConnection({path:socketPath, signal})
     let result = ""
     client.setEncoding("utf8")
     client.setTimeout(timeoutMs, () => client.destroy(new Refusal(503, "workspace_timeout")))
@@ -96,13 +97,13 @@ function rpc(socketPath, data, timeoutMs = 35000) {
   })
 }
 
-export async function ensureWorkspace(socketPath, request, timeoutMs, retryBusy) {
+export async function ensureWorkspace(socketPath, request, timeoutMs, retryBusy, signal) {
   const deadline = performance.now() + timeoutMs
   while (true) {
     const remaining = Math.ceil(deadline - performance.now())
     if (remaining <= 0) throw new Refusal(503, "workspace_timeout")
     try {
-      return await rpc(socketPath, request, remaining)
+      return await rpc(socketPath, request, remaining, signal)
     } catch (error) {
       // A full AF_UNIX listen queue on older supervisors rejects connect before
       // the RPC is sent. Never replay a request after writing to the socket.
@@ -219,6 +220,8 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     await installQuotaUi(developmentAssets, uiRoot)
   }
   const pages = new Map(), profiles = new Map(), startups = new Map()
+  const supervisor = new AbortController()
+  let draining = false
   const secure = origin.protocol === "https:"
   const cookieName = key => edge ? "__Host-np_os_dev9001_" + key : (secure ? "__Host-" : "") + "np_os_m2_" + key
   const cookieAttributes = "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
@@ -307,7 +310,7 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     if (!startups.has(owner)) {
       const started = exchangeTiming && performance.now()
       startups.set(owner, ensureWorkspace(c.supervisor_socket, {operation:preparedStation ? "attach" : "ensure",environment:c.environment,user_id:owner},
-        startupSeconds * 1000, preparedStation || !!edge)
+        startupSeconds * 1000, preparedStation || !!edge, supervisor.signal)
         .then(async r => {
           if (exchangeTiming) {
             exchangeTiming.durations.ensure_rpc = performance.now() - started
@@ -490,7 +493,8 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
         if (needsSpace && (page.route.quotaVolume || c.quota_files === true)) {
           try {
             const permit = await timeOperation(res.workspaceTiming?.action ? res.workspaceTiming : null, "write_admission", () =>
-              rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner}))
+              rpc(c.supervisor_socket, {operation:"check-write", environment:c.environment, user_id:page.owner},
+                undefined, supervisor.signal))
             if (permit?.write_allowed !== true) throw Error("Missing disk admission")
           } catch (error) {
             if (error instanceof Refusal && error.status === 507) throw error
@@ -574,6 +578,10 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     for (const [key, value] of profiles) if (Date.now() - value.issued * 1000 > 86400000 && ![...pages.values()].some(p => p.profile === key)) profiles.delete(key)
   }, 500).unref()
   async function handle(req, res) {
+    if (draining) {
+      res.setHeader("Connection","close")
+      return reply(res,503,{error:"workspace_unavailable"})
+    }
     if ((edge && !edge.accepts(req)) || req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//"))
       throw new Refusal(403,"origin_denied")
     const url = new URL(req.url, origin), path = url.pathname
@@ -625,7 +633,7 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
         gate(page)
         if (page.clientClosed) throw new Refusal(401,"session_expired")
         const result = await rpc(c.supervisor_socket, {operation:"cleanup",environment:c.environment,
-          user_id:page.owner,action,data,until_ms:Math.floor(page.until)})
+          user_id:page.owner,action,data,until_ms:Math.floor(page.until)}, undefined, supervisor.signal)
         await validate(page)
         gate(page)
         if (page.clientClosed) throw new Refusal(401,"session_expired")
@@ -666,7 +674,23 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     reply(res,e.status || 502,{error:e instanceof Refusal ? e.message : "workspace_unavailable"})
   })
   const srv = secure && !edge ? https.createServer({key:await readFile(c.tls_key_file),cert:await readFile(c.tls_cert_file)},handler) : http.createServer(handler)
-  srv.on("close",() => {clearInterval(heartbeat); tools?.close(); for (const p of pages.values()) retire(p)})
+  let deadline
+  srv.shutdown = () => {
+    if (draining) return
+    draining = true
+    // Stop all listeners together. Bound the wait for streams and partial
+    // requests before cancelling remaining work in the close handler.
+    srv.close()
+    tools?.drain()
+    deadline = setTimeout(() => srv.closeAllConnections(), 2000).unref()
+  }
+  srv.on("close",() => {
+    clearTimeout(deadline)
+    clearInterval(heartbeat)
+    supervisor.abort()
+    tools?.close()
+    for (const p of pages.values()) retire(p)
+  })
   try {
     if (edge) srv.listen(edge.listener)
     else srv.listen(c.listen_port,"127.0.0.1")
@@ -684,7 +708,16 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (process.argv[2] !== "--config" || !process.argv[3]) throw new Error("Usage: node m2-router.mjs --config <router.json>")
+  // PID 1 must handle signals itself, including a stop during startup.
+  let router, stopping = false
+  const stop = () => {
+    stopping = true
+    router?.shutdown()
+  }
+  process.on("SIGTERM", stop)
+  process.on("SIGINT", stop)
   const config = JSON.parse(await readFile(process.argv[3], "utf8"))
-  await startRouter(config)
-  console.log("Independent M2 router ready on " + config.public_origin)
+  router = await startRouter(config)
+  if (stopping) router.shutdown()
+  else console.log("Independent M2 router ready on " + config.public_origin)
 }

@@ -1,5 +1,6 @@
 /** Run with node --test ops/openscience-per-user-dev/dev9001/router.test.mjs. Unix sockets only. */
 import assert from "node:assert/strict"
+import {spawn} from "node:child_process"
 import {createHash, randomBytes, randomUUID} from "node:crypto"
 import {once} from "node:events"
 import {chmod, copyFile, link, mkdir, mkdtemp, rename, rm, stat, symlink, unlink, writeFile} from "node:fs/promises"
@@ -84,6 +85,117 @@ async function call(socketPath, path, extra={}, form) {
   const bytes = Buffer.concat(parts)
   return {status:response.statusCode, headers:response.headers, bytes, text:bytes.toString()}
 }
+
+test("CLI drains the main and twenty tool sockets, tolerates repeated signals and restarts", {timeout:15000}, async t => {
+  const root = await mkdtemp("/tmp/np-")
+  t.after(() => rm(root, {recursive:true,force:true}))
+  const dir = join(root,"dev9001"), base = join(dir,"assistant"), peers = join(base,"peers")
+  const main = join(dir,"router.sock"), supervisor = join(dir,"workspaces/supervisor.sock")
+  const plan = registry(21), owner = plan.owners.a.user_id
+  for (const path of [peers,join(base,"gateway"),join(dir,"workspaces"),join(root,"router/dev9001"),
+      join(root,"openscience-m4-dev"),join(root,"assets")])
+    await mkdir(path,{recursive:true,mode:0o700})
+  const paths = [main]
+  for (const {workspace} of Object.values(plan.owners).slice(0,20)) {
+    const peer = join(peers,workspace)
+    await mkdir(peer,{mode:0o711})
+    await chmod(peer,0o711)
+    paths.push(join(peer,"tools.sock"))
+  }
+  // Run the unmodified CLI in its own process with a tiny UI fixture and
+  // loopback-only interface inventory. All actual listeners are Unix sockets.
+  for (const file of ["m2-router.mjs","request-timing.mjs","dev9001/router.mjs","m2-browser.js"])
+    await copyFile(new URL("../"+file, import.meta.url),join(root,"router",file))
+  for (const module of ["openscience-m3-dev","openscience-m4-dev/services.mjs"])
+    await symlink(new URL("../../"+module,import.meta.url),join(root,module))
+  await writeFile(join(root,"router/m2-ui.mjs"),"export const patchUiAsset = () => 'ui'")
+  await writeFile(join(root,"router/quota-ui.mjs"),"export function installQuotaUi() {}")
+  await writeFile(join(root,"openscience-m4-dev/workspace-ui.mjs"),
+    "export const knowledgeChunk = '/chunk', privateKnowledgeChunk = () => 'fixture'")
+  await writeFile(join(root,"index.html"),"portal")
+  await writeFile(join(root,"assets/index-production-52b20bca83f6.js"),"fixture")
+  await writeFile(join(root,"loopback.mjs"), `
+    import fs from 'node:fs/promises'
+    import {syncBuiltinESMExports} from 'node:module'
+    const read = fs.readFile
+    fs.readFile = (file,...options) => file === '/proc/net/dev' ? 'interfaces\\nheaders\\nlo: 0' : read(file,...options)
+    syncBuiltinESMExports()
+  `)
+  const config = {...profile, socket_dir:dir, registry_json:join(dir,"plan.json"), supervisor_socket:supervisor,
+    service_token_file:join(dir,"router.key"), ui_root:root, assistant:true, mixed_gate:true}
+  for (const file of [config.service_token_file,join(base,"model.key"),join(base,"ingress.key")])
+    await writeFile(file,token(),{mode:0o600})
+  await writeFile(config.registry_json,JSON.stringify(plan),{mode:0o600})
+  await writeFile(join(root,"config.json"),JSON.stringify(config))
+  const form = {ticket:token(),handoff_id:randomUUID(),browser_id:randomUUID()}
+  await listen(t, http.createServer((req,res) => {
+    req.resume()
+    const now = Date.now()/1000
+    res.end(JSON.stringify({handoff_id:form.handoff_id, environment:profile.environment, user_id:owner,
+      workspace_user_id:owner, session_id:randomUUID(), agent_session:token(), issued_at:now, login_issued_at:now,
+      valid_until:now+30, expires_at:now+3600}))
+  }),join(dir,"authority.sock"))
+  const held = Promise.withResolvers()
+  await listen(t, net.createServer(socket => socket.once("data",held.resolve)), supervisor)
+  await listen(t, net.createServer(), join(base,"gateway/gateway.sock"))
+
+  async function launch(conflict = false) {
+    const child = spawn(process.execPath,["--import","./loopback.mjs","router/m2-router.mjs","--config","config.json"],
+      {cwd:root,env:{}, timeout:5000,killSignal:"SIGKILL"})
+    t.after(() => {if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")})
+    let errors = ""
+    child.stderr.on("data", chunk => { errors += chunk })
+    const exit = once(child,"exit")
+    if (conflict) {
+      assert.deepEqual(await exit,[1,null])
+      assert.match(errors,/EADDRINUSE/)
+      return
+    }
+    const output = await Promise.race([once(child.stdout,"data"),exit.then(() => null)])
+    assert.match(String(output),/Independent M2 router ready/,errors)
+    assert.equal((await call(main,"/")).text,"portal")
+    for (const peer of paths.slice(1)) assert.equal((await call(peer,"/")).status,405)
+    return {child,exit}
+  }
+  const absent = path => assert.rejects(stat(path),{code:"ENOENT"})
+  // A bind failure on the last peer must release the first nineteen and
+  // leave the foreign listener and its original inode untouched.
+  const foreign = http.createServer((req,res) => res.end("foreign"))
+  foreign.listen(paths.at(-1))
+  await once(foreign,"listening")
+  try {
+    const ino = (await stat(paths.at(-1))).ino
+    await launch(true)
+    assert.equal((await stat(paths.at(-1))).ino,ino)
+    assert.equal((await call(paths.at(-1),"/")).text,"foreign")
+    await Promise.all(paths.slice(0,-1).map(absent))
+  } finally { foreign.close() }
+  // Simulate a stale main socket without killing a process. Refuse startup
+  // and leave the stale inode for the owner to investigate.
+  const stale = net.createServer(), temporary = join(dir,"old.sock")
+  stale.listen(temporary)
+  await once(stale,"listening")
+  try { await rename(temporary,main) } finally { stale.close() }
+  const ino = (await stat(main)).ino
+  await launch(true)
+  assert.equal((await stat(main)).ino,ino)
+  await Promise.all(paths.slice(1).map(absent))
+  await unlink(main)
+  const {child,exit} = await launch()
+  const pending = assert.rejects(call(main,"/_nexpoly/auth/exchange",
+    {origin:parent,"content-type":"application/x-www-form-urlencoded"},new URLSearchParams(form).toString()),
+    {code:"ECONNRESET"})
+  await held.promise
+  child.kill("SIGTERM")
+  child.kill("SIGINT")
+  await pending
+  assert.deepEqual(await exit,[0,null])
+  await Promise.all(paths.map(absent))
+  const restarted = await launch()
+  restarted.child.kill("SIGINT")
+  assert.deepEqual(await restarted.exit,[0,null])
+  await Promise.all(paths.map(absent))
+})
 
 test("the router and supervisor require the same private two- or twenty-slot registry", async t => {
   const root = await mkdtemp("/tmp/np-")

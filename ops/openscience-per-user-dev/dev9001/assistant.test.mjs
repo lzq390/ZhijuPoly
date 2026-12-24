@@ -148,6 +148,23 @@ test('a dropped /call cancels exactly its signed pending prediction, including a
   }])
 })
 
+test('router shutdown cancels an outstanding mixed delegation once and releases the gateway', async t => {
+  const c = await testPeers(t, undefined, true)
+  const input = {tool,call:'first',arguments:{smiles:'*CC*',properties:[property]}}
+  const pending = assert.rejects(c.call('a','/call',input), {code:'ECONNRESET'})
+  await waitFor(() => c.held.length === 1)
+  c.router.drain()
+  assert.equal(c.grants.length,1)
+  c.router.close()
+  c.router.close()
+  await pending
+  await waitFor(() => c.held[0].destroyed && !c.accounts.a.page.active.size)
+  assert.deepEqual(c.grants.slice(1), [{
+    action:'cancel',agent_session:c.accounts.a.page.grant,operation_id:c.grants[0].operation_id,
+    operation_token:'opaque-test-operation',
+  }])
+})
+
 test('leaving the browser keeps an already delegated prediction alive', async t => {
   const c = await testPeers(t, undefined, true)
   const input = {tool,call:'first',arguments:{smiles:'*CC*',properties:[property]}}

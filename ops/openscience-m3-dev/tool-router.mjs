@@ -87,15 +87,17 @@ async function bytes(stream, limit) {
   }
   return Buffer.concat(parts);
 }
-async function unix(socketPath, method, path, headers, payload) {
+async function unix(socketPath, method, path, headers, payload, shutdown) {
+  const timeout = AbortSignal.timeout(48000);
   const req = http.request({
     socketPath,
     method,
     path,
     headers,
     agent: false,
-    signal: AbortSignal.timeout(48000),
+    signal: shutdown ? AbortSignal.any([shutdown, timeout]) : timeout,
   });
+  req.on("error", () => {}); // once or the response iterator observes aborts during shutdown.
   const response = once(req, "response");
   req.end(payload);
   const [r] = await response,
@@ -129,6 +131,14 @@ export async function toolRouter(config, auth, validate, services = null, {
   const turns = new Map(),
     approvals = new Map(),
     servers = [];
+  const shutdown = new AbortController();
+  let draining = false;
+  function drain() {
+    if (draining) return;
+    draining = true;
+    // Node removes its own Unix listeners. Never unlink a pre-existing path.
+    for (const server of servers) server.close();
+  }
   // Mixed requests share one FIFO with the portal, after native authentication.
   // Keep turn cancellation and single-call checks, without a second queue.
   const schedulePrediction = mixed ? (_owner, _signal, dispatch) => dispatch()
@@ -152,6 +162,7 @@ export async function toolRouter(config, auth, validate, services = null, {
         ...(credential ? { "x-openscience-operation": credential } : {}),
       },
       JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      shutdown.signal,
     );
     if (!msg.result || msg.error) throw deny(502, "tool_protocol_failed");
     return msg.result;
@@ -205,6 +216,7 @@ export async function toolRouter(config, auth, validate, services = null, {
     if (isolated && t.prediction.signal.aborted) throw deny(409, "turn_cancelled");
   }
   async function handle(user, req, res) {
+    if (draining) throw deny(503, "tool_unavailable");
     gc();
     if (req.method !== "POST") throw deny(405, "method");
     const h = req.headers.authorization,
@@ -494,13 +506,13 @@ export async function toolRouter(config, auth, validate, services = null, {
             res.end("Tool access unavailable");
           }),
       );
-      servers.push(server);
       server.listen(socket);
       await once(server, "listening");
+      servers.push(server);
       await chmod(socket, 0o666);
     }
   } catch (e) {
-    for (const s of servers) s.close();
+    drain();
     throw e;
   }
   return {
@@ -508,11 +520,14 @@ export async function toolRouter(config, auth, validate, services = null, {
     cancelPredictions,
     form,
     confirm,
+    drain,
     close() {
-      for (const s of servers) {
-        s.close();
-        s.closeAllConnections();
-      }
+      drain();
+      // Ask the authority to cancel pending native tickets before closing
+      // local MCP calls. Running computation still settles at the backend.
+      for (const turn of turns.values()) turn.prediction?.abort();
+      shutdown.abort();
+      for (const server of servers) server.closeAllConnections();
     },
   };
 }
