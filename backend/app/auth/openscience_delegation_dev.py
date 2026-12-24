@@ -82,7 +82,7 @@ class AdapterContext(BaseModel):
 
 
 class CancelPrediction(BaseModel):
-    """The mixed CI router cancels only the operation it has already been issued."""
+    """The authenticated router cancels only an operation it has been issued."""
     model_config = ConfigDict(extra="forbid")
     action: Literal["cancel"]
     agent_session: Token
@@ -101,6 +101,13 @@ class Exchange(AdapterContext):
 
 def token_hash(value: str) -> bytes:
     return hashlib.sha256(value.encode("ascii")).digest()
+
+
+def _unique_fields(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate prediction field")
+    return data
 
 
 def allowed_target(tool, job_id, method, path, query):
@@ -126,11 +133,12 @@ def allowed_target(tool, job_id, method, path, query):
 
 
 class Delegations:
-    def __init__(self, auth, agent, gateway_secret, inspect_handoff, *, environment, workspaces):
+    def __init__(self, auth, agent, gateway_secret, inspect_handoff, *, environment, workspaces, runtime=False):
         self.auth, self.agent = auth, agent
         self.gateway_secret = b"Bearer " + gateway_secret
         self.inspect_handoff = inspect_handoff
         self.environment = environment
+        self.runtime = runtime
         self.workspaces = workspaces
         self.keys = {"gateway": self.gateway_secret}
         if os.environ.get("OPENSCIENCE_M3_ADAPTERS_ENABLED") == "1":
@@ -236,12 +244,13 @@ class Delegations:
                 body.draft_id,
                 body.revision,
             )
-            conn.execute(
+            operation = conn.execute(
                 """
                 INSERT INTO openscience_m3.operations
                   (operation_id,environment,owner_id,login_id,workspace_user_id,handoff_id,tool,
                    arguments_sha256,job_id,confirmed,workspace_session,turn_id,call_id,workspace_generation,turn_expires_ms,channel,draft_id,revision)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (operation_id) DO NOTHING
+                RETURNING operation_id
             """,
                 (
                     body.operation_id,
@@ -252,6 +261,9 @@ class Delegations:
                     *binding,
                 ),
             )
+            if self.runtime and operation.fetchone() is None:
+                # A retried call cannot mint a second capability for the same operation.
+                raise HTTPException(409, "Prediction already issued")
             recorded = conn.execute(
                 """
                 SELECT handoff_id,tool,arguments_sha256,job_id,confirmed,workspace_session,turn_id,call_id,workspace_generation,turn_expires_ms,channel,draft_id,revision
@@ -277,7 +289,7 @@ class Delegations:
     def lookup(self, conn, digest, audience):
         row = conn.execute(
             """
-            SELECT d.*,o.handoff_id,o.tool,o.arguments_sha256,o.job_id,o.owner_id,o.login_id,o.workspace_user_id,o.workspace_generation,
+            SELECT d.*,o.handoff_id,o.environment AS operation_environment,o.tool,o.arguments_sha256,o.job_id,o.owner_id,o.login_id,o.workspace_user_id,o.workspace_generation,
                    o.workspace_session,o.channel,o.confirmed,o.draft_id,o.revision,o.turn_id,o.call_id
               FROM openscience_m3.delegations d JOIN openscience_m3.operations o USING(operation_id)
              WHERE d.token_hash=%s AND d.audience=%s AND d.expires_at>clock_timestamp()
@@ -287,6 +299,11 @@ class Delegations:
         ).fetchone()
         if not row or not row["handoff_id"]:
             raise HTTPException(401, "Tool delegation expired or invalid")
+        if self.runtime and (row["operation_environment"] != "dev-9001"
+                or row["tool"] != "predict_polymer_properties" or row["channel"] != "model"
+                or row["confirmed"] or row["job_id"] is not None or row["draft_id"] is not None
+                or row["revision"] is not None or row["native_key"] is not None):
+            raise HTTPException(403, "Unexpected runtime delegation")
         if not self.current_generation(row["workspace_user_id"], row["workspace_generation"]):
             raise HTTPException(401, "Workspace generation expired")
         active = self.live_handoff(conn, "handoff_id", row["handoff_id"])
@@ -343,6 +360,10 @@ class Delegations:
                 allowed = adapters.native_target(row, body, conn)
             if not allowed:
                 raise HTTPException(403, "Native operation scope mismatch")
+            if self.runtime:
+                # Consume alongside the native grant in the same transaction.
+                # The original token can still identify its own cancellation.
+                self._consume(conn, token_hash(body.operation_token))
             conn.execute(
                 """
                 INSERT INTO openscience_m3.delegations
@@ -362,6 +383,29 @@ class Delegations:
             )
         return {"access_token": access, "operation_id": str(row["operation_id"]), "valid_until": deadline}
 
+    @staticmethod
+    def _consume(conn, digest):
+        accepted = conn.execute(
+            """
+            UPDATE openscience_m3.delegations SET used_at=clock_timestamp()
+             WHERE token_hash=%s AND used_at IS NULL AND expires_at>clock_timestamp() RETURNING used_at
+        """,
+            (digest,),
+        ).fetchone()
+        if not accepted:
+            raise HTTPException(401, "Delegation already consumed or expired")
+
+    def _permitted_structure(self, smiles):
+        if not isinstance(smiles, str):
+            return False
+        if not self.runtime:
+            return bool(re.fullmatch(r"\*C{2,21}\*", smiles))
+        # Same notation and length as the model's single current input. The
+        # native predictor remains responsible for validating the chemistry.
+        from .openscience_m4_tools import supplied_structures
+
+        return 0 < len(smiles) <= 2048 and supplied_structures("SMILES " + smiles) == {smiles}
+
     def claim(self, digest, method, path, query, payload_digest, service, payload=None):
         with self.auth.connection() as conn:
             row, deadline = self.lookup(conn, digest, "nexpoly-native")
@@ -369,11 +413,11 @@ class Delegations:
                 raise HTTPException(403, "Wrong native calling service")
             if self.environment == "dev-9001":
                 try:
-                    args = json.loads(payload)
+                    args = json.loads(payload, object_pairs_hook=_unique_fields)
                 except (TypeError, ValueError, RecursionError):
                     raise HTTPException(403, "Invalid prediction payload") from None
                 if (not isinstance(args, dict) or set(args) != {"smiles", "properties"}
-                        or not isinstance(args["smiles"], str) or not re.fullmatch(r"\*C{2,21}\*", args["smiles"])
+                        or not self._permitted_structure(args["smiles"])
                         or args["properties"] != ["Glass transition temperature"]
                         or token_hash(json.dumps(args, sort_keys=True, separators=(",", ":"))).hex()
                         != row["arguments_sha256"]):
@@ -385,15 +429,7 @@ class Delegations:
                 payload_digest,
             ):
                 raise HTTPException(403, "Native method, resource or payload differs from delegation")
-            accepted = conn.execute(
-                """
-                UPDATE openscience_m3.delegations SET used_at=clock_timestamp()
-                 WHERE token_hash=%s AND used_at IS NULL AND expires_at>clock_timestamp() RETURNING used_at
-            """,
-                (digest,),
-            ).fetchone()
-            if not accepted:
-                raise HTTPException(401, "Native authorization already consumed or expired")
+            self._consume(conn, digest)
         identity = Identity(str(row["owner_id"]), str(row["login_id"]), str(row["operation_id"]))
         return (
             identity,
@@ -423,6 +459,8 @@ class Delegations:
     async def dispatch(self, app, scope, receive, send):
         headers = Headers(scope=scope)
         try:
+            if self.runtime and getattr(scope["app"].state, "mixed_gate", None) is None:
+                raise HTTPException(503, "Shared prediction gate unavailable")
             service = self.service_identity(headers)
             # The gateway enters on the private Unix listener. Direct loopback
             # peers also support the isolated ASGI/integration test transport.
@@ -548,12 +586,14 @@ class Delegations:
 
 
 def install(app, auth, agent, router_identity, gateway_secret, inspect_handoff, *, environment, workspaces):
+    runtime = environment == "dev-9001" and getattr(app.state, "dev9001_runtime", False)
     authority = Delegations(
-        auth, agent, gateway_secret, inspect_handoff, environment=environment, workspaces=workspaces
+        auth, agent, gateway_secret, inspect_handoff, environment=environment, workspaces=workspaces,
+        runtime=runtime,
     )
     app.state.openscience_m3 = authority
 
-    if (environment == "dev-9001" and getattr(app.state, "assistant_ci", False)
+    if runtime or (environment == "dev-9001" and getattr(app.state, "assistant_ci", False)
             and os.getenv("DEV9001_CHAIN_MIXED") == "1"):
         @app.post(ISSUE, dependencies=[Depends(router_identity)])
         async def issue_or_cancel(body: Operation | CancelPrediction):

@@ -133,6 +133,17 @@ class PredictionQueue:
         self._owners: dict[str, Ticket] = {}
         self._running = 0
         self._lock = Lock()
+        self._shared_fifo = False
+
+    def enable_dev9001_fifo(self) -> None:
+        """Configure the imported singleton once, before either listener starts."""
+        with self._lock:
+            if (self._shared_fifo or self._owners or self.compute_slots is None
+                    or not self.early_handoff or (self.workers, self.capacity, self.timeout,
+                                                 self.dispatch_limit) != (8, 12, 120, 8)):
+                raise RuntimeError("Expected an unused split 8+12 RF queue with early handoff and 120s timeout")
+            self.compute_slots = _FifoComputeSlots(self.workers)
+            self._shared_fifo = True
 
     def register(self, owner: str, request_id: UUID | None = None) -> Ticket:
         with self._lock:
@@ -149,6 +160,10 @@ class PredictionQueue:
             return ticket
 
     def _dispatch_locked(self) -> None:
+        # Early handoff releases preparation, not the occupied numeric slot.
+        # Keep the next owner cancellable and unmetered until a slot is free.
+        if self._shared_fifo and not self.compute_slots.available_count():
+            return
         self._dispatch_up_to_locked(self.dispatch_limit)
 
     def _dispatch_up_to_locked(self, limit: int) -> None:
@@ -203,9 +218,10 @@ class PredictionQueue:
             pass
         self._check_start(ticket)
 
-    async def wait_http(self, ticket: Ticket, request: Request) -> None:
+    async def wait_http(self, ticket: Ticket, request: Request, *, check_queued=None) -> None:
         # Wait on the HTTP event loop, leaving the ordinary API thread pool free for portal reads.
         notification = asyncio.wrap_future(ticket.notification)
+        next_check = ticket.submitted + 1
         while not ticket.notification.done():
             remaining = self.timeout - (monotonic() - ticket.submitted)
             if remaining <= 0:
@@ -214,6 +230,9 @@ class PredictionQueue:
                 self.cancel(ticket.owner, ticket.request_id)
                 break
             await asyncio.wait([notification], timeout=min(0.25, remaining))
+            if check_queued and not ticket.notification.done() and monotonic() >= next_check:
+                await check_queued()
+                next_check = monotonic() + 1
         self._check_start(ticket)
 
     def handoff(self, ticket: Ticket) -> None:

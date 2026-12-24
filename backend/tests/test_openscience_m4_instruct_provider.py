@@ -23,6 +23,36 @@ except ImportError:
 
 
 class InstructAssetsTest(unittest.TestCase):
+    def test_runtime_rejects_trial_settings_and_exposed_worker_before_cuda(self):
+        env = {"NEXPOLY_DEV9001_RUNTIME": "1", "M4_LOCAL_MODEL": provider.INSTRUCT_MODEL,
+               "M4_LOCAL_MODEL_QUEUE": "1", "M4_LOCAL_BATCH_SIZE": "2", "M4_PUBLIC_RESEARCH_PREFIX": "1",
+               "M4_MODEL_RECEIPTS": "/m4receipts/receipts.sqlite", "HF_HUB_OFFLINE": "1",
+               "TRANSFORMERS_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "0"}
+        with patch.dict(provider.os.environ, env, clear=True):
+            for key in [*env, "DEV9001_CHAIN_PROFILE", "M4_EXTERNAL_URL", "OPENSCIENCE_M3_OVERLAY"]:
+                with self.subTest(key=key), patch.dict(provider.os.environ, {key: "unexpected"}):
+                    with self.assertRaisesRegex(ValueError, "offline model profile"):
+                        provider.create_app()
+            net = Mock()
+            net.read_text.return_value = "header\nheader\n lo: 0\n eth0: 0\n"
+            private = Mock()
+            private.lstat.return_value = SimpleNamespace(st_uid=1234, st_mode=0o40700)
+            receipts = Mock()
+            receipts.is_symlink.return_value = receipts.exists.return_value = False
+            paths = {"/proc/net/dev": net, "/m4provider": private, "/m4receipts": private,
+                     env["M4_MODEL_RECEIPTS"]: receipts}
+            with patch.object(provider.os, "geteuid", return_value=1234), patch.object(provider, "Path", paths.__getitem__):
+                with self.assertRaisesRegex(ValueError, "non-root"):
+                    provider.create_app()
+                net.read_text.return_value = "header\nheader\n lo: 0\n"
+                provider.validate_runtime_worker()
+                receipts.is_symlink.return_value = True
+                with self.assertRaisesRegex(ValueError, "receipts"):
+                    provider.create_app()
+                private.lstat.return_value.st_mode = 0o40755
+                with self.assertRaisesRegex(ValueError, "private"):
+                    provider.create_app()
+
     def test_verifies_every_asset_and_disallows_unpinned_tokenizer_overrides(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

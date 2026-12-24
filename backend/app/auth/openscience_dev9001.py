@@ -79,14 +79,15 @@ def authentication_peer(request: Request, settings: AuthSettings) -> str:
         return "unknown"
 
 
-def allowed_database(conn) -> bool:
+def allowed_database(conn, *, runtime=False) -> bool:
     row = conn.execute("""
-        SELECT current_database() IN ('nexpoly_dev', 'nexpoly_dev9001_test')
+        SELECT (current_database() = 'nexpoly_dev'
+                OR (%s AND current_database() = 'nexpoly_dev9001_test'))
            AND current_user = session_user
            AND pg_has_role(current_user, 'nexpoly_auth', 'member')
            AND NOT pg_has_role(current_user, 'nexpoly_api', 'member')
            AND NOT pg_has_role(current_user, 'nexpoly_service', 'member') AS allowed
-    """).fetchone()
+    """, (not runtime,)).fetchone()
     return bool(row and row["allowed"] is True)
 
 
@@ -97,13 +98,16 @@ def add_preload_hint(request: Request, session, grants: dict[str, bool]) -> None
     if (not session or session["must_change_password"] or grants.get("openscience.use") is not True
             or getattr(request.app.state, "entitlement_repository", None) is None):
         return
+    runtime = os.getenv("NEXPOLY_DEV9001_RUNTIME") == "1"
+    if runtime and str(session["user_id"]) not in getattr(request.app.state, "dev9001_owners", ()):
+        return
     auth = request.app.state.auth
     if not dev9001_origins(request, auth.settings):
         return
     try:
         with auth.connection() as conn:
             conn.execute("SET LOCAL statement_timeout = '500ms'")
-            if not allowed_database(conn):
+            if not allowed_database(conn, runtime=runtime):
                 return
             row = conn.execute("""
                 SELECT b.workspace_user_id
@@ -171,6 +175,30 @@ def authority_settings() -> tuple[AuthSettings, str, str]:
                 or any(k.startswith(("M3_", "M4_")) and k != "M4_LOCAL_MODEL" for k in os.environ)):
             raise ValueError("Assistant routes require the disposable local model authority")
     return settings, *origins
+
+
+def runtime_settings(profile) -> AuthSettings:
+    """Bind the development authority to the approved profile and matching sessions."""
+    from app.dev9001_config import RuntimeProfile, validate_environment
+
+    if type(profile) is not RuntimeProfile:
+        raise ValueError("Expected the dedicated 9001 runtime profile")
+    # Check again at assembly, including the database target, disabled legacy
+    # features, fixed local model and socket. No process-global profile cache.
+    validate_environment(os.environ)
+    settings, parent, agent = authority_settings()
+    if (profile.parent, profile.agent) != (parent, agent):
+        raise ValueError("Unexpected 9001 runtime origins")
+    keys = profile.router_key, profile.gateway_key, profile.model_key
+    if (not all(type(key) is bytes and re.fullmatch(rb"[A-Za-z0-9_-]{32,256}", key) for key in keys)
+            or len(set(keys)) != len(keys)):
+        raise ValueError("Three distinct private service credentials required")
+    if (type(profile.owners) is not frozenset or len(profile.owners) != 20
+            or profile.control in profile.owners
+            or not all(isinstance(v, str) and str(UUID(v)) == v and UUID(v).int > 1
+                       for v in (*profile.owners, profile.control))):
+        raise ValueError("Expected twenty runtime owners and a separate control")
+    return settings
 
 
 def _operator_file(path, mode, limit):

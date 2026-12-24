@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 from pathlib import Path
 import secrets
 from threading import BoundedSemaphore
+import time
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -37,8 +39,10 @@ INTERNAL_ROUTES = {"/internal/openscience/tickets/redeem", "/internal/openscienc
 
 class WorkspaceAuthenticationMiddleware(AuthenticationMiddleware):
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and getattr(scope["app"].state, "assistant_ci", False):
-            if (scope.get("client") is not None or scope.get("server") is not None or
+        if scope["type"] == "http" and (getattr(scope["app"].state, "assistant_ci", False)
+                                       or getattr(scope["app"].state, "dev9001_runtime", False)):
+            if ("client" not in scope or "server" not in scope or
+                    scope["client"] is not None or scope["server"] is not None or
                     (scope["path"].rstrip("/") == "/api/v1/predict" and
                      not any(k.lower() == b"x-openscience-delegation" for k, _ in scope["headers"]))):
                 return await JSONResponse({"detail": "Private delegation required"}, status_code=403,
@@ -114,6 +118,8 @@ def checked_origin(name, default):
 
 
 def create_app(*, assistant_ci=False):
+    if os.getenv("NEXPOLY_DEV9001_RUNTIME", "0") != "0":
+        raise ValueError("Use the dedicated 9001 runtime factory")
     if assistant_ci and (os.getenv("OPENSCIENCE_M2_ENVIRONMENT") != "dev-9001" or
                          os.getenv("DEV9001_CHAIN_ASSISTANT") != "1"):
         raise ValueError("Not a disposable assistant authority")
@@ -182,6 +188,15 @@ def create_app(*, assistant_ci=False):
                       entry_slots=entry_slots)
 
 
+def create_runtime_authority(profile) -> FastAPI:
+    """Build the private Unix authority. The caller installs the shared RF gate."""
+    settings = dev9001.runtime_settings(profile)
+    return _authority(auth=AuthService(settings), parent=profile.parent, agent=profile.agent,
+                      environment="dev-9001", startup_seconds=30, mode="off",
+                      owner_workspaces={owner: owner for owner in profile.owners},
+                      operator_id=None, ticket_slots=20, entry_slots=None, runtime_profile=profile)
+
+
 def _membership_connection(*, platform_login, assistant_ci):
     if platform_login and assistant_ci and all(os.getenv(k) == "1" for k in (
         "DEV9001_DISPOSABLE_CI", "DEV9001_CHAIN_TWENTY", "DEV9001_CHAIN_MIXED",
@@ -195,10 +210,15 @@ def _membership_connection(*, platform_login, assistant_ci):
 
 
 def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner_workspaces,
-               operator_id, ticket_slots, entry_slots, assistant_ci=False):
+               operator_id, ticket_slots, entry_slots, assistant_ci=False, runtime_profile=None):
     platform_login = environment == "dev-9001"
-    owner_connection = _membership_connection(platform_login=platform_login, assistant_ci=assistant_ci)
-    service_secret = Path(os.environ["OPENSCIENCE_M2_ROUTER_TOKEN_FILE"]).read_bytes().strip()
+    runtime = runtime_profile is not None
+    if runtime:
+        owner_connection = runtime_postgres_connection
+        service_secret = runtime_profile.router_key
+    else:
+        owner_connection = _membership_connection(platform_login=platform_login, assistant_ci=assistant_ci)
+        service_secret = Path(os.environ["OPENSCIENCE_M2_ROUTER_TOKEN_FILE"]).read_bytes().strip()
     if not 32 <= len(service_secret) <= 256:
         raise ValueError("Invalid M2 service credential")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -206,6 +226,7 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
     app.state.ten_authority_ready = False
     app.state.ticket_connection_slots = BoundedSemaphore(ticket_slots)
     app.state.auth = auth
+    app.state.dev9001_runtime = runtime
     repository_type = timing.MeasuredEntitlementRepository if mode != "off" else EntitlementRepository
     if mode in ("batch", "batch-reuse"):
         repository_type = timing.BatchedEntitlementRepository
@@ -231,8 +252,12 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
                 403, "Workspace router authentication required", headers={"Cache-Control": "no-store"}
             )
 
-    def current_grant(conn, owner, login_id):
-        if platform_login and not dev9001.allowed_database(conn):
+    def current_grant(conn, owner, login_id, *, portal_prediction=False):
+        ordinary = runtime and portal_prediction and str(owner) not in owner_workspaces
+        if runtime and (str(owner) == runtime_profile.control
+                        or (str(owner) not in owner_workspaces and not ordinary)):
+            raise HTTPException(403, "Workspace owner is outside the development plan")
+        if platform_login and not dev9001.allowed_database(conn, runtime=runtime):
             raise HTTPException(403, "Unexpected workspace database role")
         with timing.stage("grant_login"):
             row = conn.execute(
@@ -249,21 +274,31 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
         if row is None:
             raise HTTPException(401, "Login is no longer active")
         with timing.stage("grant_binding"):
-            workspace = conn.execute(
-                "SELECT openscience_m2.lock_workspace(%s,%s) AS binding", (environment, owner)
-            ).fetchone()["binding"]
-        if workspace is None or (operator_id is not None and UUID(str(owner)) != operator_id):
-            raise HTTPException(403, "Workspace pilot access is disabled")
-        if platform_login and workspace != str(owner):
-            raise HTTPException(403, "Invalid platform workspace binding")
-        if environment == "deploy-m6" and owner_workspaces.get(str(owner)) != workspace:
-            raise HTTPException(403, "Workspace owner differs from the candidate registry")
+            if ordinary:
+                # Only a non-roster platform prediction may omit a binding. An
+                # unexpected or disabled mapping must never become a fallback.
+                if conn.execute("""
+                    SELECT 1 FROM openscience_m2.workspace_bindings
+                     WHERE environment=%s AND (user_id=%s OR workspace_user_id=%s)
+                """, (environment, owner, str(owner))).fetchone():
+                    raise HTTPException(403, "Unexpected workspace mapping outside the development plan")
+                workspace = None
+            else:
+                workspace = conn.execute(
+                    "SELECT openscience_m2.lock_workspace(%s,%s) AS binding", (environment, owner)
+                ).fetchone()["binding"]
+                if workspace is None or (operator_id is not None and UUID(str(owner)) != operator_id):
+                    raise HTTPException(403, "Workspace pilot access is disabled")
+                if platform_login and workspace != str(owner):
+                    raise HTTPException(403, "Invalid platform workspace binding")
+                if environment == "deploy-m6" and owner_workspaces.get(str(owner)) != workspace:
+                    raise HTTPException(403, "Workspace owner differs from the candidate registry")
         # Use the real billing/entitlement resolver and the API role's owner RLS.
         # Internal calls start in service_context, so explicitly restore the real owner.
         with user_context(Identity(str(owner), str(login_id)), auth.settings):
             with timing.database(owner_connection(auth.settings.application_dsn), "member") as app_conn:
                 if owner_connection is runtime_postgres_connection:
-                    # The disposable pooled station is always migrated through billing.
+                    # Both pooled profiles require the billing ledger and a live owner-bound read.
                     with timing.stage("member_tier"):
                         cutoff = resolve_billing_membership(app_conn, owner_user_id=owner)
                         member = cutoff is not None and cutoff["tier"] == "member"
@@ -286,11 +321,15 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
                             if member
                             else None
                         )
-        if not member or not cutoff or not capabilities(member)["openscience.use"]:
+        grants = capabilities(member)
+        if (not member or not cutoff or (not ordinary and not grants["openscience.use"])
+                or (portal_prediction and not grants["prediction.use"])):
             raise HTTPException(403, "Workspace membership required")
         deadline = min(row["expires_at"].timestamp(), row["checked_at"].timestamp() + 30)
         if cutoff["paid_until"] is not None:
             deadline = min(deadline, cutoff["paid_until"].timestamp())
+        if runtime and deadline <= time.time():
+            raise HTTPException(401, "Workspace grant expired during verification")
         return {
             "user_id": str(owner),
             "session_id": str(login_id),
@@ -300,6 +339,29 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
             "valid_until": deadline,
             "expires_at": row["expires_at"].timestamp(),
         }
+
+    if runtime:
+        def check_dev9001_portal(identity: Identity) -> bool:
+            # Use the platform's authenticated actor, never browser-supplied
+            # workspace identifiers. Each check repeats the locked grant read.
+            if (not isinstance(identity, Identity) or identity.must_change_password
+                    or identity.user_id == runtime_profile.control or not identity.session_id):
+                return False
+            try:
+                with auth.connection() as conn:
+                    grant = current_grant(conn, identity.user_id, UUID(identity.session_id),
+                                          portal_prediction=True)
+                return grant["valid_until"] > time.time()
+            except HTTPException as exc:
+                if exc.status_code < 500:
+                    return False
+                logging.getLogger(__name__).warning("Private portal authorization unavailable")
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Private portal authorization unavailable (%s)",
+                                                    type(exc).__name__)
+            return False
+
+        app.state.check_dev9001_portal = check_dev9001_portal
 
     @app.post("/api/v1/openscience/workspace-ticket")
     def issue(request: Request):
@@ -350,6 +412,8 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
     def inspect_handoff(conn, row):
         if not row or row["revoked_at"] is not None:
             raise HTTPException(401, "Workspace handoff is no longer active")
+        if runtime and (row["parent_origin"], row["agent_origin"]) != (parent, agent):
+            raise HTTPException(403, "Unexpected workspace handoff audience")
         grant = current_grant(conn, row["owner_id"], row["login_id"])
         if grant["workspace_user_id"] != row["workspace_user_id"]:
             raise HTTPException(403, "Workspace binding changed")
@@ -417,11 +481,14 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
         return await timing.run_validation(validate_handoff, body, entry_slots if entry else None)
 
     m3_key_file = os.environ.get("OPENSCIENCE_M3_GATEWAY_TOKEN_FILE")
-    if assistant_ci:
+    if assistant_ci or runtime:
         from app.auth.openscience_m4_dev import install
 
-        gateway, model, workspaces = dev9001.assistant_credentials(auth, service_secret)
-        app.state.assistant_ci = True
+        if runtime:
+            gateway, model, workspaces = runtime_profile.gateway_key, runtime_profile.model_key, runtime_profile.owners
+        else:
+            gateway, model, workspaces = dev9001.assistant_credentials(auth, service_secret)
+            app.state.assistant_ci = True
         m3.install(app, auth, agent, router_identity, gateway, inspect_handoff,
                    environment=environment, workspaces=workspaces)
         install(app, auth, agent, parent, inspect_handoff, environment=environment,
@@ -462,4 +529,6 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
     return app
 
 
-app = create_app()
+# The dedicated runtime owns the profile, middleware and lifespan. Importing
+# this module must not initialize a second, unconfigured authority there.
+app = None if os.getenv("NEXPOLY_DEV9001_RUNTIME") == "1" else create_app()

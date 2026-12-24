@@ -802,6 +802,11 @@ def _fail_interrupted_online_jobs(api_app: FastAPI) -> None:
         logger.warning("Failed to reconcile interrupted online jobs: %s", type(exc).__name__)
 
 
+if os.getenv("NEXPOLY_DEV9001_RUNTIME", "0") != "0":
+    from app.dev9001_config import assembling
+    if not assembling.get():
+        raise RuntimeError("Start the dedicated 9001 API with python -m app.dev9001_runtime")
+
 app = create_app()
 
 

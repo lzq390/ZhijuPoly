@@ -130,6 +130,9 @@ nexpoly-release-*.tar.gz
 !/backend/tests/test_tg_assistant.py
 !/backend/tests/test_workbench_assistant.py
 !/backend/tests/test_openscience_dev9001.py
+!/backend/tests/test_dev9001_authority_runtime.py
+!/backend/tests/test_dev9001_runtime.py
+!/backend/tests/test_dev9001_rf.py
 !/backend/tests/test_openscience_dev9001_rf_start.py
 !/backend/tests/test_openscience_dev9001_business.py
 !/backend/tests/test_openscience_dev9001_dispatch.py

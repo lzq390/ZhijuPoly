@@ -146,13 +146,19 @@ async def predict(request_body: PredictRequest, request: Request,
 
 
 @router.get("/predict/queue/{request_id}")
-async def queue_status(request_id: UUID):
+async def queue_status(request_id: UUID, request: Request):
+    gate = getattr(request.app.state, "mixed_gate", None)
+    if gate is not None and hasattr(gate, "portal_command"):
+        return await gate.portal_command(current_identity(), request_id, cancel=False)
     queue = rf.prediction_queue
     return queue.status(current_owner_id(), request_id) if queue else {"state":"disabled"}
 
 
 @router.delete("/predict/queue/{request_id}")
-async def cancel_queued(request_id: UUID):
+async def cancel_queued(request_id: UUID, request: Request):
+    gate = getattr(request.app.state, "mixed_gate", None)
+    if gate is not None and hasattr(gate, "portal_command"):
+        return await gate.portal_command(current_identity(), request_id, cancel=True)
     queue = rf.prediction_queue
     if queue is None or not queue.cancel(current_owner_id(), request_id):
         raise HTTPException(409, {"code":"prediction_not_queued", "message":"当前请求已离开等待队列。"})
