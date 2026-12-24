@@ -544,6 +544,7 @@ jobs:
             scripts/tests/test_dev9001_business_nine_station.py \
             scripts/tests/test_dev9001_chain.py \
             scripts/tests/test_dev9001_chain_archive.py \
+            scripts/tests/test_dev9001_disk.py \
             scripts/tests/test_dev9001_dual_gate.py \
             scripts/tests/test_dev9001_free_probe.py \
             scripts/tests/test_dev9001_joint_audit.py \
@@ -553,11 +554,13 @@ jobs:
             scripts/tests/test_dev9001_nine.py \
             scripts/tests/test_dev9001_nine_audit.py \
             scripts/tests/test_dev9001_registry.py \
+            scripts/tests/test_dev9001_release.py \
             scripts/tests/test_dev9001_scope.py \
             scripts/tests/test_dev9001_station_shutdown.py \
             scripts/tests/test_dev9001_water.py \
             scripts/tests/test_build_dev9001_web.py \
             ops/openscience-per-user-dev/dev9001/test_authority_db.py \
+            ops/openscience-per-user-dev/dev9001/test_close_access.py \
             ops/openscience-per-user-dev/dev9001/test_runtime_db.py \
             ops/openscience-per-user-dev/dev9001/test_edge.py
           python - "$RUNNER_TEMP/dev9001.xml" <<'PY'
@@ -565,7 +568,10 @@ jobs:
           import xml.etree.ElementTree as ET
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
           required = {"test_eight_spawned_forests_and_reuse_after_cancel",
-                      "test_routing_and_forwarded_headers", "test_closed_and_rollback"}
+                      "test_routing_and_forwarded_headers", "test_closed_and_rollback",
+                      "test_closes_all_and_is_idempotent", "test_closed_handover_never_restarts_the_database",
+                      "test_real_process_hard_limit_in_disposable_child",
+                      "test_cpu_is_explicit_and_rejects_old_layout_digest_and_runtime_drift"}
           missing = required - {case.get("name") for case in cases}
           failed = [case.get("name") for case in cases if any(
               case.find(result) is not None for result in ("skipped", "failure", "error"))]

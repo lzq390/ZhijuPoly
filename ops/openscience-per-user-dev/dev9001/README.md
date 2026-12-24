@@ -2,6 +2,8 @@
 
 本目录只提供离线校验和显式启用的组件。未提供开发站切换命令。默认的门户构建、旧站路由和监控启动参数保持原值，不能把它们直接用作 9001 隔离部署配置。
 
+本地交接工具见[9001 更新和回退交接](release.md)、[紧急全闭](close_access.md)与[写入硬限额](disk.md)。
+
 ## 离线复现
 
 从仓库根运行。需要 Python 3.11 及 backend/requirements-ci.lock、Node 22、frontend 中已安装的 Playwright 和 Chromium、完整 npm 离线缓存、Nginx、OpenSSL 和 Linux bubblewrap。回退包依赖旧工作台 Git 对象 `e06ca81ae088350a146e6eefbe98e4b750ab2880`。输出目录必须位于仓库外且尚不存在。下列 .test 域名仅用于测试。

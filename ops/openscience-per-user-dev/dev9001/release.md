@@ -1,0 +1,66 @@
+# 9001 更新和回退交接
+
+这组工具分别处理原站身份、发布配置、停写证据、紧急撤权和单文件写入。只适用于 9001。发布工具只向标准输出写 JSON，不启动服务，不执行数据库迁移，不修改入口或解除停写。L1 的数据库操作是独立且有写入效果的 API。任何检查失败均不得据此恢复流量。
+
+## 先固定范围
+
+在受控主机使用锁定后端依赖的 Python 3.11 运行。所有摘要都从独立复核的记录取得。不要在执行时由待检查的文件临时生成信任值。设置 umask 077，输出到新建私有文件，避免跟随链接或覆盖原件。
+
+```bash
+python -IB scripts/dev9001_scope.py --dev-root "$DEV" --mode cpu snapshot
+python -IB scripts/dev9001_scope.py --dev-root "$DEV" --mode cpu verify --expected-sha256 "$SCOPE"
+python -IB scripts/dev9001_disk.py probe --data-bytes "$PEAK" --docker-bytes 0
+```
+
+默认模式为 gpu。cpu 只适用于原平台 GPU 已关闭的降级状态。两种格式不通用。原站冻结对象为 frontend-dev、backend、polymerization-batch-worker 三个完整容器 ID，lab-postgres 仅观察。不得按 Compose 项目标签整组处理。宿主签定的镜像、代码和所有原挂载需保留。只要重建或重启过容器，原摘要就需重新核对。检查不覆盖全部环境内容、密钥或持续变化的数据。
+
+按[磁盘工具](disk.md)核算 B0、B1、增量、恢复及临时空间的同时峰值。每个新增输出都需受约束。未获得硬限额的构建、导入和普通目录完整恢复均不应继续。已缓存镜像可只读检查。零写入检查不能代替切换时的资源预算。
+
+## 离线生成关闭配置
+
+```bash
+python -IB scripts/dev9001_release.py stage --dev-root "$DEV" \
+  --ticket "$TICKET" --ticket-sha256 "$TICKET_SHA" --web "$WEB" --plan "$PLAN" --policy "$POLICY"
+```
+
+票据、原始计划、策略以及后续包和回执应为规范绝对路径的 0600 单链接普通文件，归执行用户所有。票据为以下字段组成的 JSON 对象，拒绝多余字段。配置只在私有目录交付。
+
+| 字段 | 值 |
+| --- | --- |
+| environment、mode、scope_sha256 | dev-9001，冻结的 cpu 或 gpu 模式和对应的范围摘要 |
+| revision、tree | 受信的最终合并提交和树，须与工具所在干净检出一致。主线合并、远端 CI 和镜像来源审批仍要独立核实 |
+| parent、agent | 同一域下不同的真实 HTTPS 主机名，均使用 9001 端口。不得使用演练源 |
+| images | backend、worker、edge、supervisor、router、gateway、m4 的本地不可变镜像 ID。形如 sha256 加冒号和 64 位小写十六进制。逐个核对 revision、tree 标签，不拉取 |
+| web_sha256 | 三包原始 manifest.json 的 SHA-256，使用原工具逐个核对成品和回退来源 |
+| plan_sha256、policy_file_sha256 | 原始计划和非示例策略文件的 SHA-256。包另给出与数据库对照的规范化策略摘要，以及逐户绑定的文件系统 UUID 集合摘要 |
+| existing_volumes | 已有专盘必须为 21。首次安装经独立核实没有旧专盘时填 0，不能用此值掩盖缺盘 |
+
+输出包包含 closed 与 rollback 入口、路由参数、组件环境片段、旧目标和只读依赖。路由配置中的 enabled 是独立路由进程的必需参数。全局授权、逐户授权、入口对外切换均未执行。隔离门户不自动启用，U 常闭。默认所有设备均不可见。不得原样启动该配置或直接继承上游镜像的全卡声明。GPU1 原平台和 GPU0 模型服务需各自核定，M4 仅在明确获准后绑定唯一物理 UUID 并映射到容器内索引 0。未经授权不能自动选卡。
+
+包不含 DSN、密钥、证书或账户列表。另在受控环境按[专用运行条件](README.md)核实实际数据库角色和策略、证书双域、Secure Cookie、M2/M3/M4、主管、单 Worker、监控与 MCP、模型、备份恢复能力及资源预算。硬件和真实服务健康不能由包证明。
+
+## 交接校验
+
+```bash
+python -IB scripts/dev9001_release.py deploy --package "$PACKAGE" --package-sha256 "$PACKAGE_SHA" \
+  --receipt "$RECEIPT" --receipt-sha256 "$RECEIPT_SHA"
+python -IB scripts/dev9001_release.py L1 --package "$PACKAGE" --package-sha256 "$PACKAGE_SHA"
+python -IB scripts/dev9001_release.py L2 --package "$PACKAGE" --package-sha256 "$PACKAGE_SHA" \
+  --receipt "$B1_RECEIPT" --receipt-sha256 "$B1_RECEIPT_SHA"
+python -IB scripts/dev9001_release.py L3 --package "$PACKAGE" --package-sha256 "$PACKAGE_SHA"
+```
+
+这四个命令只检查或生成对应操作的交接材料。输出中的 resume、activation_permitted 和 live_changes 均为 false。紧急关闭入口和保护现场不依赖模型、配额剩余、B0 或 B1 可用。缺失发布包时仍要从外部保持维护状态。
+
+- **deploy** 只选择 closed 门户。获准后先停止新入口、签票、续签和预热，持久停写，核实同一 actor 与版本，排空业务，再封存 B0。持久任务 CLI 的状态不包含全部内存任务。必须从固定 API 实例采集内部部署状态，不能通过公共入口暴露。
+- **L1** 用 closed 封入口，调用[紧急全闭](close_access.md)，另核实旧票据、委派、流、排队、已开始的结算和实例释放。名册内的门户 RF 和按性质查询会受授权关闭影响。
+- **L2** 收回写入并保留 B1。无法确认所有任务结算、数据兼容性或新写者退出时保持维护。仅列出冻结的旧 API 与唯一 Worker 接管顺序。旧 Vite 继续停用，回退门户须经已验证的 platform.sock 连接旧 API。旧 TCP 接口不能直接代替 UDS。核对身份、授权、Cookie、健康、任务和写入后再独立决定是否允许开放。旧容器不能恢复原身份时停止，禁止套用其他 ID。
+- **L3** 保持全站维护，先保全写后现场与增量，向独立目标恢复，追平确认写入。不得在原位用 B0 覆盖 B1。数据库角色、ACL、代次、对象、账目、回执和写入差距不清时禁止重开。
+
+### 回执格式
+
+deploy 与 L2 均需 environment、operation、package_sha256、scope_sha256、actor、status、inflight、all_closed 和 B0。status 采用内部部署状态原结构，要求版本 5，13 类活动任务完整且为零，drain 已开启并绑定本 actor 和发布 SHA。inflight 必须覆盖脚本 INFLIGHT 的全部字段，逐项为整数零。all_closed 需另行审核授权及入口确实全闭。deploy 还要求 old_targets 等于原始三目标映射。
+
+B0 和 B1 分别有 kind、revision、cutoff、domains 和 volumes。cutoff 为同一停写截止点的 UTC 微秒整数。domains 中 database、roles、files、objects、jobs、receipts、config、versions 每项含同一 cutoff 与 sha256。volumes 为按 a 到 u 排列的对象，每项另含 filesystem_uuid、generation。只有首次安装的 B0 允许明确传空对象。已追平的增量要纳入各域的受信清单。工具核对摘要字段与一致性关系，原件校验和还原能力另行核实。
+
+L2 另需更晚的 B1、parent_b0_sha256（按 dev9001_scope.digest 对 B0 计算）、compatible、new_writers_stopped、legacy_api_id、rollback_web_sha256（三包清单摘要）及 legacy_socket_check_sha256（独立复核旧 API 适配结果的记录摘要）。CPU 回退还需显式 accept_cpu_degradation 为 true。测试中的合成回执仅用于格式与失败路径检查，不可用于实际切换。
