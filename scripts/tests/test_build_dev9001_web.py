@@ -49,10 +49,13 @@ class PortalReleaseTests(unittest.TestCase):
         for flavor in ("isolated", "closed", "rollback"):
             rev = web.ROLLBACK if flavor == "rollback" else HEAD
             self.blobs[f"{rev}:frontend/package-lock.json"] = rev.encode()
-            (self.root / flavor / "assets").mkdir(parents=True)
-            content = {"index.html": flavor.encode(), CHUNK: b"shared"}
+            content = {"index.html": flavor.encode(), CHUNK: b"shared",
+                       web.SAMPLE_SELECTION: b'{"source_file":"classified_monomers.csv"}',
+                       "samples/monomer-polymerization-batch/README.md": b"sample files"}
             for name, data in content.items():
-                (self.root / flavor / name).write_bytes(data)
+                path = self.root / flavor / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
             self.manifest["bundles"][flavor] = {
                 "source": rev, "lock_sha256": sha(rev.encode()), "flags": web.build_flags(flavor, PARENT, AGENT),
                 "rollback_changes_sha256": changes if flavor == "rollback" else None,
@@ -81,6 +84,50 @@ class PortalReleaseTests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = web.main(["--output", str(output or self.root), "--parent", PARENT, "--agent", AGENT, *options])
         return code, out.getvalue(), err.getvalue()
+
+    def test_public_sample_retains_provenance_without_the_local_source_directory(self):
+        for variant, prefix in zip(web.FLAVORS, ("/data/build/", "C:\\data\\", "../work/"), strict=True):
+            directory = self.root / variant
+            path = directory / web.SAMPLE_SELECTION
+            meta = {"source_file": "classified_monomers.csv", "source_sha256": "a" * 64, "counts": {"a": 10}}
+            raw = json.dumps(dict(meta, source_file=prefix + meta["source_file"]))
+            path.write_text(raw)
+            with self.assertRaisesRegex(ValueError, "local path"):
+                web.files(directory)
+            self.assertEqual(path.read_text(), raw)
+            web.sample_metadata(directory, prepare=True)
+            self.assertEqual(json.loads(path.read_bytes()), meta)
+            self.assertIn(web.SAMPLE_SELECTION, web.files(directory))
+
+    def test_each_bundle_requires_sample_metadata_even_with_a_matching_manifest(self):
+        for flavor in web.FLAVORS:
+            with self.subTest(flavor=flavor):
+                directory = self.root / flavor
+                path = directory / web.SAMPLE_SELECTION
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    data = copy.deepcopy(self.manifest)
+                    del data["bundles"][flavor]["files"][web.SAMPLE_SELECTION]
+                    code, out, err = self.cli("--verify-sha256", self.write_manifest(data))
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn("sample selection metadata", err)
+                    with self.assertRaisesRegex(ValueError, "sample selection metadata"):
+                        web.files(directory)
+                finally:
+                    path.write_bytes(original)
+
+    def test_sample_processing_rejects_links_and_unexpected_inputs(self):
+        path = self.root / web.SAMPLE_SELECTION
+        path.parent.mkdir(parents=True)
+        for bad in (None, {}, {"source_file": 5}, {"source_file": "/tmp/other.csv"}):
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                web.sample_metadata(self.root, prepare=True)
+        path.unlink()
+        path.symlink_to(self.path)
+        with self.assertRaisesRegex(ValueError, "indirect"):
+            web.sample_metadata(self.root, prepare=True)
 
     def test_verify_is_read_only_and_never_invokes_build_or_browser(self):
         before = {p: p.stat().st_mtime_ns for p in self.root.rglob("*")}
@@ -178,6 +225,7 @@ class PortalReleaseTests(unittest.TestCase):
 
     def test_rejects_symlinks_even_when_target_bytes_match_and_rejects_special_files(self):
         for path in (self.path, self.root / "isolated", self.root / "closed/assets",
+                     self.root / "rollback" / web.SAMPLE_SELECTION,
                      self.root / "rollback/index.html", self.root):
             with self.subTest(path=path):
                 original = self.root.parent / "original"

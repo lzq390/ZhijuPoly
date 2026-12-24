@@ -19,6 +19,7 @@ from app.auth.dev9001_origins import validate_origins
 
 ROLLBACK = "e06ca81ae088350a146e6eefbe98e4b750ab2880"
 FLAVORS = ("isolated", "closed", "rollback")
+SAMPLE_SELECTION = "samples/monomer-polymerization-batch/selection.json"
 # Only content-addressed Vite chunks and versioned Ketcher runtime files
 # can be shared between tabs from the three variants of this release.
 IMMUTABLE_ASSET = re.compile(
@@ -58,6 +59,22 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def sample_metadata(directory, *, prepare=False):
+    """Keep sample provenance without publishing the generator's local directory."""
+    path = directory / SAMPLE_SELECTION
+    if directory.is_symlink() or path.resolve() != directory.resolve() / SAMPLE_SELECTION or not path.is_file():
+        raise ValueError("Missing or indirect sample selection metadata")
+    data = json.loads(path.read_bytes())
+    original = data.get("source_file") if isinstance(data, dict) else None
+    if not isinstance(original, str) or original.replace("\\", "/").rsplit("/", 1)[-1] != "classified_monomers.csv":
+        raise ValueError("Unexpected sample selection source")
+    if original != "classified_monomers.csv":
+        if not prepare:
+            raise ValueError("Sample metadata contains a local path")
+        data["source_file"] = "classified_monomers.csv"
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def files(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Expected a real portal bundle directory")
@@ -71,6 +88,9 @@ def files(directory):
             raise ValueError("Unexpected portal entry")
     if "index.html" not in result or not any(f.startswith("assets/") and f.endswith(".js") for f in result):
         raise ValueError("Missing portal assets")
+    if SAMPLE_SELECTION not in result:
+        raise ValueError("Missing sample selection metadata")
+    sample_metadata(directory)
     return result
 
 
@@ -216,6 +236,7 @@ def build(output, parent, agent):
         for rev, flavors in ((revision, ("closed", "isolated")), (ROLLBACK, ("rollback",))):
             with tempfile.TemporaryDirectory() as work:
                 frontend = unpack(rev, Path(work))
+                sample_metadata(frontend / "public", prepare=True)
                 change = patch_rollback(frontend, revision) if rev == ROLLBACK else None
                 subprocess.run(["npm", "ci", "--offline", "--no-audit", "--no-fund"],
                                env=env, cwd=frontend, check=True)
