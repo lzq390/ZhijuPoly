@@ -25,6 +25,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def test_navigation_patch_is_the_reviewed_file():
+    data = (web.ROOT / web.NAV_PATCH).read_bytes()
+    assert sha(data) == web.NAV_PATCH_SHA256
+    prefix = "+++ b/frontend/"
+    paths = [line.removeprefix(prefix) for line in data.decode().splitlines() if line.startswith("+++ ")]
+    assert sorted(paths) == sorted(web.nav.NAV_FILES)
+
+
 class PortalReleaseTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -41,6 +49,20 @@ class PortalReleaseTests(unittest.TestCase):
         }
         changes = {page: sha("VITE_AGENT_WORKSPACE_URL <h2>个人工作区暂未开放</h2>".encode()),
                    css: sha(b"body {}")}
+        # CI has no private rollback history. Exercise real Git patching with
+        # small, independently pinned preimages and outputs for all four paths.
+        self.originals = {name: f"old {name}\n".encode() for name in web.nav.NAV_FILES}
+        self.fixed = {name: f"new {name}\n".encode() for name in self.originals}
+        pins = {name: (sha(raw), sha(self.fixed[name])) for name, raw in self.originals.items()}
+        diff = b""
+        for name, raw in self.originals.items():
+            self.blobs[f"{web.ROLLBACK}:frontend/{name}"] = raw
+            changes[name] = sha(self.fixed[name])
+            diff += f"--- a/frontend/{name}\n+++ b/frontend/{name}\n@@ -1 +1 @@\n".encode()
+            diff += b"-" + raw + b"+" + self.fixed[name]
+        self.blobs[f"{HEAD}:{web.NAV_PATCH}"] = diff
+        self.enterContext(patch.object(web.nav, "NAV_FILES", pins))
+        self.enterContext(patch.object(web, "NAV_PATCH_SHA256", sha(diff)))
         for name in ("src/components/StructureWorkbenchPage.test.tsx",
                      "src/components/structure-workbench/WorkbenchAssistantPanel.test.tsx",
                      "src/hooks/useWorkbenchAssistantAdapter.test.tsx"):
@@ -138,6 +160,54 @@ class PortalReleaseTests(unittest.TestCase):
             build.assert_not_called()
             run.assert_not_called()
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.root.rglob("*")})
+
+    def test_patch_rollback_matches_manifest_and_rejects_changed_archive(self):
+        frontend = self.root.parent / "frontend"
+        expected = self.manifest["bundles"]["rollback"]["rollback_changes_sha256"]
+        for name in expected:
+            path = frontend / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.originals.get(name, b"untouched"))
+        (frontend / "src/routing.ts").write_bytes(b"drift")
+        with self.assertRaisesRegex(ValueError, "unpacked navigation"):
+            web.patch_rollback(frontend, HEAD)
+        self.assertEqual((frontend / "src/index.css").read_bytes(), b"untouched")
+        (frontend / "src/routing.ts").write_bytes(self.originals["src/routing.ts"])
+        self.assertEqual(web.patch_rollback(frontend, HEAD), expected)
+        for name, data in self.fixed.items():
+            self.assertEqual((frontend / name).read_bytes(), data)
+
+    def test_rejects_changed_navigation_inputs_and_manifest_even_with_matching_digest(self):
+        for entry in [f"{HEAD}:{web.NAV_PATCH}", *(f"{web.ROLLBACK}:frontend/{n}" for n in self.originals)]:
+            with self.subTest(entry=entry), patch.dict(self.blobs, {entry: self.blobs[entry] + b"drift"}):
+                with self.assertRaisesRegex(ValueError, "legacy navigation"):
+                    web.rollback_sources(HEAD)
+                self.assertIn("legacy navigation", self.cli("--verify-sha256", self.sha)[2])
+        for name in self.fixed:
+            data = copy.deepcopy(self.manifest)
+            del data["bundles"]["rollback"]["rollback_changes_sha256"][name]
+            with self.subTest(missing=name):
+                self.assertIn("rollback bundle", self.cli("--verify-sha256", self.write_manifest(data))[2])
+
+    def test_navigation_output_must_match_reviewed_bytes(self):
+        name = "src/App.tsx"
+        with patch.dict(web.nav.NAV_FILES, {name: (sha(self.originals[name]), sha(b"unexpected"))}):
+            with self.assertRaisesRegex(ValueError, "patched navigation"):
+                web.rollback_sources(HEAD)
+
+    def test_build_refuses_dirty_navigation_inputs_before_unpacking(self):
+        def git(*args):
+            if args[0] == "status":
+                self.assertIn("scripts/dev9001_legacy_nav.py", args)
+                self.assertIn(web.NAV_PATCH, args)
+                return b" M scripts/dev9001_legacy_nav.py\n"
+            return self.read_git(*args)
+
+        self.mock_git.side_effect = git
+        with patch.object(subprocess, "check_output", return_value="v22.23.2\n"), patch.object(web, "unpack") as unpack:
+            with self.assertRaisesRegex(ValueError, "Commit the build inputs"):
+                web.build(self.root.parent / "new", PARENT, AGENT)
+            unpack.assert_not_called()
 
     def test_requires_separate_digest_before_reading_git_or_parsing_manifest(self):
         for bad in ("", "X" * 64, "a" * 63, "0" * 64):

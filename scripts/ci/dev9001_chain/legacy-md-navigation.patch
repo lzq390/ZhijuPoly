@@ -1,0 +1,91 @@
+diff --git a/frontend/src/App.monomerMd.test.tsx b/frontend/src/App.monomerMd.test.tsx
+index 3d8d2a30b93ae6d717267686df633944746478cc..34805a62bf6799465549600a4b58d60c9b68ebef 100644
+--- a/frontend/src/App.monomerMd.test.tsx
++++ b/frontend/src/App.monomerMd.test.tsx
+@@ -45,0 +46,26 @@ describe("单体 MD 深链路由", () => {
++  it("首次打开及历史导航清除旧按钮传入的事件对象，保留其他参数、锚点及历史状态", () => {
++    const path = "/monomer-md-simulation";
++    const state = { from: "tools" };
++    window.history.replaceState(state, "", path + "?job=%5Bobject+Object%5D&view=demo#config");
++    const length = window.history.length;
++    render(<App />);
++    expect(window.location.search + window.location.hash).toBe("?view=demo#config");
++    expect(window.history.state).toEqual(state);
++    expect(window.history.length).toBe(length);
++    expect(screen.getByTestId("monomer-md-route").textContent).toContain("no-job");
++
++    window.history.pushState(state, "", path + "?job=%5Bobject%20Object%5D");
++    fireEvent(window, new PopStateEvent("popstate"));
++    expect(window.location.pathname + window.location.search).toBe(path);
++    expect(window.history.state).toEqual(state);
++    expect(window.history.length).toBe(length + 1);
++  });
++
++  it("不改写重复的任务参数", () => {
++    const search = "?job=%5Bobject+Object%5D&job=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
++    window.history.replaceState({}, "", "/monomer-md-simulation" + search);
++    render(<App />);
++    expect(window.location.search).toBe(search);
++    expect(screen.getByTestId("monomer-md-route").textContent).toContain("no-job");
++  });
++
+@@ -69,0 +96 @@ describe("单体 MD 深链路由", () => {
++    expect(window.location.search).toBe("?job=../../secret");
+diff --git a/frontend/src/App.researchTools.test.tsx b/frontend/src/App.researchTools.test.tsx
+index 9dcd39fe296010c49a2a3ac496ba2969b3b5b730..e55689951af771b71dfc15850851b3c61e4b75a6 100644
+--- a/frontend/src/App.researchTools.test.tsx
++++ b/frontend/src/App.researchTools.test.tsx
+@@ -79 +79 @@ describe("实验工具目录接入", () => {
+-    expect(window.location.pathname).toBe(path);
++    expect(window.location.pathname + window.location.search).toBe(path);
+@@ -84 +84 @@ describe("实验工具目录接入", () => {
+-    expect(window.location.pathname).toBe(path);
++    expect(window.location.pathname + window.location.search).toBe(path);
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 8745400d7f7ed6927f9838fcb050a80dff5fe49c..f1fdfbe1922ea9dab38bd25f9638d85f8b272fd5 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -44 +44 @@ import {
+-  canvasModules, getInitialRoute, normalizePath, routeFromPath, pathFromRoute,
++  canvasModules, getInitialRoute, normalizePath, routeFromLocation, pathFromRoute,
+@@ -136,0 +137 @@ function AppContent() {
++  const [monomerMdPageKey, setMonomerMdPageKey] = useState(0);
+@@ -244 +245,7 @@ function AppContent() {
+-      if (route.module === "monomerMdSimulation") setMonomerMdJobId(navigation.jobId ?? null);
++      if (route.module === "monomerMdSimulation") {
++        // Back/forward to a jobless entry should open configuration, even from an active result.
++        if (from === route.module && navigation.source === "history" && !navigation.jobId) {
++          setMonomerMdPageKey((key) => key + 1);
++        }
++        setMonomerMdJobId(navigation.jobId ?? null);
++      }
+@@ -323 +330 @@ function AppContent() {
+-      const route = routeFromPath(window.location.pathname);
++      const route = routeFromLocation();
+@@ -739 +746 @@ function AppContent() {
+-          onClick: openMonomerMdSimulation
++          onClick: () => openMonomerMdSimulation()
+@@ -977,0 +985 @@ function AppContent() {
++          key={monomerMdPageKey}
+diff --git a/frontend/src/routing.ts b/frontend/src/routing.ts
+index e2548c2b9e67c9f9e44dd6e0ffb349c98c976b5d..2477344d0eeaf343f36717f9f3cc2c708003d431 100644
+--- a/frontend/src/routing.ts
++++ b/frontend/src/routing.ts
+@@ -255,0 +256,14 @@ export function replaceLegacyHighThroughputUrl() {
++export function routeFromLocation(): AppRoute {
++  const route = routeFromPath(window.location.pathname);
++  if (route.module === "monomerMdSimulation" && window.location.search) {
++    const url = new URL(window.location.href);
++    const jobs = url.searchParams.getAll("job");
++    // A legacy tool button passed its React click event as the job ID.
++    if (jobs.length === 1 && jobs[0] === "[object Object]") {
++      url.searchParams.delete("job");
++      window.history.replaceState(window.history.state, "", url);
++    }
++  }
++  return route;
++}
++
+@@ -262 +276 @@ export function getInitialRoute() {
+-  const route = routeFromPath(window.location.pathname);
++  const route = routeFromLocation();

@@ -17,7 +17,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.auth.dev9001_origins import validate_origins
 
-ROLLBACK = "e06ca81ae088350a146e6eefbe98e4b750ab2880"
+if __package__:
+    from . import dev9001_legacy_nav as nav
+else:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import dev9001_legacy_nav as nav
+
+ROLLBACK = nav.OLD_UI
+NAV_PATCH = "scripts/ci/dev9001_chain/legacy-md-navigation.patch"
+NAV_PATCH_SHA256 = "74268abd541bbc73de2be6c39c596c00ee166d7127d0e40fd715bc98f4dd8501"
 FLAVORS = ("isolated", "closed", "rollback")
 SAMPLE_SELECTION = "samples/monomer-polymerization-batch/selection.json"
 # Only content-addressed Vite chunks and versioned Ketcher runtime files
@@ -148,7 +156,7 @@ def unpack(revision, directory):
     return frontend
 
 
-def rollback_sources(revision):
+def _rollback_inputs(revision):
     # The old development server transpiled without checking tests. Keep tsc
     # enabled and bring only the fixed test callers into this staging area.
     fixes = ("src/components/StructureWorkbenchPage.test.tsx",
@@ -169,11 +177,48 @@ def rollback_sources(revision):
     if not first.startswith('@import url("https://fonts.googleapis.com/'):
         raise ValueError("Unknown legacy font declaration")
     changes[css] = rest.encode()
+    # Only the navigation fix is portable to the pinned old portal. Taking
+    # App.tsx from the candidate would also import unrelated runtime changes.
+    patch = git("show", f"{revision}:{NAV_PATCH}")
+    if hashlib.sha256(patch).hexdigest() != NAV_PATCH_SHA256:
+        raise ValueError("Unexpected legacy navigation patch")
+    sources = {}
+    for name, (original, _) in nav.NAV_FILES.items():
+        source = git("show", f"{ROLLBACK}:frontend/{name}")
+        if hashlib.sha256(source).hexdigest() != original:
+            raise ValueError(f"Unexpected legacy navigation source: {name}")
+        sources[name] = source
+    return changes, sources, patch
+
+
+def rollback_sources(revision):
+    changes, sources, patch = _rollback_inputs(revision)
+    # Apply the pinned zero-context diff only to copies of the four verified
+    # files. No checkout, index, live portal or other archive entry is exposed.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, source in sources.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(source)
+        subprocess.run(["git", "apply", "-p2", "--unidiff-zero", "--whitespace=error"],
+                       input=patch, cwd=root, check=True,
+                       env={"PATH": os.environ["PATH"], "GIT_CEILING_DIRECTORIES": str(root.parent),
+                            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        for name, (_, fixed) in nav.NAV_FILES.items():
+            data = (root / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != fixed:
+                raise ValueError(f"Unexpected patched navigation source: {name}")
+            changes[name] = data
     return changes
 
 
 def patch_rollback(frontend, revision):
     changes = rollback_sources(revision)
+    for name, (original, _) in nav.NAV_FILES.items():
+        path = frontend / name
+        if path.resolve() != frontend.resolve() / name or not path.is_file() or digest(path) != original:
+            raise ValueError(f"Unexpected unpacked navigation source: {name}")
     for name, content in changes.items():
         (frontend / name).write_bytes(content)
     return {name: digest(frontend / name) for name in changes}
@@ -202,7 +247,11 @@ def verify(output, parent, agent, expected):
         raise ValueError("Unexpected release metadata, origins or Git HEAD")
     locks = {rev: hashlib.sha256(git("show", f"{rev}:frontend/package-lock.json")).hexdigest()
              for rev in (revision, ROLLBACK)}
-    changes = {name: hashlib.sha256(data).hexdigest() for name, data in rollback_sources(revision).items()}
+    # Verification checks the same immutable inputs and pinned outputs without
+    # creating a temporary directory, applying a patch or invoking the build.
+    fixes, _, _ = _rollback_inputs(revision)
+    changes = {name: hashlib.sha256(data).hexdigest() for name, data in fixes.items()}
+    changes.update({name: fixed for name, (_, fixed) in nav.NAV_FILES.items()})
     for flavor in FLAVORS:
         rev = ROLLBACK if flavor == "rollback" else revision
         item = {"source": rev, "lock_sha256": locks[rev], "flags": build_flags(flavor, parent, agent),
@@ -226,6 +275,7 @@ def build(output, parent, agent):
         raise ValueError("Node 22 required")
     # Do not silently build something other than the reviewed checkout.
     if git("status", "--porcelain", "--", *SOURCES, "scripts/build_dev9001_web.py",
+           "scripts/dev9001_legacy_nav.py", NAV_PATCH,
            "backend/app/auth/dev9001_origins.py"):
         raise ValueError("Commit the build inputs first")
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
