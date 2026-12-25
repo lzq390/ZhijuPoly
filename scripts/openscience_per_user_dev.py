@@ -1224,7 +1224,17 @@ class Workspace:
 
     def driver_free_mib(self, *, anonymous=True, ten_cold_disks=False):
         receipt = os.environ.get("DEV9001_CHAIN_FREE_PROBE")
-        if (receipt is not None and anonymous and self.env == DEV9001 and self.direct
+        admission = os.environ.get("NEXPOLY_DEV9001_ADMISSION_RECEIPT")
+        if admission is not None:
+            if (not anonymous or self.env != DEV9001 or not self.direct or not self.registry.locks
+                    or not self.registry.locks.lifecycle_held):
+                raise ValueError("Volume sampling requires locked 9001 direct admission")
+            probe = pilot_module("dev9001_free_probe")
+            probe.check_station(self.registry, assistant_root(self.registry))
+            if admission == "unavailable":
+                raise CapacityRefusal("volume_free", "9001 admission probe unavailable")
+            value = probe.sample(docker, PYTHON, PREFIX, self.deployment, admission, self.identity, VOLUME_FREE_MIB)
+        elif (receipt is not None and anonymous and self.env == DEV9001 and self.direct
                 and self.registry.capacity_station_slots() == 20 and assistant_root(self.registry)):
             if (not re.fullmatch(r"/tmp/d9\.[a-z0-9_]{8}/edge/workspaces", str(self.registry.root))
                     or not self.registry.locks or not self.registry.locks.lifecycle_held):

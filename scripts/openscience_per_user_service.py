@@ -55,15 +55,20 @@ def workspace_worker(environment, user_id, slots):
                 del _WORKSPACE_WORKERS[key]
 
 
-def manager(root, *args):
+def manager(root, *args, admission_receipt=None):
     timeout = 150
     if args[0] == "ensure":
         # Leave the same budget for admission, Docker creation and checked teardown as a normal
         # start, in addition to the guest's explicitly configured readiness allowance.
         timeout = ensure_timeout_seconds(root)
+    env = None
+    if admission_receipt is not None:
+        if args[0] != "ensure":
+            raise ValueError("Only admission can borrow a volume probe")
+        env = dict(os.environ, NEXPOLY_DEV9001_ADMISSION_RECEIPT=admission_receipt)
     result = subprocess.run(
         [sys.executable, str(MANAGER), "--state-dir", str(root), *args],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, text=True, timeout=timeout, env=env,
     )
     if result.returncode:
         try:
@@ -74,7 +79,7 @@ def manager(root, *args):
     return json.loads(result.stdout)
 
 
-def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER, prepared=None):
+def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_CHECK_WORKER, prepared=None, probe=None):
     if isinstance(request, dict) and request.get("operation") == "cleanup":
         if (request.keys() != WORKSPACE_KEYS | {"action", "data", "until_ms"}
                 or request["environment"] not in ("dev-m1", "deploy-m6", DEV9001)):
@@ -135,6 +140,9 @@ def dispatch(root, request, lifecycle_slots=LIFECYCLE_SLOTS, write_slots=WRITE_C
                                            "eligible": request["environment"] == "deploy-m6" and request["user_id"] in prepared.owners,
                                            "check_ms": round((checked - started) * 1000),
                                            "stages_ms": stages, "probe_counts": counts}))
+        if probe is not None and op == "ensure" and request["environment"] == DEV9001:
+            with probe.admission(Registry(root), request["user_id"]) as receipt:
+                return manager(root, *args, admission_receipt=receipt)
         return manager(root, *args)
 
 
@@ -147,7 +155,7 @@ class Handler(socketserver.StreamRequestHandler):
                 raise ValueError("Expected one bounded newline-terminated request")
             reply = {"ok": True, "result": dispatch(self.server.registry, json.loads(line),
                                                     self.server.lifecycle_slots, self.server.write_slots,
-                                                    self.server.prepared)}
+                                                    self.server.prepared, getattr(self.server, "probe", None))}
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             reply = {"ok": False, "error": str(error)}
         try:
@@ -265,8 +273,17 @@ def serve(root, interval, socket_dir=None):
         dev9001 = "dev9001" in registry.data
         if dev9001 and (registry.data["format"] != 7 or socket_dir is not None):
             raise ValueError("9001 requires registered direct storage and the real supervisor path")
-        if dev9001 and assistant_root(registry):
+        assistant = dev9001 and assistant_root(registry)
+        if assistant:
             pilot_module("dev9001_assistant").code_path(registry)
+        probe = None
+        if "NEXPOLY_DEV9001_ADMISSION_RECEIPT" in os.environ:
+            raise ValueError("Supervisor cannot inherit a volume probe receipt")
+        if "NEXPOLY_DEV9001_ADMISSION_PROBE" in os.environ:
+            import openscience_per_user_dev as driver
+            module = pilot_module("dev9001_free_probe")
+            module.check_station(registry, assistant)
+            probe = module.AdmissionProbe(driver, registry.data["deployment"])
         # Size this station's process pools from its registered capacity. Disk
         # checks use a separate pool so a cold login cannot starve live writes.
         slots = registry.capacity_station_slots()
@@ -309,6 +326,7 @@ def serve(root, interval, socket_dir=None):
                     address.chmod(0o600)
                     server.registry = root
                     server.prepared = prepared
+                    server.probe = probe
                     server.lifecycle_slots = threading.BoundedSemaphore(slots) if slots else LIFECYCLE_SLOTS
                     server.write_slots = threading.BoundedSemaphore(slots) if slots else WRITE_CHECK_WORKER
                     server.timeout = 0.5
