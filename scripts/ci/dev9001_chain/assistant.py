@@ -153,6 +153,8 @@ def research_file(base):
 
 @contextmanager
 def provider(base, gpu, weights, twenty, *, mixed=False, model_cores=None):
+    if os.getenv("DEV9001_CHAIN_HTTP") == "1":
+        raise ValueError("Local model disabled for HTTP rehearsals")
     root=base/"edge/assistant"
     for path in (root,root/"gateway",root/"generations",base/"provider",base/"m4receipts"):
         path.mkdir(mode=0o700)

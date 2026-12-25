@@ -347,3 +347,150 @@ class AssistantReceiptTests(unittest.TestCase):
         self.proof["running_cancelled"] = self.proof["cancelled"]
         with self.assertRaises(RuntimeError):
             self.tg.assistant_turns(self.proof, OWNERS[:2])
+
+
+class HttpAssistantGateTests(unittest.TestCase):
+    @staticmethod
+    def evidence(n):
+        import json
+
+        batch, total, label = (1, 2, "AB") if n == 2 else (2, 21, "20")
+        verified = f"PASS supervisor verified {n} distinct live owners, idle {total-n}"
+        lines = [
+            "PASS HTTP dev 9001 original IP, private network",
+            f"PASS local offline Qwen2.5-7B-Instruct BF16 verified on one GPU, batch {batch}",
+            "PASS pinned M3 gateway, private MCP socket, distinct service identities",
+            "PASS fixed assistant image, private workspace peers and local model overlay",
+            f"PASS initial {total} direct ext4 mounts, real guard, watchdog, inbox, supervisor and water monitor",
+        ]
+
+        def put(name, **data):
+            lines.append(name + " " + json.dumps(data))
+
+        if n == 2:
+            lines.append("AB portal + assistant UI ready ms [15000,30000]")
+            put("AB assistant entry ms", entry=[1500, 1900], editor=[1800, 2000])
+        else:
+            def dist(ms):
+                return dict(n=n, p50=100, p95=ms, max=ms+10)
+            put("20 login ms", logins=dist(500), tickets=dist(400), exchanges=dist(3000),
+                loginCommonOverlap=40, prepared=dist(30000), entry=dist(1800), editor=dist(2000))
+            lines[-1] += " failures []"
+            put("Tg RF", workers=8, waiting_capacity="router")
+            for role, size in (("app", 24), ("auth", 8), ("service", 8)):
+                put("PASS PG pool " + role, pool_max=size, requests_waiting=0, requests_errors=0)
+        lines.append(verified)
+        for i in range(n):
+            put("Assistant Tg", index=i, tool="predict_polymer_properties", calls=1, properties=1,
+                args=2, finish="stop", status="completed", smiles=True, tg=True, celsius=True,
+                native_c=70.4328, rendered={"location": "ok"}, saved={"location": "ok"})
+            lines.append(json.dumps(dict(event="rf_prediction", status=200, slots=min(n, 8))))
+
+        def metric(ms, peak=None):
+            return dict(observed=n, p50=ms, p95=ms, max=peak or ms)
+
+        for kind in ("snow", "rf"):
+            first = 30000 if kind == "snow" else 45000
+            peak = 60000 if n == 2 else 120000
+            put("Assistant UI", kind=kind, verified=n, foreign404=n, model_headers_ms=metric(100),
+                first_visible_ms=metric(first), visible_answer_ms=metric(60000, peak),
+                samples=[dict(index=i, model_headers_ms=100, first_visible_ms=first,
+                              visible_answer_ms=peak if i == 0 else 60000) for i in range(n)])
+        for i in range(1, 4):
+            put("Soak conversation", round=i, verified=n, foreign404=n, model_headers_ms=metric(100),
+                first_visible_ms=metric(30000), visible_answer_ms=metric(60000))
+        for drain in (90, 40):
+            put("Assistant stop", abort_http=200, drain_ms=drain, aborted=True, stopped=False,
+                answers=1, errors=["MessageAbortedError"], finish=["missing"])
+        put("Assistant revoke", verified=n, revoke_to_verified_ms=30000)
+        put("Assistant held-stream checks", held=batch, held_completed=batch, measured_latency=False,
+            queued_cancelled=1, queued_revoked=1, cancelled_after_dispatch=1)
+        put(label+" PASS assistant signed in and isolated", logins=total, tickets=n, exchanges=n, shared=0)
+        put("PG/API/RF cgroup", oom_kill=0)
+        for i in range(10*n):
+            lines.append(json.dumps(dict(event="local_model_dispatch", request=f"{i:016x}", background=i >= 6*n+1+batch)))
+        put("PASS Assistant", owners=n, predictions=n, recall_turns=3*n, queued_cancelled=1, queued_revoked=1,
+            input_tokens=6000, output_tokens=1200, model_requests=10*n, provider_matched=10*n)
+        return lines + [
+            verified, "PASS same workspace generations and credentials through all live assistant turns",
+            f"M3 verified {n} owner-bound delegated predictions and settlements",
+            f"PASS PG {total} member logins, {n} distinct exchanges, {n-1} live after revoking A",
+            f"PASS PG connections sampled_peak 15 max_connections {100 if n == 2 else 160} reserved 3",
+            "PG shutdown runner=0 database=0 files=0",
+            "PASS PG container exited cleanly with reconciled ticket counts",
+            "PASS non-EOS cancellation of running turn matched in PG and provider, elapsed ms 200",
+            "M4 provider interrupted before EOS 1", f"M4 provider prefill {10*n} public prefix hits 6 max batch {batch}",
+            "PASS initial residents released, guards stopped, mounts detached",
+            "PASS removed the test mounts, containers, private files and temporary databases",
+        ]
+
+    def test_pair_twenty_and_supplement_at_thresholds(self):
+        from scripts.ci.dev9001_chain.assistant_gate import evaluate
+
+        for mode, n in (("pair", 2), ("twenty", 20), ("entry", 20)):
+            result = evaluate(self.evidence(n), mode)
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(result["editor_p95_ms"], 2000)
+            if mode != "entry":
+                self.assertEqual(result["stop_drain_ms"], [90, 40])
+                self.assertEqual(len(result["waves"]), 5)
+
+    def test_incomplete_duplicate_or_mixed_station(self):
+        from scripts.ci.dev9001_chain.assistant_gate import evaluate
+
+        lines = self.evidence(2)
+        self.assertTrue(evaluate(lines, "twenty")["errors"])
+        self.assertIn("fixture evidence", evaluate(["FIXTURE no model", *lines], "pair")["errors"])
+        for prefix in ("PASS HTTP", "PASS local offline", "AB assistant entry", "Assistant stop",
+                       "Assistant revoke", "Soak conversation", "M3 verified", "PASS non-EOS", "PASS removed"):
+            with self.subTest(prefix=prefix):
+                i = next(i for i, line in enumerate(lines) if line.startswith(prefix))
+                self.assertTrue(evaluate(lines[:i]+lines[i+1:], "pair")["errors"])
+                self.assertTrue(evaluate(lines[:i+1]+lines[i:], "pair")["errors"])
+
+    def test_gate_rejects_bad_timings_queue_outcomes_and_accounting(self):
+        from scripts.ci.dev9001_chain.assistant_gate import evaluate
+
+        text = "\n".join(self.evidence(20))
+        for old, new in (
+            ('"first_visible_ms": 30000', '"first_visible_ms": null'),
+            ('"visible_answer_ms": 120000', '"visible_answer_ms": 120001'),
+            ('"index": 0', '"index": 1'), ('"foreign404": 20', '"foreign404": 19'),
+            ('"round": 3', '"round": 2'), ('"aborted": true', '"aborted": false'),
+            ('"request": "0000000000000001"', '"request": "0000000000000000"'),
+            ('"background": false', '"background": true'),
+            ('"revoke_to_verified_ms": 30000', '"revoke_to_verified_ms": 30001'),
+            ('"queued_revoked": 1', '"queued_revoked": 0'), ('"recall_turns": 60', '"recall_turns": 59'),
+            ('"provider_matched": 200', '"provider_matched": 199'), ('"status": 200', '"status": 409'),
+            ("M4 provider prefill 200", "M4 provider prefill 199"), ("before EOS 1", "before EOS 0"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, text)
+                self.assertTrue(evaluate(text.replace(old, new, 1).splitlines(), "twenty")["errors"])
+
+    def test_consistently_reported_slow_waves_and_queue_refusals_still_fail(self):
+        from scripts.ci.dev9001_chain.assistant_gate import evaluate
+
+        lines = self.evidence(20)
+        for limit in (30000, 45000, 60000, 120000):
+            with self.subTest(limit=limit):
+                slow = [s.replace(str(limit), str(limit+1)) if s.startswith("Assistant UI ") else s
+                        for s in lines]
+                self.assertTrue(evaluate(slow, "twenty")["errors"])
+        refused = ['{"event":"local_model_rejected","background":true}', *lines]
+        self.assertIn("model queue rejection", evaluate(refused, "twenty")["errors"])
+
+    def test_entry_supplement_checks_cold_and_joint_resident_waves(self):
+        from scripts.ci.dev9001_chain.assistant_gate import evaluate
+
+        lines = self.evidence(20)
+        cold = next(s for s in lines if s.startswith("20 login ms "))
+        warm = cold.replace("30000", "10000")
+        counts = '20 PASS joint logins and independent handoffs {"logins":61,"tickets":60,"exchanges":60,"shared":0}'
+        joint = lines[:2] + [cold, warm, warm, counts] + lines[-7:]
+        self.assertEqual(evaluate(joint, "entry")["errors"], [])
+        for prior, changed in (("10000", "10001"), ("30000", "30001"), ("2000", "2001"),
+                               ("failures []", "failures [1]"), ('"n": 20', '"n": 19')):
+            with self.subTest(prior=prior):
+                altered = "\n".join(joint).replace(prior, changed, 1)
+                self.assertTrue(evaluate(altered.splitlines(), "entry")["errors"])

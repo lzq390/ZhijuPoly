@@ -1,12 +1,15 @@
 """No Docker, inference, deployed registries or live peers."""
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import runpy
 import socket
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -260,3 +263,167 @@ def test_gpu_rejects_existing_consumers_and_partial_ids(worker, monkeypatch):
         with pytest.raises(RuntimeError):
             select(device)
     assert select(device) == device
+
+
+def test_http_assistant_cannot_start_gpu_even_on_a_free_card(worker, monkeypatch, tmp_path):
+    monkeypatch.setenv("DEV9001_CHAIN_HTTP", "1")
+    probe = Mock()
+    monkeypatch.setitem(worker["provider"].__wrapped__.__globals__, "run", probe)
+    with pytest.raises(ValueError, match="Local model disabled"):
+        with worker["provider"](tmp_path, "GPU-" + str(uuid4()), tmp_path, False):
+            pytest.fail("Unexpected local provider")
+    probe.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.fixture
+def recall_audit(request, tmp_path):
+    from scripts.tests.test_dev9001_chain import SOURCE, authority
+
+    twenty = getattr(request, "param", False)
+    tg = authority(None, twenty=twenty, assistant=True, source=SOURCE.with_name("tg.py"))
+    tg.os.environ["DEV9001_CHAIN_HTTP"] = "1"
+    n = tg.COUNT
+    owners = [uuid4() for _ in range(21 if twenty else 2)]
+    usage = [(uuid4(), uuid4(), value) for value in tg.ASSISTANT_TG_C[:n]]
+    proof = dict(members=[], retained=[], cancelled={}, revoked={}, running_cancelled={})
+    rows, delegates = [], {}
+
+    def chat(i, key):
+        item = dict(session="ses_" + key, turn="msg_" + key)
+        if key not in ("cancelled", "revoked"):
+            model(i, item["session"], item["turn"])
+        return item
+
+    actors = [(uuid4(), uuid4().hex) for _ in range(n)]
+
+    def model(i, session, turn):
+        login, generation = actors[i]
+        rows.append((uuid4(), owners[i], login, sha256(generation.encode()).hexdigest(), session,
+                     turn, "actual", 70, 9, 80, str(owners[i]), "dev-9001"))
+
+    for i in range(n):
+        op, req, value = usage[i]
+        prediction = chat(i, "tg" + str(i))
+        plain = chat(i, "chat" + str(i))
+        member = dict(**prediction, call="call_" + str(i), tg_sha256=sha256(f"{value:.6f}".encode()).hexdigest(),
+                      chat_session=plain["session"], chat_turn=plain["turn"], recall_session=f"ses_memory{i}",
+                      recall_turns=[f"msg_{i}_{j}" for j in range(3)])
+        proof["members"].append(member)
+        args = json.dumps({"properties": [tg.PROPERTY], "smiles": "*" + "C"*(i+2) + "*"}, separators=(",", ":"))
+        delegates[owners[i]] = (*actors[i], member["session"], member["turn"], member["call"],
+                                sha256(args.encode()).hexdigest(), op, req)
+    for j in (0, 1, 2, 0):  # An extra title receipt for the first turn must not count twice.
+        for i, member in enumerate(proof["members"]):
+            model(i, member["recall_session"], member["recall_turns"][j])
+    proof["retained"] = [chat(i, f"held{i}") for i in range(1, 3 if twenty else 2)]
+    for key in ("cancelled", "revoked", "running_cancelled"):
+        proof[key] = chat(int(key == "running_cancelled"), key)
+
+    def query(sql, params=()):
+        result = Mock()
+        if "current_database()" in sql:
+            result.fetchone.return_value = (tg.DATABASE, "m2_admin", None, "/m2pg")
+        elif "SELECT count(*) FROM openscience_m3.operations" in sql:
+            result.fetchone.return_value = (n, 2*n, n, 2*n, 2*n)
+        elif "FROM openscience_m3.operations o" in sql:
+            result.fetchall.return_value = [delegates[params[0]]]
+        else:
+            assert "FROM openscience_m4.model_requests ORDER BY created_at,request_id" in sql
+            result.fetchall.return_value = rows
+        return result
+
+    conn = Mock()
+    conn.execute.side_effect = query
+    tg.policy = lambda: {}
+    tg.prediction_usage = lambda *_: usage
+    path = tmp_path / "receipts.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE receipts(request_id TEXT PRIMARY KEY, input_tokens INTEGER, output_tokens INTEGER)")
+        db.executemany("INSERT INTO receipts VALUES(?,?,?)", [(str(r[0]), r[7], r[8]) for r in rows])
+    tg.sqlite3 = SimpleNamespace(connect=lambda *a, **kw: sqlite3.connect(path.as_uri() + "?mode=ro", uri=True))
+    return SimpleNamespace(proof=proof, rows=rows, path=path, delegates=delegates,
+                           verify=lambda: tg.verify_assistant(conn, owners, proof))
+
+
+@pytest.mark.parametrize("recall_audit", [False, True], indirect=True)
+def test_http_recall_turns_reconcile_each_owner_and_all_worker_requests(recall_audit):
+    report, candidates = recall_audit.verify()
+    assert report["recall_turns"] == 3 * len(recall_audit.proof["members"])
+    assert report["provider_matched"] == report["model_requests"] == len(recall_audit.rows)
+    assert len(candidates) == 1
+
+
+@pytest.mark.parametrize("change", ["missing", "missing_turns", "short", "invalid", "duplicate", "reordered", "foreign",
+                                    "reused_session", "other_session", "reused_turn"])
+def test_http_recall_rejects_mismatched_browser_proof(recall_audit, change):
+    a, b = recall_audit.proof["members"]
+    turns = a["recall_turns"]
+    if change == "missing":
+        del a["recall_session"]
+    elif change == "missing_turns":
+        del a["recall_turns"]
+    elif change == "short":
+        turns.pop()
+    elif change == "invalid":
+        turns[1] = None
+    elif change == "duplicate":
+        turns[1] = turns[0]
+    elif change == "reordered":
+        turns.reverse()
+    elif change == "foreign":
+        a["recall_turns"], b["recall_turns"] = b["recall_turns"], turns
+    elif change == "reused_session":
+        a["recall_session"] = a["session"]
+    elif change == "other_session":
+        a["recall_session"], b["recall_session"] = b["recall_session"], a["recall_session"]
+    else:
+        turns[-1] = b["turn"]
+    with pytest.raises(RuntimeError):
+        recall_audit.verify()
+
+
+@pytest.mark.parametrize("field", [0, 1], ids=["login", "generation"])
+def test_http_recall_rejects_shared_instance_even_when_pg_rows_agree(recall_audit, field):
+    a, b = recall_audit.delegates
+    record = list(recall_audit.delegates[b])
+    record[field] = recall_audit.delegates[a][field]
+    recall_audit.delegates[b] = tuple(record)
+    column = 2 + field
+    value = next(row[column] for row in recall_audit.rows if row[1] == a)
+    for i, row in enumerate(recall_audit.rows):
+        if row[1] == b:
+            recall_audit.rows[i] = (*row[:column], value, *row[column+1:])
+    with pytest.raises(RuntimeError, match="Shared assistant"):
+        recall_audit.verify()
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "duplicate", "provider", "alias", "zero",
+                                    "owner", "login", "generation", "workspace", "session", "turn", "state"])
+def test_http_recall_rejects_ledger_drift(recall_audit, change):
+    rows = recall_audit.rows
+    i = next(i for i, row in enumerate(rows) if row[5] == "msg_0_1")
+    row, other = rows[i:i+2]
+    key = str(row[0])
+    with closing(sqlite3.connect(recall_audit.path)) as db, db:
+        if change == "missing":
+            rows.pop(i)
+            db.execute("DELETE FROM receipts WHERE request_id=?", (key,))
+        elif change == "extra":
+            db.execute("INSERT INTO receipts VALUES(?,?,?)", (str(uuid4()), 70, 9))
+        elif change == "duplicate":
+            rows.append(row)
+        elif change == "provider":
+            db.execute("UPDATE receipts SET output_tokens=8 WHERE request_id=?", (key,))
+        elif change == "alias":
+            db.execute("INSERT INTO receipts VALUES(?,?,?)", (row[0].hex, 70, 9))
+        elif change == "zero":
+            rows[i] = (*row[:8], 0, *row[9:])
+            db.execute("UPDATE receipts SET output_tokens=0 WHERE request_id=?", (key,))
+        elif change == "owner":
+            rows[i] = (row[0], *other[1:4], *row[4:10], *other[10:])
+        else:
+            j = {"login": 2, "generation": 3, "session": 4, "turn": 5, "state": 6, "workspace": 10}[change]
+            rows[i] = (*row[:j], "estimated" if change == "state" else other[j], *row[j+1:])
+    with pytest.raises(RuntimeError):
+        recall_audit.verify()

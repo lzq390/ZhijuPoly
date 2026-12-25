@@ -32,6 +32,40 @@ hash and every asset. Refresh the pins in run.py after an independent review if
 the portal changes. MEDIA_PARENT is a canonical path to the scratch parent.
 BROWSER_CPUS is a taskset CPU list for the client, proxy and router.
 
+## HTTP development run on the original IP
+
+For an explicitly selected HTTP build, use the candidate checkout and the independently recorded SHA-256 of its three-bundle manifest. Add `--http-dev --web-sha256 "$WEB_SHA256"` to both commands below. The HTTPS fixture can also use `--web-sha256` with current builds. Without either flag the original frozen HTTPS inputs still apply.
+
+The HTTP runner creates a disconnected container using the local pinned
+PostgreSQL base and the same system tools and browser mounts as the HTTPS
+runner. It adds `114.214.255.154/32` only on that container's loopback
+device, drops capabilities and runs the browser, router and Nginx as the
+invoking user. The browser receives no TLS exception or DNS rule. There are
+no published ports or changes to host networking. The 20-owner HTTP run
+also checks that a neighbouring account cannot reuse a valid page cookie
+together with its page key. Preserve the full temporary media preflight,
+including quota reserves and the independent manager checks.
+
+For the 20-owner HTTP browser run with `--pooled --stack-cpus 8`, use
+`--worker-cores "$STACK_CORES"` to pin the API, PG and RF to eight distinct
+physical cores on one NUMA node. Keep the client cores separate. The
+four Chromium processes share the same login and prediction barriers.
+The runner verifies the candidate's RF variables, eight login permits and
+18 ordinary blocking threads. Compare cold preparation, entry and portal
+Tg HTTP P95 to 30 s, 2 s and 5 s respectively. A successful functional
+run alone does not establish the latency targets.
+
+Run the native shared RF test separately with a fresh process and PG16.
+
+```bash
+PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py --http-dev --twenty
+```
+
+Each wave has ten nine-property portal requests and ten delegated M3 Tg
+requests. Reverse the roles for the second wave. Tool request latency
+starts after delegation. This check exercises the native Unix listeners,
+independent of Chromium, the workspace supervisor and M4 generation.
+
 ## Order of execution
 
 Start with the two-user run. Continue to the separate 20-user run only after
@@ -126,6 +160,22 @@ model queue rejection for capacity fails the exercise, including background
 work. The model worker uses one stream for
 the pair and up to two for twenty. The router allows two or eight RF calls,
 respectively. These are limits. Count actual overlap separately.
+
+### HTTP browser checks and evidence limits
+
+The HTTP runner covers portal logins, workspace preparation, isolation,
+revocation, recovery and RF. It rejects `--assistant` and cannot start
+local inference. The original offline model rehearsal uses HTTPS only.
+
+`dev9001_http_browser.test.mjs` uses intercepted browser requests to
+check same-origin frame selection, chat navigation and the active composer's
+Stop button. It exercises the UI contract without sending a model request.
+`assistant_gate.py` can audit archived HTTP rehearsal logs independently.
+Its pair and twenty modes require complete provider evidence. Entry mode
+only checks login, entry and shutdown. Synthetic fixtures never qualify
+as proof of inference, cancellation or sustained load.
+
+### HTTPS stream interruption and reconciliation
 
 Only after both timing waves, abort an in-progress response using the native
 session stop request. Match the same foreground request to the provider's

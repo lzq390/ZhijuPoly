@@ -1,17 +1,17 @@
 // Disposable browser bridge. The runner supplies private mounts and a loopback-only network namespace.
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
-import {createHash, X509Certificate} from 'node:crypto'
+import {createHash, randomUUID, X509Certificate} from 'node:crypto'
 import {once} from 'node:events'
 import fs from 'node:fs'
 import {createRequire} from 'node:module'
 import {setTimeout as delay} from 'node:timers/promises'
+import {httpDev, portal as app, agent, prefix, assistantPath, pageCookie} from './origins.mjs'
 import {launchClients} from './clients.mjs'
 import {markedHistory} from './prewarm.mjs'
 import {startRouter} from '../../../ops/openscience-per-user-dev/m2-router.mjs'
 
 const root = '/run/dev9001', ui = '/run/ui', ops = 'ops/openscience-per-user-dev'
-const app = 'https://app.dev.test:9001', agent = 'https://agent.dev.test:9001'
 const ticketPath = '/api/v1/openscience/workspace-ticket', exchangePath = '/_nexpoly/auth/exchange'
 const frameSelector = 'iframe[title="智聚万物智能体工作台"]'
 const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]'
@@ -58,6 +58,7 @@ async function start(users) {
     environment:'dev-9001', enabled:true, public_origin:agent, parent_origins:[app], quota_files:true,
     registry_json:registry, socket_dir:root, supervisor_socket:root + '/workspaces/supervisor.sock',
     service_token_file:root + '/key', ui_root:ui,
+    ...(httpDev && {http_dev:true}),
     ...(assistant && {assistant:true}),
     ...((mixed || soak) && {mixed_gate:true}),
   }, undefined, observer?.observer)
@@ -72,19 +73,24 @@ async function stopRouter() {
   router = null
 }
 
-function startEdge() {
+function createCertificatePin() {
   fs.mkdirSync(root + '/tls', {recursive:true, mode:0o700})
   const cert = root + '/tls/fullchain.pem'
   execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=app.dev.test',
     '-addext','subjectAltName=DNS:app.dev.test,DNS:agent.dev.test','-keyout',root + '/tls/key.pem','-out',cert],
     {stdio:'pipe'})
   const spki = new X509Certificate(read(cert)).publicKey.export({type:'spki',format:'der'})
+  return createHash('sha256').update(spki).digest('base64')
+}
+
+function startEdge() {
+  const pin = httpDev ? null : createCertificatePin()
   const config = root + '/nginx.conf'
   fs.writeFileSync(config, execFileSync('python3', ['-B',ops + '/dev9001/edge.py','--parent',app,'--agent',agent,
-    '--variant','isolated'], {encoding:'utf8'}).replaceAll('/srv/dev9001/www','/tmp/bundles'))
+    '--variant','isolated', ...(httpDev ? ['--http-dev'] : [])], {encoding:'utf8'}).replaceAll('/srv/dev9001/www','/tmp/bundles'))
   nginx = spawn('nginx', ['-e','stderr','-c',config,'-g','daemon off; master_process off;'], {stdio:'ignore'})
   stopped = once(nginx, 'exit')
-  return createHash('sha256').update(spki).digest('base64')
+  return pin
 }
 
 async function login([owner, user, password], ready, trace = {}, control = false, entry = null) {
@@ -96,21 +102,22 @@ async function login([owner, user, password], ready, trace = {}, control = false
   ctx.on('request', req => {
     const url = new URL(req.url())
     if (['9000','9011'].includes(url.port)) requests.shared++
-    if (url.origin === agent || url.pathname === ticketPath) assistantRequested = true
+    if (assistantPath(url) !== null || url.pathname === ticketPath) assistantRequested = true
   })
   // This script-free same-origin document keeps the original browser cookie jar
   // usable for negative checks after the real frame expires and unmounts.
   const probe = control ? null : await ctx.newPage()
-  if (probe) assert.equal((await probe.goto(agent + '/_nexpoly/expired')).status(), 401)
+  if (probe) assert.equal((await probe.goto(agent + prefix + '/_nexpoly/expired')).status(), 401)
   const page = await ctx.newPage()
   const observed = new Set()
   const warm = joint && !control ? (trace.warm = {}) : null
   page.on('response', res => {
     const url = new URL(res.url())
-    const {origin, pathname} = url
-    const endpoint = origin === app && pathname === '/api/v1/auth/login' ? 'logins' :
-      origin === app && pathname === ticketPath ? 'tickets' :
-      origin === agent && pathname === exchangePath ? 'exchanges' : null
+    const {origin} = url
+    const pathname = assistantPath(url)
+    const endpoint = origin === app && url.pathname === '/api/v1/auth/login' ? 'logins' :
+      origin === app && url.pathname === ticketPath ? 'tickets' :
+      pathname === exchangePath ? 'exchanges' : null
     if (endpoint) {
       const {startTime, responseStart} = res.request().timing()
       trace[endpoint] = Math.round(responseStart)
@@ -126,17 +133,17 @@ async function login([owner, user, password], ready, trace = {}, control = false
       if (warm) warm.exchangeTiming ??= res.headers()['server-timing']
     }
     if (warm && endpoint) warm[endpoint] ??= res.request().timing()
-    if (warm && origin === agent && pathname === '/assets/index-production-52b20bca83f6.js')
+    if (warm && pathname === '/assets/index-production-52b20bca83f6.js')
       warm.gzip = res.headers()['content-encoding'] === 'gzip'
-    if (warm && origin === agent && res.request().method() === 'GET') {
-      if (markedHistory(url,res.request().headers())) {
+    if (warm && pathname !== null && res.request().method() === 'GET') {
+      if (markedHistory({pathname,searchParams:url.searchParams},res.request().headers())) {
         warm.history ??= res.request().timing()
         entry?.trigger?.history?.(entry.index,res.request().timing())
       }
       if (pathname === '/_nexpoly/status' && res.request().headers()['x-nexpoly-entry-check'] === '1')
         warm.auth ??= res.request().timing()
     }
-    if (origin === agent && entry?.trigger && res.request().method() === 'GET') {
+    if (pathname !== null && entry?.trigger && res.request().method() === 'GET') {
       const match = entry.trigger.entryCheck
         ? pathname === '/_nexpoly/status' && res.request().headers()['x-nexpoly-entry-check'] === '1'
         : pathname === '/openscience-api/session'
@@ -145,7 +152,7 @@ async function login([owner, user, password], ready, trace = {}, control = false
         else entry.trigger.session(entry.index)
       }
     }
-    if (origin === agent) observed.add(pathname)
+    if (pathname !== null) observed.add(pathname)
   })
   await page.addInitScript(({app,agent,frameSelector}) => {
     if (location.origin !== app || self !== top) return
@@ -165,6 +172,10 @@ async function login([owner, user, password], ready, trace = {}, control = false
     document.addEventListener('nexpoly:workspace-entry-authorized', () => { events.entered = true })
   }, {app,agent,frameSelector})
   await page.goto(app + '/research-tools', {waitUntil:'domcontentloaded'})
+  if (httpDev) {
+    assert.equal(page.url(), app + '/research-tools')
+    assert.equal(await page.evaluate(() => window.isSecureContext), false)
+  }
   const sidebar = page.locator('.np-sidebar-desktop')
   await sidebar.getByRole('button',{name:'游客账号菜单',exact:true}).click()
   await page.getByRole('menuitem',{name:'登录',exact:true}).click()
@@ -261,8 +272,17 @@ async function login([owner, user, password], ready, trace = {}, control = false
     seen.add(id)
   }
   const cookies = await ctx.cookies()
-  assert.ok(cookies.some(c => c.name === 'nexpoly_dev_9001' && c.domain === 'app.dev.test' && c.secure && c.httpOnly))
-  assert.ok(cookies.some(c => c.name === '__Host-np_os_dev9001_' + key && c.domain === 'agent.dev.test' && c.secure && c.httpOnly))
+  assert.ok(assistantPath(new URL(frame.url())) !== null)
+  const loginCookie = httpDev ? 'nexpoly_dev_9001_http' : 'nexpoly_dev_9001'
+  assert.ok(cookies.some(c => c.name === loginCookie && c.domain === new URL(app).hostname &&
+    c.secure === !httpDev && c.httpOnly))
+  assert.ok(cookies.some(c => c.name === pageCookie(key) && c.domain === new URL(agent).hostname &&
+    c.secure === !httpDev && c.httpOnly && c.path === prefix + '/'))
+  if (httpDev) {
+    const portalCookies = await ctx.cookies(app + '/api/v1/auth/session')
+    assert.ok(portalCookies.some(c => c.name === loginCookie))
+    assert.ok(!portalCookies.some(c => c.name === pageCookie(key)))
+  }
   const account = {owner,page,frame,probe,key,loginId,handoffId,preparedMs,trace}
   assert.equal(await status(account), 200)
   return account
@@ -291,20 +311,23 @@ async function enter(users,options = null) {
   if (twenty) return parallel('login', users, enterOne)
   const group = await Promise.all(users.map(user => enterOne(user)))
   console.log('AB portal + assistant UI ready ms', JSON.stringify(group.map(a => a.preparedMs)))
+  if (httpDev && assistant) console.log('AB assistant entry ms', JSON.stringify({
+    entry:group.map(a => a.trace.entry), editor:group.map(a => a.trace.editor),
+  }))
   return group
 }
 
 function status({probe,key}, pageKey = key) {
-  return probe.evaluate(async id => (await fetch('/_nexpoly/status',{
+  return probe.evaluate(async ({id,prefix}) => (await fetch(prefix + '/_nexpoly/status',{
     cache:'no-store', headers:{'X-Nexpoly-Page':id,'X-Nexpoly-Entry-Check':'1'},
-  })).status, pageKey)
+  })).status, {id:pageKey,prefix})
 }
 
 async function file(account, method, path, value, denied = false) {
   // Live operations use the real child bootstrap's window.fetch. It adds the
   // page header itself. Only retired pages use an explicit original page key.
   const target = denied ? account.probe : account.frame
-  return target.evaluate(async ({method,path,value,key}) => {
+  return target.evaluate(async ({method,path,value,key,prefix}) => {
     const query = new URLSearchParams({directory:'/openscience/files/general'})
     const headers = key ? {'X-Nexpoly-Page':key} : {}
     let body
@@ -313,9 +336,13 @@ async function file(account, method, path, value, denied = false) {
       headers['Content-Type'] = 'application/json'
       body = JSON.stringify({path,content:value})
     }
-    const r = await fetch('/openscience-api/file/content?' + query, {method,headers,body})
+    const r = await fetch(prefix + '/openscience-api/file/content?' + query, {method,headers,body})
+    if (prefix && r.ok && method === 'GET' &&
+        (r.headers.get('content-disposition') !== 'attachment' ||
+         !r.headers.get('content-security-policy')?.includes("sandbox; default-src 'none'") ||
+         r.headers.get('x-content-type-options') !== 'nosniff')) throw Error('Unsafe workspace document')
     return {status:r.status, content:method === 'GET' && r.ok ? (await r.json()).content : null}
-  }, {method,path,value,key:denied ? account.key : null})
+  }, {method,path,value,prefix,key:denied ? account.key : null})
 }
 
 async function readBack(account, path, value) {
@@ -336,8 +363,8 @@ async function round(pair, path, values) {
 
 async function stale(account, expectExpiry = false) {
   // A missing cookie would also yield 401, without exercising the old grant.
-  const cookies = await account.probe.context().cookies(agent)
-  assert.ok(cookies.some(c => c.name === '__Host-np_os_dev9001_' + account.key))
+  const cookies = await account.probe.context().cookies(agent + prefix + '/_nexpoly/status')
+  assert.ok(cookies.some(c => c.name === pageCookie(account.key)))
   assert.equal(await status(account),401)
   for (const method of ['GET','PUT','DELETE']) {
     const result = await file(account,method,'same.txt',method === 'PUT' ? 'blocked' : undefined,true)
@@ -365,16 +392,16 @@ async function issue(page, expected) {
 }
 
 async function deniedExchange(ticket) {
-  const denied = await ticket.evaluate(async ({data,at}, agent) => {
-    if (data.exchange_url !== agent + '/_nexpoly/auth/exchange') return false
+  const denied = await ticket.evaluate(async ({data,at}, {agent,prefix,frameName,browserId}) => {
+    if (data.exchange_url !== agent + prefix + '/_nexpoly/auth/exchange') return false
     const frame = document.createElement('iframe')
-    frame.name = crypto.randomUUID()
+    frame.name = frameName
     frame.hidden = true
     const form = document.createElement('form')
     form.method = 'POST'
     form.action = data.exchange_url
     form.target = frame.name
-    for (const [name,value] of Object.entries({ticket:data.ticket,handoff_id:data.handoff_id,browser_id:crypto.randomUUID()})) {
+    for (const [name,value] of Object.entries({ticket:data.ticket,handoff_id:data.handoff_id,browser_id:browserId})) {
       const input = document.createElement('input')
       Object.assign(input,{type:'hidden',name,value})
       form.append(input)
@@ -397,7 +424,7 @@ async function deniedExchange(ticket) {
       addEventListener('message', receive)
       form.submit()
     })
-  }, agent)
+  }, {agent,prefix,frameName:randomUUID(),browserId:randomUUID()})
   assert.ok(denied)
   await ticket.dispose()
 }
@@ -458,6 +485,27 @@ async function cohort(users, tg) {
     for (let j=1; j<accounts.length; j++)
       assert.equal(await status(a,accounts[(i+j)%accounts.length].key),401)
   })
+  if (httpDev) {
+    // Keep each account's own login and add a neighbour's *valid* page
+    // cookie. The copied page key and cookie together must still fail.
+    const pages = await Promise.all(accounts.map(async a => {
+      const all = await a.page.context().cookies(agent + prefix + '/_nexpoly/status')
+      const cookie = all.find(c => c.name === pageCookie(a.key))
+      assert.ok(cookie)
+      return cookie
+    }))
+    await parallel('crossed-cookie-20',accounts,async (a,_,i) => {
+      const j = (i+1)%accounts.length
+      const ctx = a.page.context()
+      await ctx.addCookies([pages[j]])
+      try {
+        assert.equal(await status(a,accounts[j].key),401)
+        assert.equal(await status(a),200)
+      } finally {
+        await ctx.clearCookies({name:pages[j].name})
+      }
+    })
+  }
   // All writes complete before any read. A shared path would fail this round.
   const same = 'same.txt'
   const content = (t,version) => t.slot.toUpperCase() + '-' + version
@@ -503,10 +551,13 @@ async function run() {
   // Eighty member contexts and one control can otherwise serialize
   // network dispatch through a single browser process. Share the same
   // taskset, loopback, router, certificate pin and 20-user barriers.
-  const clientCount = joint > 1 ? 4 : 1
+  const clientCount = joint > 1 || (httpDev && twenty && !assistant) ? 4 : 1
   browser = await launchClients(users.map(([id]) => id),clientCount,() => chromium.launch({args:[
-    '--disable-background-networking','--no-proxy-server','--ignore-certificate-errors-spki-list=' + pin,
-    '--host-resolver-rules=MAP app.dev.test 127.0.0.1,MAP agent.dev.test 127.0.0.1,MAP * ~NOTFOUND',
+    '--disable-background-networking','--no-proxy-server',
+    ...(httpDev ? [] : [
+      '--ignore-certificate-errors-spki-list=' + pin,
+      '--host-resolver-rules=MAP app.dev.test 127.0.0.1,MAP agent.dev.test 127.0.0.1,MAP * ~NOTFOUND',
+    ]),
   ]}))
   if (assistant) {
     const control = twenty ? await login(users.at(-1), async () => {}, {}, true) : null

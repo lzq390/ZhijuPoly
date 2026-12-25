@@ -82,6 +82,8 @@ def sandbox(parent):
     os.environ.pop("OPENSCIENCE_M3_OVERLAY", None)
     os.environ.pop("DEV9001_CHAIN_ASSISTANT", None)
     os.environ.pop("DEV9001_CHAIN_FREE_PROBE", None)
+    os.environ.pop("NEXPOLY_DEV9001_ADMISSION_PROBE", None)
+    os.environ.pop("NEXPOLY_DEV9001_ADMISSION_RECEIPT", None)
     os.environ.update(DOCKER_HOST="unix:///var/run/docker.sock", PYTHONDONTWRITEBYTECODE="1")
     manager.software_image(IMAGE)
     parent = Path(parent)
@@ -113,7 +115,7 @@ def sandbox(parent):
                 for suffix in ("","-watch"):
                     if run("docker","ps","-aq","--filter",f"name=^/{name}{suffix}$"):
                         raise RuntimeError("Residual volume holder")
-            for relative in ("pg","provider","edge/assistant/gateway"):
+            for relative in ("pg","provider","edge","edge/assistant/gateway"):
                 if run("docker","ps","-aq","--filter","volume="+str(base/relative)):
                     raise RuntimeError("A temporary service still has a bind mount")
             safe_remove(data)
@@ -214,7 +216,10 @@ class Station:
         inbox = self.process(PY, HERE/"station.py", "inbox", self.path)
         wait_until(control.is_socket, process=inbox)
         supervisor_env = self.manager_env.copy()
-        if self.assistant and len(self.active) == 20:
+        if len(self.active) == 20 and supervisor_env.get("DEV9001_CHAIN_HTTP") == "1":
+            supervisor_env.update(DEV9001_DISPOSABLE_CI="1", NEXPOLY_DEV9001_ADMISSION_PROBE="1")
+            print("PASS selected supervisor-managed HTTP admission probe")
+        elif self.assistant and len(self.active) == 20:
             probe = manager.pilot_module("dev9001_free_probe")
             supervisor_env[probe.ENV] = self.probes.enter_context(probe.running(manager, self.profile["deployment"]))
         supervisor = self.process(PY, SERVICE, "--state-dir", self.path, "--sweep-seconds","60",
@@ -233,6 +238,10 @@ class Station:
         return row
 
     def verify(self):
+        if len(self.active) == 20 and self.manager_env.get("DEV9001_CHAIN_HTTP") == "1":
+            assert not run("docker", "ps", "-aq", "--filter", "label="+manager.PREFIX+"free-probe",
+                           "--filter", "label="+manager.PREFIX+"deployment="+self.profile["deployment"])
+            print("PASS no admission probe left after the login wave")
         rows = self.command("list")["workspaces"]
         assert len(rows) == len(self.owners)
         assert {r["user_id"] for r in rows} == {o["user_id"] for o in self.owners.values()}

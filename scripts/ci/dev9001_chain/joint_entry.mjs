@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 
-const portal = 'https://app.dev.test:9001', agent = 'https://agent.dev.test:9001'
+import {portal, agent, chatPath, prefix as assistantPrefix} from './origins.mjs'
+
 const frameSelector = 'iframe[title="智聚万物智能体工作台"]'
 const editorSelector = '[data-component="prompt-input"][role="textbox"][contenteditable="true"]'
 const prefix = 'Joint history '
@@ -27,10 +28,10 @@ export function oldAnswer(id,question,messages) {
 export async function markSession({frame,key,owner},id,question) {
   assert.ok(/^ses_[\w-]+$/.test(id))
   const title = prefix + randomUUID().slice(0,12)
-  const messages = await frame.evaluate(async ({agent,key,id,title}) => {
+  const messages = await frame.evaluate(async ({agent,key,id,title,assistantPrefix}) => {
     if (location.origin !== agent || history.state?.npPage !== key) throw Error('Unexpected workspace')
     const req = async (path, body) => {
-      const r = await fetch('/openscience-api/session/'+id+path+'?directory=%2Fopenscience%2Ffiles%2Fgeneral',{
+      const r = await fetch(assistantPrefix + '/openscience-api/session/'+id+path+'?directory=%2Fopenscience%2Ffiles%2Fgeneral',{
         cache:'no-store', redirect:'error',signal:AbortSignal.timeout(15000),
         ...(body && {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})})
       if (!r.ok) throw Error('Session marker failed')
@@ -40,7 +41,7 @@ export async function markSession({frame,key,owner},id,question) {
     const row = await req('')
     if (row.id !== id || row.title !== title) throw Error('Incorrect saved session')
     return req('/message')
-  },{agent,key,id,title})
+  },{agent,key,id,title,assistantPrefix})
   return {id,owner,title,...oldAnswer(id,question,messages)}
 }
 
@@ -142,14 +143,15 @@ export function summarizeEntry(phase,obs) {
 }
 
 async function oldConversation(page,frame,{id,title,turn,answer}) {
-  assert.ok(await frame.evaluate(id => location.pathname !== '/chat/'+id,id))
+  const path = chatPath(id)
+  assert.ok(await frame.evaluate(path => location.pathname !== path,path))
   const button = page.locator('.np-sidebar-desktop').getByRole('button',{name:title,exact:true})
   await button.evaluate(el => el.addEventListener('click',e => {
     if (e.isTrusted) window.__jointEntry.oldClick = performance.timeOrigin+e.timeStamp
   },{once:true,capture:true}))
   await button.click({timeout})
-  const handle = await frame.waitForFunction(({id,turn,answer}) => {
-    if (location.pathname !== '/chat/'+id || document.hidden) return
+  const handle = await frame.waitForFunction(({path,turn,answer}) => {
+    if (location.pathname !== path || document.hidden) return
     const normalize = text => text.toLowerCase().match(/[a-z0-9]+/g)?.join(' ')
     const text = document.querySelectorAll('[data-message-id="'+turn+'"] [data-slot="session-turn-markdown"]')
     const node = [...text].at(-1)
@@ -157,7 +159,7 @@ async function oldConversation(page,frame,{id,title,turn,answer}) {
     const r = node.getBoundingClientRect(), x = (Math.max(r.left,0)+Math.min(innerWidth,r.right))/2
     const y = (Math.max(r.top,0)+Math.min(innerHeight,r.bottom))/2
     if (node.contains(document.elementFromPoint(x,y))) return {x,y}
-  },{id,turn,answer},{timeout})
+  },{path,turn,answer},{timeout})
   const point = await handle.jsonValue()
   await handle.dispose()
   return page.evaluate(({x,y,frameSelector}) => {

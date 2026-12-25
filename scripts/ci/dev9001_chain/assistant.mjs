@@ -10,7 +10,8 @@ import {observeModelAnswer, predictionEvidence, predictionWorkload} from '../ope
 import {readPredictionAnswer} from '../openscience_prediction_answer.mjs'
 import {expectedFact, modelWorkload} from '../openscience_model_workload.mjs'
 
-const agent = 'https://agent.dev.test:9001'
+import {agent, assistantPath, prefix, chatPath, httpDev} from './origins.mjs'
+
 const model = 'qwen2.5-7b-instruct'
 const sha = text => createHash('sha256').update(text).digest('hex')
 const fingerprint = text => sha(text).slice(0,16)
@@ -86,7 +87,7 @@ async function installGuard(account) {
     const row = guard.allowed
     let body
     try { body = req.postDataJSON() } catch {}
-    if (url.origin !== agent || !row || row.sent || !isSingleTestPrompt(body, row.question, model) ||
+    if (!assistantPath(url)?.startsWith('/openscience-api/session/') || !row || row.sent || !isSingleTestPrompt(body, row.question, model) ||
         url.pathname.split('/').at(-2) !== row.session) {
       guard.blocked++
       return route.abort('blockedbyclient')
@@ -102,7 +103,7 @@ async function native(account, path, expected = 200, method = 'GET') {
     if (history.state?.npPage !== key) throw Error('Workspace page changed')
     const response = await fetch(path, {method, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(15000)})
     return {status:response.status, data:method === 'GET' && response.ok ? await response.json() : null}
-  }, {path:'/openscience-api' + path + directory, method, key:account.key})
+  }, {path:prefix + '/openscience-api' + path + directory, method, key:account.key})
   assert.equal(result.status, expected)
   return result.data
 }
@@ -110,14 +111,14 @@ async function native(account, path, expected = 200, method = 'GET') {
 async function prepare(account, workload, measure = false) {
   const {page, frame} = account
   const before = new Set((await native(account, '/session')).map(s => s.id))
-  const {id:session, editor} = await newChatComposer(page, frame, agent)
+  const {id:session, editor} = await newChatComposer(page, frame, agent, prefix)
   assert.ok(!before.has(session))
   return fillComposer(account,session,editor,workload,measure)
 }
 
 export async function followup(account,session,workload) {
   const frame = account.frame
-  assert.ok(await frame.evaluate(id => location.pathname === '/chat/' + id,session))
+  assert.ok(await frame.evaluate(path => location.pathname === path,chatPath(session)))
   const editor = frame.locator('[data-component="prompt-input"][role="textbox"][contenteditable="true"]')
   return fillComposer(account,session,editor,workload,true)
 }
@@ -130,7 +131,7 @@ async function fillComposer(account,session,editor,workload,measure) {
   await button.waitFor({state:'visible'})
   assert.ok(await button.isEnabled())
   if (measure) {
-    await frame.evaluate(observeModelAnswer, session)
+    await frame.evaluate(observeModelAnswer, {session,prefix})
     await button.evaluate(element => element.addEventListener('click', event => {
       if (!event.isTrusted) return
       const sample = window.__npLocalModelObservation
@@ -369,10 +370,14 @@ async function wave(accounts, workload, observer) {
 }
 
 async function cancel(row, observer, request, toolCall) {
-  // The member cancels via the same scoped request as the workspace stop action.
   const start = performance.now()
   if (!toolCall) assert.ok(!observer.selected(row,'leave').some(e => e.request === request))
-  await native(row.account, '/session/' + row.session + '/abort', 200, 'POST')
+  if (httpDev) {
+    const {stopFromComposer} = await import('./stop.mjs')
+    await stopFromComposer(row)
+  } else {
+    await native(row.account, '/session/' + row.session + '/abort', 200, 'POST')
+  }
   await waitUntil(async () => observer.drained(row) && await idle(row))
   // The native abort acknowledgement can precede storage of the terminal
   // message by several event-loop ticks. Never accept an ordinary completion.
@@ -416,6 +421,17 @@ export async function verifyAssistant(accounts, observer, revoke) {
   const tools = await wave(accounts, predictionWorkload, observer)
   const members = tools.map((row,i) => ({...saved(row), call:row.call, tg_sha256:row.tg_sha256,
     chat_session:chats[i].session, chat_turn:chats[i].turn}))
+  // Validate memory in one continuous conversation before any longer run.
+  // Keep the original short and delegated Tg measurements independent.
+  if (httpDev) {
+    const {verifyRecall} = await import('./soak.mjs')
+    const stories = accounts.map((account,index) => ({account,index,turns:[]}))
+    await verifyRecall(stories,observer)
+    for (const {index,session,turns} of stories) {
+      members[index].recall_session = session
+      members[index].recall_turns = turns.map(row => row.turn)
+    }
+  }
   const [a,b] = accounts
   // The pinned rich-text editor normalizes newlines. Use the same lengthy
   // question as a single paragraph and verify exact equality at every hop.

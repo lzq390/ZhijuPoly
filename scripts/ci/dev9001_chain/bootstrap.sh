@@ -54,7 +54,7 @@ as_server "$PG_BIN/pg_ctl" -D "$WORK/pg/data" -l "$WORK/pg/server.log" -w -t 60 
 env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK/home" LANG=C.UTF-8 \
     PYTHONPATH=/repo/backend:/repo PYTHONDONTWRITEBYTECODE=1 \
     OPENSCIENCE_M2_ENVIRONMENT=dev-m1 DEV9001_DISPOSABLE_CI=1 \
-    DEV9001_BACKING_UUID="$DEV9001_BACKING_UUID" DEV9001_CHAIN_TG="${DEV9001_CHAIN_TG:-0}" \
+    DEV9001_CHAIN_HTTP="${DEV9001_CHAIN_HTTP:-0}" DEV9001_BACKING_UUID="$DEV9001_BACKING_UUID" DEV9001_CHAIN_TG="${DEV9001_CHAIN_TG:-0}" \
     DEV9001_CHAIN_TWENTY="${DEV9001_CHAIN_TWENTY:-0}" DEV9001_CHAIN_POOLED="${DEV9001_CHAIN_POOLED:-0}" \
     DEV9001_CHAIN_MIXED="${DEV9001_CHAIN_MIXED:-0}" DEV9001_CHAIN_SOAK="${DEV9001_CHAIN_SOAK:-0}" \
     DEV9001_CHAIN_COMPACT_API="${DEV9001_CHAIN_COMPACT_API:-0}" \
@@ -95,7 +95,7 @@ PY
 "$python" ops/openscience-per-user-dev/m2_database.py >"$work/migration.log" 2>&1 ||
     { echo 'Disposable platform migration failed' >&2; exit 1; }
 if [[ "$DEV9001_CHAIN_ASSISTANT" == 1 ]]; then
-    [[ "$DEV9001_CHAIN_TG" == 1 && -S /m4provider/model.sock && -d /m3generations ]]
+    [[ "$DEV9001_CHAIN_HTTP" == 0 && "$DEV9001_CHAIN_TG" == 1 && -S /m4provider/model.sock && -d /m3generations ]]
     export M4_LOCAL_MODEL=qwen2.5-7b-instruct
 else
     [[ "$DEV9001_CHAIN_ASSISTANT" == 0 ]]
@@ -114,6 +114,12 @@ if [[ "$DEV9001_CHAIN_TG" == 1 ]]; then
         export RF_PREDICTION_NUMERIC_PROCESSES=8 RF_PREDICTION_QUEUE_CAPACITY=12 \
             RF_PREDICTION_DISPATCH_LIMIT=8 RF_PREDICTION_SPLIT=1 RF_PREDICTION_EARLY_HANDOFF=1 \
             RF_PREDICTION_QUEUE_TIMEOUT_SECONDS=120
+        if [[ "$DEV9001_CHAIN_HTTP" == 1 && "$DEV9001_CHAIN_POOLED" == 1 ]]; then
+            # Match the candidate even in the browser-only Tg run. Set these
+            # before importing the queue, worker or accounting modules.
+            export RF_PREDICTION_REUSE_IPC_POLYNOMIAL=1 RF_PREDICTION_TREE_KERNEL=1 \
+                RF_PREDICTION_PARALLEL_METERING=1
+        fi
     fi
 fi
 exec "$python" -u scripts/ci/dev9001_chain/serve.py

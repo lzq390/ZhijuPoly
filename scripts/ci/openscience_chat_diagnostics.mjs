@@ -64,10 +64,10 @@ export async function composerState(frame) {
   });
 }
 
-export async function waitForGeneralBridge(page, agent) {
+export async function waitForGeneralBridge(page, agent, selectedFrame = null) {
   // This is the same read-only snapshot exchange the parent uses on iframe load.
-  await page.evaluate(agent => new Promise((resolve, reject) => {
-    const iframe = [...document.querySelectorAll("iframe")].find(f => new URL(f.src, location.href).origin === agent);
+  await page.evaluate(({agent, selectedFrame}) => new Promise((resolve, reject) => {
+    const iframe = selectedFrame ?? [...document.querySelectorAll("iframe")].find(f => new URL(f.src, location.href).origin === agent);
     if (!iframe?.contentWindow) return reject(Error("Workspace frame missing"));
     const request = () => iframe.contentWindow.postMessage({ namespace: "openscience.zhijupoly", version: 1,
       type: "general.sessions.request" }, agent);
@@ -86,21 +86,28 @@ export async function waitForGeneralBridge(page, agent) {
     const deadline = setTimeout(() => { stop(); reject(Error("General-session sidebar bridge unavailable")); }, 30000);
     window.addEventListener("message", received);
     request();
-  }), agent);
+  }), {agent, selectedFrame});
 }
 
-export async function newChatComposer(page, frame, agent) {
+export async function newChatComposer(page, frame, agent, prefix = "") {
   // The sidebar's click handler returns before its bridge creates and navigates to the session.
-  await waitForGeneralBridge(page, agent);
+  // A path-mounted assistant shares the portal origin with other frames.
+  const selectedFrame = prefix ? await frame.frameElement() : null;
+  try {
+    await waitForGeneralBridge(page, agent, selectedFrame);
+  } finally {
+    await selectedFrame?.dispose();
+  }
   const [created] = await Promise.all([
     page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).origin === agent
-      && new URL(r.url()).pathname === "/openscience-api/session", { timeout: 40000 }),
+      && new URL(r.url()).pathname === prefix + "/openscience-api/session"
+      && (!prefix || (!r.request().serviceWorker() && r.request().frame() === frame)), { timeout: 40000 }),
     page.locator(".np-sidebar-desktop").getByRole("button", { name: "新建对话", exact: true }).click(),
   ]);
   if (!created.ok()) throw Error("Create general chat HTTP " + created.status());
   const { id } = await created.json();
   if (typeof id !== "string" || !/^ses_[A-Za-z0-9_-]+$/.test(id)) throw Error("Missing created chat identity");
-  await frame.waitForFunction(id => location.pathname === "/chat/" + id, id, { timeout: 20000 });
+  await frame.waitForFunction(path => location.pathname === path, prefix + "/chat/" + id, { timeout: 20000 });
   const editor = frame.locator('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');
   await editor.waitFor({ state: "visible", timeout: 20000 });
   return { id, editor };

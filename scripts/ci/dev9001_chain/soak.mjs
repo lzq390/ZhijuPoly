@@ -6,6 +6,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {installGuard,checkGuard,prepare,followup,send,finish,verifyDispatch,native,waitUntil} from './assistant.mjs'
 import {soakBurst} from './mixed.mjs'
 import {foregroundReady,foregroundStreams} from './joint_metrics.mjs'
+import {chatPath} from './origins.mjs'
 import {markSession} from './joint_entry.mjs'
 
 export const words = ['cactus','lantern','walnut','ocean','rabbit','bamboo','pencil','jacket','falcon','basket',
@@ -98,7 +99,7 @@ async function converse(stories,observer,n) {
   await group(stories,'history',async ({account,session,index}) => {
     const history = await native(account,'/session/' + session + '/message')
     assert.equal(afterPrefix(stories[index],history).length,0)
-    await native(account,'/session/' + stories[(index+1)%20].session,404)
+    await native(account,'/session/' + stories[(index+1)%stories.length].session,404)
   })
   observer.verifyCapacity()
   const rows = stories.map(story => story.turns[n])
@@ -108,9 +109,19 @@ async function converse(stories,observer,n) {
 }
 
 function verifyTurns(stories,observer) {
+  assert.ok(stories.every(story => story.turns.length === 3))
   const turns = stories.flatMap(s => s.turns)
-  assert.equal(new Set(turns.map(row => row.turn)).size,60)
+  assert.equal(new Set(turns.map(row => row.turn)).size,3 * stories.length)
   for (const row of turns) verifyDispatch(observer,row)
+}
+
+export async function verifyRecall(stories,observer) {
+  assert.ok([2,20].includes(stories.length))
+  for (let n=0; n<3; n++) {
+    await compose(stories,n)
+    await converse(stories,observer,n)
+  }
+  verifyTurns(stories,observer)
 }
 
 // Each dual Tg burst opens fresh workspaces' sessions. Re-enter the original
@@ -120,9 +131,9 @@ async function reopen(story) {
   const {session,marker,account:{frame,page,owner}} = story
   const last = story.turns.at(-1)
   isolated(marker.id === session && marker.owner === owner)
-  assert.ok(await frame.evaluate(id => location.pathname !== '/chat/'+id,session))
+  assert.ok(await frame.evaluate(path => location.pathname !== path,chatPath(session)))
   await page.locator('.np-sidebar-desktop').getByRole('button',{name:marker.title,exact:true}).click()
-  await frame.waitForFunction(id => location.pathname === '/chat/'+id && !document.hidden,session)
+  await frame.waitForFunction(path => location.pathname === path && !document.hidden,chatPath(session))
   const answer = frame.locator('[data-message-id="' + last.turn +
     '"] [data-slot="session-turn-markdown"]').last()
   await answer.waitFor({state:'visible',timeout:20000})
@@ -329,11 +340,7 @@ export async function verifySoak(accounts,observer,revoke,signal) {
   const withNine = process.env.DEV9001_CHAIN_BUSINESS_NINE === '1'
   if (withNine) assert.equal(profile,'business')
   else {
-    for (let n=0; n<3; n++) {
-      await compose(stories,n)
-      await converse(stories,observer,n)
-    }
-    verifyTurns(stories,observer)
+    await verifyRecall(stories,observer)
     await signal('multi-ok')
   }
   let bursts, predictions

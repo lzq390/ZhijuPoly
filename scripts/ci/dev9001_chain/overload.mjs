@@ -2,6 +2,7 @@
 // Each stage reads the same 20 records and logins. Never emit the records,
 // account IDs, headers, or response bodies in public timing output.
 import assert from 'node:assert/strict'
+import {portal} from './origins.mjs'
 import {lstatSync,readFileSync} from 'node:fs'
 import {businessCommand,businessPlan,businessSummary,verifyBusiness} from './business.mjs'
 
@@ -22,8 +23,8 @@ export function overloadPlan(count,profile) {
 
 // Invoke once per browser context. Each GET has its own URL so even four
 // simultaneous identical reads cannot share a cache entry or timing record.
-export async function readBatch({loginId,handoffId,commands,release}) {
-  const active = () => location.origin === 'https://app.dev.test:9001' &&
+export async function readBatch({loginId,handoffId,commands,release,portal='https://app.dev.test:9001'}) {
+  const active = () => location.origin === portal &&
     window.abEvents?.handoffId === handoffId && !window.abEvents.expired && !window.abEvents.failed
   if (!active()) throw Error('Portal unavailable')
   performance.clearResourceTimings()
@@ -127,7 +128,7 @@ async function wave(actors,stage,phase,number,release,limit) {
       tag:[stage,phase,number,r.index,r.slot].join('-')}))
     const {page,loginId,handoffId} = actor
     try {
-      const results = await page.evaluate(readBatch,{loginId,handoffId,commands,release})
+      const results = await page.evaluate(readBatch,{loginId,handoffId,commands,release,portal})
       assert.equal(results.length,batch.length)
       batch.forEach((r,i) => acceptOverloadRead(actor,r,results[i],release))
     } catch {
