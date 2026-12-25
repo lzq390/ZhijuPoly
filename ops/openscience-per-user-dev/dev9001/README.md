@@ -4,6 +4,24 @@
 
 本地交接工具见[9001 更新和回退交接](release.md)、[紧急全闭](close_access.md)、[旧 API 适配](rollback.md)、[写入硬限额](disk.md)和 [M4 与 GPU1 清单](gpu.md)。
 
+## 受控网络的 HTTP 开发模式
+
+默认仍使用下文的双主机 HTTPS 和关闭入口。仅在 9001 受控开发网络中，可以另行选择固定地址 `http://114.214.255.154:9001`。浏览器无需修改 hosts、安装证书或放行其他端口。专属助手统一经过 `/assistant/`，没有域名跳转或回落到 9011。两种模式互斥，不能根据客户端头部自动降级。
+
+HTTP 会明文传输登录信息、科研数据和会话。Host 与 Origin 校验无法限制网络来源。启用前要在网络侧限制访问范围并确认同 IP 上的服务可信。浏览器 Cookie 不按端口隔离。HTTP 使用独立的登录 Cookie、会话哈希域和限定助手路径的 HttpOnly 页面 Cookie。换协议后要重新登录。浏览器在 HTTP 下可能无法自动复制文本，仍可手动复制。
+
+门户和助手共享浏览器源，只有经核验的助手应用可以在该源下执行。页面使用文档内临时存储，消息同时核验发送窗口、来源及挑战值。代理限制脚本路径并对助手 API 和用户文件设置禁止执行的沙箱及附件响应。每次核销须匹配签票的登录会话，后续请求还要同时匹配当前登录、页面标识及页面 Cookie。此方案依赖受信任的前端代码，无法提供双域名的浏览器隔离。
+
+```bash
+origin=http://114.214.255.154:9001
+release="$(mktemp -d)/web"
+python scripts/build_dev9001_web.py --http-dev --parent "$origin" --agent "$origin" --output "$release"
+python ops/openscience-per-user-dev/dev9001/check_edge_nginx.py --http-dev
+python ops/openscience-per-user-dev/dev9001/edge.py --http-dev --parent "$origin" --agent "$origin" --variant closed
+```
+
+上述命令仅供离线制品构建及核验。构建时需已提交的输入，校验时保留 `--http-dev` 和同一原点。完整链路见[临时验证环境](../../../scripts/ci/dev9001_chain/README.md)。
+
 ## 离线复现
 
 从仓库根运行。需要 Python 3.11 及 backend/requirements-ci.lock、Node 22、frontend 中已安装的 Playwright 和 Chromium、完整 npm 离线缓存、Nginx、OpenSSL 和 Linux bubblewrap。回退包依赖旧工作台 Git 对象 `e06ca81ae088350a146e6eefbe98e4b750ab2880`。输出目录必须位于仓库外且尚不存在。下列 .test 域名仅用于测试。
@@ -24,11 +42,11 @@ node frontend/scripts/verify-dev9001-cache.mjs "$release"
 
 ## 演练组件约定
 
-- 三种入口均保留 `http://114.214.255.154:9001` 及已列出的页面书签。Nginx 在同一 TLS 监听上处理明文首跳，只允许该 Host 的页面 GET/HEAD，返回禁止缓存的 302，目标固定为门户 HTTPS 源。仅保留格式匹配的 MD、DFT 和单体聚合任务编号或模式，知识搜索书签仅进入知识页。拒绝未知参数、接口、授权头、升级和带正文的请求。跳转清除片段，浏览器需在新门户重新登录。访客进入模块时原门户会清除任务参数，登录后需重开任务书签。不要在明文首跳发送凭据。助手仍由门户内嵌，两个 HTTPS 名称需独立解析并通过证书验证。
+- 默认 HTTPS 模式的三种入口均保留 `http://114.214.255.154:9001` 及已列出的页面书签。Nginx 在同一 TLS 监听上处理明文首跳，只允许该 Host 的页面 GET/HEAD，返回禁止缓存的 302，目标固定为门户 HTTPS 源。仅保留格式匹配的 MD、DFT 和单体聚合任务编号或模式，知识搜索书签仅进入知识页。拒绝未知参数、接口、授权头、升级和带正文的请求。跳转清除片段，浏览器需在新门户重新登录。访客进入模块时原门户会清除任务参数，登录后需重开任务书签。不要在明文首跳发送凭据。助手仍由门户内嵌，两个 HTTPS 名称需独立解析并通过证书验证。
 - `edge.py` 只渲染配置，默认 closed。门户静态目录为 /srv/dev9001/www/{closed,isolated,rollback}，两域使用同一可信证书的不同 DNS 名。精确签票 POST 只在 isolated 转发，平台业务走 platform.sock，助手走 router.sock。监控参数默认关闭。原 Vite 的 MCP 代理尚无替代。
-- 仅受信边缘和对应进程可访问 /run/dev9001。限制目录属主与组，禁止向工作区挂载该目录。Uvicorn 必须走专用 UDS 并关闭通用代理头信任。边缘覆盖 Host 相关转发头和客户地址。两个服务使用同一开发会话、专属 Secure Cookie nexpoly_dev_9001、仅门户的 ALLOWED_ORIGINS 和相同的 OPENSCIENCE_DEV9001_PARENT_ORIGIN、OPENSCIENCE_DEV9001_AGENT_ORIGIN。旧 HTTP 例外不能继承。
+- 仅受信边缘和对应进程可访问 /run/dev9001。限制目录属主与组，禁止向工作区挂载该目录。Uvicorn 必须走专用 UDS 并关闭通用代理头信任。边缘覆盖 Host 相关转发头和客户地址。默认 HTTPS 下两个服务使用同一开发会话、专属 Secure Cookie nexpoly_dev_9001、仅门户的 ALLOWED_ORIGINS 和相同的 OPENSCIENCE_DEV9001_PARENT_ORIGIN、OPENSCIENCE_DEV9001_AGENT_ORIGIN。旧 HTTP 例外不能继承。
 - 一次性演练中的独立票据服务使用 OPENSCIENCE_M2_ENVIRONMENT=dev-9001，设置独立 OPENSCIENCE_M2_ROUTER_TOKEN_FILE，禁止传 seed、管理 DSN、M3/M4 旧启动项。只处理签票、兑换、复核。登录提示不授予权限。监控需单独配置 dev9001.parent_origin 与 dev9001.agent_origin，原三人白名单保持有效，启用时必须传独立配置、--dev9001 和匹配的边缘 --monitoring。
-- 路由配置仅接受 environment=dev-9001、enabled=true、public_origin、单一 parent_origins、quota_files=true、socket_dir、supervisor_socket、service_token_file、registry_json、ui_root 和 30 秒启动期限。目录由路由运行用户持有，权限 0700 或 0750。authority.sock 与 workspaces/supervisor.sock 必须先就绪。路由启动读取并固定 registry_json，交接时核对部署、用户、工作区、UID/GID、盘 UUID、运行代次和令牌摘要。令牌轮换后原页面必须重新授权。路由联合测试用替身返回运行实例及卷状态。
+- 默认 HTTPS 的路由配置仅接受 environment=dev-9001、enabled=true、public_origin、单一 parent_origins、quota_files=true、socket_dir、supervisor_socket、service_token_file、registry_json、ui_root 和 30 秒启动期限。目录由路由运行用户持有，权限 0700 或 0750。authority.sock 与 workspaces/supervisor.sock 必须先就绪。路由启动读取并固定 registry_json，交接时核对部署、用户、工作区、UID/GID、盘 UUID、运行代次和令牌摘要。令牌轮换后原页面必须重新授权。路由联合测试用替身返回运行实例及卷状态。
 
 ## 新站登记与冷恢复顺序
 
@@ -91,9 +109,15 @@ python -B ops/openscience-per-user-dev/candidate_direct_volumes.py prepare \
 ### 独立扩展与恢复
 
 1. 从实际 21 个已完成首次登录设置、有效非系统用户生成并单独核验名册，以最后一项 U 作为拒绝对照。独立记录计划文件原始字节的摘要，核实数据卷、UID、目录和密钥。不可将临时库用户迁入。
-2. 仅在经授权的维护窗口使用本地 Unix 维护连接。先验证备份能在独立副本恢复、关闭入口并停止所有写者。专用模块 `runtime_db.install(conn, owners, control)` 的输入来自 `app.dev9001_config.read_roster(raw, digest)`。需要空闲的 psycopg 默认元组连接，目标为 PG16 开发库、完整标准 0026 账本和全空扩展命名空间。逐个校验脚本摘要后在同一事务中安装 M2、M3、M4 与名册约束。拒绝重复安装，不执行演练的 0013，不改标准账本。数据库名本身无法证明该库是副本，维护方须另验实例身份。
-3. 用相同参数调用 `runtime_db.verify_closed` 核对目录摘要、账本、21 项绑定与全闭开关。U 由约束禁止启用。服务启动前读取四角色权限、强制行级隔离、撤权触发器及绑定。启动后还要验收真实登录、平台后台任务、数据库余量、委派、模型服务和入口，才可另行批准逐级放行。
+2. 仅在经授权的维护窗口使用本地 Unix 维护连接。先验证备份能在独立副本恢复、关闭入口并停止所有写者。需要空闲的 psycopg 默认元组连接，目标为 PG16 开发库、完整标准 0026 账本和全空扩展命名空间。数据库名本身无法证明该库是副本，维护方须另验实例身份。
+3. 执行 `runtime_db.install(conn, owners, control, control_login=login)`，再用相同参数调用 `runtime_db.verify_closed`。其中 `owners, control` 来自 `app.dev9001_config.read_roster(raw, digest)`，`control` 是 U 的 UUID。另一个参数 `login` 是[切换执行器](cutover.md)独立停写账号的 PostgreSQL 登录名。安装器逐一核验脚本摘要，在同一事务安装 M2、M3、M4 与名册约束并写入权限摘要。拒绝重复安装，不执行演练的 0013，不改标准账本。复核时检查目录摘要、账本、21 项绑定与全闭开关。U 由约束禁止启用。服务启动前读取四角色权限、强制行级隔离、撤权触发器及绑定。启动后还要验收真实登录、平台后台任务、数据库余量、委派、模型服务和入口，才可另行批准逐级放行。
 4. 撤回时先关入口和总授权，确认旧票据、代次与委派失效，停止新任务并排空队列、计量和后台写者，核对结算与回执。确认退出后再移除专用进程、套接字挂载和环境配置。保留扩展和数据用于核对。旧版本须先通过同库兼容回退演练。有新写入时先保存切换点 B1，再做差异核对与恢复，禁止直接覆盖为 B0 或删除库表及用户卷。
+
+**独立停写账号**
+
+切换用的 `login` 应与 `control.json` 的 user 完全一致。该身份须预先具备库连接权限、`governance` 和 `polymerization_batch` 两个模式的 USAGE、`governance.deployment_control` 的 SELECT 和六列 UPDATE（`drain_enabled, activated_at, updated_at, activated_by, reason, release_sha`），以及 `polymerization_batch.worker_status` 三列 SELECT（`singleton, available, heartbeat_at`）。仅限独立非特权登录，不得加入其他角色、向其他角色授予该身份、拥有业务对象、转授权或持有额外业务表权限。安装器不会创建此账号或为它补发停写权限。
+
+首次安装时，在冻结目录摘要前为该登录授予 `openscience_m2` 的 USAGE、`environments` 的 `environment, enabled` 两列 SELECT 和 `workspace_bindings` 的 `environment, enabled, is_control` 三列 SELECT。执行器据此检查全闭状态，无权读取名册标识、签票或修改开关。后续校验会复核同一身份及权限。未使用执行器的旧离线测试仍可省略 `control_login`，省略时安装器不添加开关读者。不要在安装后另授开关权限，权限变化会导致目录摘要失配。
 
 **PG16 逻辑恢复后的权限复核**
 

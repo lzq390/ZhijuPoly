@@ -39,19 +39,22 @@ SOURCES = ("frontend", "polymer_md/capability_catalog.json", "polymer_md/user_co
            "backend/tests/fixtures/monomer_dft_scientific_result_v1_legacy.json")
 
 
-def build_flags(flavor: str, parent: str, agent: str) -> dict[str, str]:
-    validate_origins(parent, agent)
+def build_flags(flavor: str, parent: str, agent: str, *, http_dev=False) -> dict[str, str]:
+    validate_origins(parent, agent, http_dev=http_dev)
     if flavor not in FLAVORS:
         raise ValueError("Unknown 9001 release flavor")
     enabled = flavor == "isolated"
     values = {
+        **({"VITE_DEV9001_HTTP": "1"} if http_dev else {}),
         "VITE_DEV9001_WORKSPACE": "isolated" if enabled else "closed",
         "VITE_DEV9001_PARENT_ORIGIN": parent,
         "VITE_AGENT_WORKSPACE_URL": "",
         "VITE_OPENSCIENCE_ROUTER_URL": agent + "/" if enabled else "",
         "VITE_STRUCTURE_EDITOR_ENGINE": "react",
         "VITE_API_BASE_URL": "/api/v1",
-        "VITE_SERVER_MONITORING_ENABLED": "true",
+        # The HTTP cutover and L2 edges have no monitoring socket. The legacy
+        # Vite service cannot authenticate the new HTTP session cookie.
+        "VITE_SERVER_MONITORING_ENABLED": "false" if http_dev and not enabled else "true",
         "VITE_DEV_GPU_SESSION_CONTROL": "true",
         "VITE_SUBSCRIPTION_ENABLED": "true",
         "VITE_REGISTRATION_ENABLED": "true",
@@ -224,9 +227,9 @@ def patch_rollback(frontend, revision):
     return {name: digest(frontend / name) for name in changes}
 
 
-def verify(output, parent, agent, expected):
+def verify(output, parent, agent, expected, *, http_dev=False):
     """Read only local files and Git objects. Trust the separately supplied manifest digest."""
-    validate_origins(parent, agent)
+    validate_origins(parent, agent, http_dev=http_dev)
     if not re.fullmatch(r"[a-fA-F0-9]{64}", expected):
         raise ValueError("Expected a trusted SHA-256 digest")
     if any(p.is_symlink() for p in (output, *output.parents)) or not output.is_dir():
@@ -254,7 +257,7 @@ def verify(output, parent, agent, expected):
     changes.update({name: fixed for name, (_, fixed) in nav.NAV_FILES.items()})
     for flavor in FLAVORS:
         rev = ROLLBACK if flavor == "rollback" else revision
-        item = {"source": rev, "lock_sha256": locks[rev], "flags": build_flags(flavor, parent, agent),
+        item = {"source": rev, "lock_sha256": locks[rev], "flags": build_flags(flavor, parent, agent, http_dev=http_dev),
                 "rollback_changes_sha256": changes if flavor == "rollback" else None,
                 "files": files(output / flavor)}
         if item != manifest["bundles"][flavor]:
@@ -265,8 +268,8 @@ def verify(output, parent, agent, expected):
             raise ValueError(f"Missing retained tab assets in {flavor}")
 
 
-def build(output, parent, agent):
-    validate_origins(parent, agent)
+def build(output, parent, agent, *, http_dev=False):
+    validate_origins(parent, agent, http_dev=http_dev)
     if output.exists() or output.is_symlink() or output.resolve().is_relative_to(ROOT):
         raise ValueError("Use a new output directory outside the checkout")
     revision = source_revision()
@@ -291,7 +294,7 @@ def build(output, parent, agent):
                 subprocess.run(["npm", "ci", "--offline", "--no-audit", "--no-fund"],
                                env=env, cwd=frontend, check=True)
                 for flavor in flavors:
-                    flags = build_flags(flavor, parent, agent)
+                    flags = build_flags(flavor, parent, agent, http_dev=http_dev)
                     subprocess.run(["npm", "run", "build", "--", "--mode", "m2"], cwd=frontend,
                                    env={**env, **flags}, check=True)
                     subprocess.run(["npm", "run", "test:structure-resources"], cwd=frontend, env=env, check=True)
@@ -303,7 +306,7 @@ def build(output, parent, agent):
         retain_tab_assets(bundle, manifest["bundles"])
         # The verifier needs the installed browser library from the reviewed checkout.
         subprocess.run(["node", "scripts/verify-dev9001-web.mjs", "--root", str(bundle),
-                        "--parent", parent, "--agent", agent], cwd=ROOT / "frontend", check=True, env=env)
+                        "--parent", parent, "--agent", agent, *(["--http-dev"] if http_dev else [])], cwd=ROOT / "frontend", check=True, env=env)
         for flavor, item in manifest["bundles"].items():
             if files(bundle / flavor) != item["files"]:
                 raise ValueError("Portal content changed during verification")
@@ -315,6 +318,7 @@ def build(output, parent, agent):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--http-dev", action="store_true")
     parser.add_argument("--parent", required=True)
     parser.add_argument("--agent", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -323,9 +327,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.verify_sha256 is None:
-            build(args.output.absolute(), args.parent, args.agent)
+            build(args.output.absolute(), args.parent, args.agent, http_dev=args.http_dev)
         else:
-            verify(args.output.absolute(), args.parent, args.agent, args.verify_sha256)
+            verify(args.output.absolute(), args.parent, args.agent, args.verify_sha256, http_dev=args.http_dev)
             print("Verified 9001 portal manifest SHA-256", args.verify_sha256.lower())
         return 0
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

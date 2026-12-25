@@ -65,8 +65,16 @@ def document(path, expected):
     return value
 
 
-def origins(parent, agent):
-    pair = edge.validate_origins(parent, agent)
+def http_mode(ticket):
+    # An HTTP address alone cannot opt a release into plaintext.
+    if "http_dev" in ticket:
+        require(ticket["http_dev"] is True, "Invalid HTTP switch")
+        return True
+    return False
+
+
+def origins(parent, agent, *, http_dev=False):
+    pair = edge.validate_origins(parent, agent, http_dev=http_dev)
     require(not parent.endswith((".test:9001", ".invalid:9001", ".localhost:9001")), "Test site")
     return pair
 
@@ -84,9 +92,10 @@ def image_ids(images, revision, tree):
 
 
 def assemble(ticket, dev_root, bundles, plan, policy):
+    http_dev = http_mode(ticket)
     fields(ticket, ("environment", "revision", "tree", "parent", "agent", "images", "scope_sha256",
-                    "mode", "web_sha256", "plan_sha256", "policy_file_sha256", "existing_volumes"))
-    parent, agent = origins(ticket["parent"], ticket["agent"])
+                    "mode", "web_sha256", "plan_sha256", "policy_file_sha256", "existing_volumes") + (("http_dev",) if http_dev else ()))
+    parent, agent = origins(ticket["parent"], ticket["agent"], http_dev=http_dev)
     require(ticket["environment"] == ENV and ticket["mode"] in ("gpu", "cpu"), "Wrong target")
     require(type(ticket["existing_volumes"]) is int and ticket["existing_volumes"] in (0, 21),
             "Unknown original storage")
@@ -96,7 +105,7 @@ def assemble(ticket, dev_root, bundles, plan, policy):
     require(not web.git("status", "--porcelain", "--untracked-files=normal"), "Dirty source")
     live = scope.verify(dev_root, digest(ticket["scope_sha256"]), mode=ticket["mode"])
     image_ids(ticket["images"], rev, tree)
-    web.verify(bundles, parent, agent, digest(ticket["web_sha256"]))
+    web.verify(bundles, parent, agent, digest(ticket["web_sha256"]), http_dev=http_dev)
     # The plan has to identify A-T and the distinct, permanently closed control.
     roster = read(plan, ticket["plan_sha256"])
     require(len(roster) <= 65536, "Oversized roster")
@@ -113,6 +122,8 @@ def assemble(ticket, dev_root, bundles, plan, policy):
     base = {"NEXPOLY_DEV9001_RUNTIME": "1"}
     registry = {**base, "NEXPOLY_DEV9001_REGISTRY_SHA256": ticket["plan_sha256"]}
     sites = {runtime.PARENT: parent, runtime.AGENT: agent}
+    if http_dev:
+        sites["OPENSCIENCE_DEV9001_HTTP"] = "1"
     cpu = {"NVIDIA_VISIBLE_DEVICES": "void", "CUDA_VISIBLE_DEVICES": ""}
     return {
         "environment": ENV, "release": ticket, "default": "closed", "live_changes": False,
@@ -120,8 +131,8 @@ def assemble(ticket, dev_root, bundles, plan, policy):
         "gpu_granted": False, "activation_permitted": False,
         "old": {"targets": old, "observe_only": {scope.DB: dependency}, "revision": live["revision"],
                 "workbench": live["workbench_revision"], "network_id": live["network_id"]},
-        "edge": {v: edge.render(parent, agent, v) for v in ("closed", "rollback")},
-        "router": {"environment": ENV, "enabled": True, "quota_files": True, "assistant": True,
+        "edge": {v: edge.render(parent, agent, v, http_dev=http_dev) for v in ("closed", "rollback")},
+        "router": {**({"http_dev": True} if http_dev else {}), "environment": ENV, "enabled": True, "quota_files": True, "assistant": True,
                    "mixed_gate": True, "startup_timeout_seconds": 30, "public_origin": agent,
                    "parent_origins": [parent], "ui_root": "/srv/dev9001/assistant-ui",
                    "socket_dir": "/run/dev9001", "registry_json": "/run/dev9001/plan.json",
@@ -129,8 +140,9 @@ def assemble(ticket, dev_root, bundles, plan, policy):
                    "supervisor_socket": "/run/dev9001/workspaces/supervisor.sock"},
         # No DSNs, keys, per-owner rows, device grants or inherited launcher environment.
         "environment_fragments": {
-            "backend": {**runtime.REQUIRED, **sites, **registry, **cpu, "ALLOWED_ORIGINS": parent},
-            "worker": dict(cpu), "edge": dict(cpu), "supervisor": {**cpu, **registry},
+            "backend": {**runtime.required_settings(http_dev=http_dev), **sites, **registry, **cpu, "ALLOWED_ORIGINS": parent},
+            "worker": dict(cpu), "edge": dict(cpu),
+            "supervisor": {**cpu, **registry, **({"NEXPOLY_DEV9001_ADMISSION_PROBE": "1"} if http_dev else {})},
             "router": {**cpu, **registry, **sites},
             "gateway": {**base, **sites, **cpu, "OPENSCIENCE_M3_AUTH_SOCKET": "/run/dev9001/authority.sock",
                         "OPENSCIENCE_M3_GATEWAY_SOCKET": "/run/dev9001/assistant/gateway/gateway.sock",
@@ -189,7 +201,8 @@ def handover(operation, package, trusted, receipt):
     """Validate independently frozen evidence. Never infer a live grant from a receipt."""
     require(package["environment"] == ENV and package["default"] == "closed", "Invalid package")
     release = package["release"]
-    parent, agent = origins(release["parent"], release["agent"])
+    http_dev = http_mode(release)
+    parent, agent = origins(release["parent"], release["agent"], http_dev=http_dev)
     require(release["environment"] == ENV and release["mode"] in ("cpu", "gpu"), "Wrong environment")
     revision = release["revision"]
     require(re.fullmatch("[a-f0-9]{40}", revision), "Invalid release identity")
@@ -197,7 +210,7 @@ def handover(operation, package, trusted, receipt):
               "activation_permitted": False, "live_changes": False, "revision": revision}
     # Neither a broken model nor a missing backup may prevent an emergency closure.
     if operation == "L1":
-        return {**result, "edge": edge.render(parent, agent, "closed"), "authorization": "revoke-and-verify"}
+        return {**result, "edge": edge.render(parent, agent, "closed", http_dev=http_dev), "authorization": "revoke-and-verify"}
     if operation == "L3":
         return {**result, "maintenance": True, "preserve": "B1", "restore": "independent-target-only"}
     require(operation in ("deploy", "L2"), "Unknown operation")
@@ -217,7 +230,7 @@ def handover(operation, package, trusted, receipt):
     if operation == "deploy":
         require(receipt["old_targets"] == package["old"]["targets"], "Old identity mismatch")
         return {**result, "maintenance": True, "old_targets": receipt["old_targets"],
-                "edge": edge.render(parent, agent, "closed"), "variant": "closed"}
+                "edge": edge.render(parent, agent, "closed", http_dev=http_dev), "variant": "closed"}
     b1 = receipt["B1"]
     backup(b1, "B1", package)
     require(b1["cutoff"] > b0["cutoff"] and receipt["parent_b0_sha256"] == scope.digest(b0),
@@ -238,7 +251,7 @@ def handover(operation, package, trusted, receipt):
     return {**result, "maintenance": True, "preserve": "B1", "restore_database": False,
             "legacy_start_order": ids[:2], "keep_stopped": old[scope.FRONTEND],
             "cpu_degraded": degraded, "variant": "rollback", "legacy_socket_check_sha256": adapter,
-            "edge": edge.render(parent, agent, "rollback")}
+            "edge": edge.render(parent, agent, "rollback", http_dev=http_dev)}
 
 
 def main(argv=None):

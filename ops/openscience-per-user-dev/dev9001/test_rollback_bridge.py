@@ -182,6 +182,32 @@ class Compatibility(unittest.TestCase):
                                         httpcore.Response(201, headers=[cookie(raw)]))
         self.assertIn(b"Secure", dict(value)[b"set-cookie"])
 
+    def test_opt_in_http_uses_exact_edge_headers_and_dedicated_session(self):
+        origin = "http://114.214.255.154:9001"
+        host = b"114.214.255.154:9001"
+        args = origin, origin, API, IMAGE, bridge.REVISION, self.path
+        with self.assertRaises(ValueError):
+            bridge.contract(*args)
+        spec = bridge.contract(*args, http_dev=True)
+        self.assertEqual(spec["cookie"], "nexpoly_dev_9001_http")
+        current = b"nexpoly_dev_9001_http=" + TOKEN.encode()
+        legacy = b"nexpoly_dev_session=" + TOKEN.encode()
+        headers = {b"host": host, b"origin": origin.encode(), b"x-forwarded-proto": b"http",
+                   b"x-forwarded-port": b"9001", b"x-forwarded-host": host,
+                   b"cookie": current + b"; nexpoly_dev_9001=ignored; nexpoly_dev_session=ignored"}
+        request = dict(method="POST", path=LOGIN, raw_path=LOGIN.encode(), headers=list(headers.items()))
+        sent = bridge.request_headers(request, origin.encode())
+        self.assertEqual(sent[b"cookie"], legacy)
+        self.assertEqual(sent[b"origin"], origin.encode())
+        for bad in ({b"origin": b"http://114.214.255.154:9000"}, {b"x-forwarded-proto": b"https"},
+                    {b"cookie": current + b"; " + current}, {b"x-forwarded-host": b"another:9001"}):
+            with self.assertRaises(bridge.Rejected):
+                bridge.request_headers(dict(request, headers=list({**headers, **bad}.items())), origin.encode())
+        raw = legacy + b"; HttpOnly; Max-Age=900; Path=/; SameSite=lax"
+        response = httpcore.Response(200, headers=[(b"Set-Cookie", raw)])
+        result = bridge.response_headers(request, response, http_dev=True)
+        self.assertEqual(dict(result)[b"set-cookie"], current + b"; HttpOnly; Max-Age=900; Path=/; SameSite=Lax")
+
     def test_native_development_auth_checks_context_csrf_and_revocation(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

@@ -25,6 +25,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def test_http_cutover_does_not_probe_an_unmounted_monitor():
+    ip = "http://114.214.255.154:9001"
+    for variant in web.FLAVORS:
+        flags = web.build_flags(variant, ip, ip, http_dev=True)
+        assert flags["VITE_SERVER_MONITORING_ENABLED"] == ("true" if variant == "isolated" else "false")
+        assert web.build_flags(variant, PARENT, AGENT)["VITE_SERVER_MONITORING_ENABLED"] == "true"
+
+
 def test_navigation_patch_is_the_reviewed_file():
     data = (web.ROOT / web.NAV_PATCH).read_bytes()
     assert sha(data) == web.NAV_PATCH_SHA256

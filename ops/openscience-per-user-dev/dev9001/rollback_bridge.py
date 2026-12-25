@@ -22,7 +22,7 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "scripts")]
-from app.auth.dev9001_origins import validate_origins
+from app.auth.dev9001_origins import HTTP_COOKIE, HTTP_ORIGIN, validate_origins
 import dev9001_scope as scope
 
 REVISION = "3cbec96aebe90a3490160fa20bce0b4b1d949755"
@@ -44,8 +44,8 @@ RESPONSE = frozenset(b"""accept-ranges content-disposition content-encoding cont
     x-usage-operation-id x-usage-replayed x-usage-request-id x-usage-state""".split())
 
 
-def contract(parent, agent, api_id, image_id, revision, socket_path):
-    parent, agent = validate_origins(parent, agent)
+def contract(parent, agent, api_id, image_id, revision, socket_path, *, http_dev=False):
+    parent, agent = validate_origins(parent, agent, http_dev=http_dev)
     path = Path(socket_path)
     if (not re.fullmatch(r"[0-9a-f]{64}", api_id) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
             or api_id == "0" * 64 or image_id == "sha256:" + "0" * 64
@@ -55,7 +55,8 @@ def contract(parent, agent, api_id, image_id, revision, socket_path):
         raise ValueError("Expected the frozen development backend and a private platform.sock")
     return {"schema": 1, "environment": "dev-9001", "parent": parent, "agent": agent,
             "api_id": api_id, "image_id": image_id, "revision": revision, "socket": str(path),
-            "upstream": f"http://{HOST}:{PORT}", "cookie": PUBLIC.decode(), "legacy_cookie": LEGACY.decode(),
+            "upstream": f"http://{HOST}:{PORT}", "cookie": HTTP_COOKIE if http_dev else PUBLIC.decode(),
+            "legacy_cookie": LEGACY.decode(),
             "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 
 
@@ -124,9 +125,14 @@ def request_headers(request, origin):
         if key in fields:
             raise Rejected(400)
         fields[key] = value
-    host = origin.removeprefix(b"https://")
-    if (fields.get(b"host") != host or fields.get(b"x-forwarded-proto") != b"https"
-            or fields.get(b"x-forwarded-host", host) != host or fields.get(b"x-forwarded-port", b"9001") != b"9001"):
+    http_dev = origin == HTTP_ORIGIN.encode()
+    public = HTTP_COOKIE.encode() if http_dev else PUBLIC
+    protocol = b"http" if http_dev else b"https"
+    host = origin.removeprefix(protocol + b"://")
+    if (fields.get(b"host") != host or fields.get(b"x-forwarded-proto") != protocol
+            or fields.get(b"x-forwarded-host", None if http_dev else host) != host
+            or fields.get(b"x-forwarded-port", None if http_dev else b"9001") != b"9001"
+            or b"forwarded" in fields):
         raise Rejected(421)
     if (fields.get(b"origin", origin) != origin
             or (method not in {"GET", "HEAD", "OPTIONS"} and b"origin" not in fields)
@@ -134,21 +140,21 @@ def request_headers(request, origin):
         raise Rejected(403)
 
     headers = {k: v for k, v in fields.items() if k in REQUEST}
-    headers.update({b"host": host, b"x-forwarded-proto": b"https", b"x-forwarded-host": host,
+    headers.update({b"host": host, b"x-forwarded-proto": protocol, b"x-forwarded-host": host,
                     b"x-forwarded-port": b"9001"})
     if b"origin" in fields:
         # Legacy development_http_enabled compares Origin with http:// + the actual Host.
         headers[b"origin"] = b"http://" + host
     for part in fields.get(b"cookie", b"").split(b";"):
         key, _, token = part.strip().partition(b"=")
-        if key.strip() == PUBLIC:
-            if key != PUBLIC or b"cookie" in headers or not re.fullmatch(TOKEN, token):
+        if key.strip() == public:
+            if key != public or b"cookie" in headers or not re.fullmatch(TOKEN, token):
                 raise Rejected(400)
             headers[b"cookie"] = LEGACY + b"=" + token
     return headers
 
 
-def response_headers(request, response):
+def response_headers(request, response, *, http_dev=False):
     # Fail closed on a changed session format or a redirect, including redirects
     # to the former shared workspace. Only the old login/register issue cookies.
     if 300 <= response.status < 400 and response.status != 304:
@@ -161,8 +167,9 @@ def response_headers(request, response):
         if not match:
             raise Rejected(502)
         token, seconds = match.groups()
-        headers.append((b"set-cookie", PUBLIC + b"=" + token + b"; HttpOnly; Max-Age=" + seconds
-                        + b"; Path=/; SameSite=Lax; Secure"))
+        name = HTTP_COOKIE.encode() if http_dev else PUBLIC
+        flags = b"; Path=/; SameSite=Lax" + (b"" if http_dev else b"; Secure")
+        headers.append((b"set-cookie", name + b"=" + token + b"; HttpOnly; Max-Age=" + seconds + flags))
     return [*headers, (b"cache-control", b"private, no-store")]
 
 
@@ -198,7 +205,7 @@ class Bridge:
                     sent.set()
                 async with self.pool.stream(request["method"], url, headers=headers, content=payload,
                         extensions={"timeout": {"connect": 10, "read": 3600, "write": 3600, "pool": 10}}) as response:
-                    outgoing = response_headers(request, response)
+                    outgoing = response_headers(request, response, http_dev=self.origin == HTTP_ORIGIN.encode())
                     started = True
                     await send({"type": "http.response.start", "status": response.status, "headers": outgoing})
                     async for chunk in response.aiter_stream():
@@ -269,9 +276,11 @@ def main(argv=None):
     for name in ("parent", "agent", "api-id", "image-id", "revision", "socket"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--http-dev", action="store_true")
     args = parser.parse_args(argv)
     try:
-        spec = contract(args.parent, args.agent, args.api_id, args.image_id, args.revision, args.socket)
+        spec = contract(args.parent, args.agent, args.api_id, args.image_id, args.revision, args.socket,
+                        http_dev=args.http_dev)
         if not os.geteuid():
             raise ValueError("Run as the development user")
         started = generation(spec)

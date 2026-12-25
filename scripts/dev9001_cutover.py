@@ -48,7 +48,12 @@ def validate(inventory, package):
             and inventory["worker_login"] not in ("postgres", "nexpoly_dev", "m2_admin")
             and type(inventory["database_oid"]) is int and 0 < inventory["database_oid"] < 2**32
             and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", inventory["actor"]), "Control identity")
-    for pin in (*inventory["protected"].values(), inventory["control_sha256"], inventory["ca_sha256"],
+    if r.http_mode(ticket):
+        r.origins(ticket["parent"], ticket["agent"], http_dev=True)
+        require(inventory["ca_sha256"] is None, "HTTP cannot use a TLS inventory")
+    else:
+        r.digest(inventory["ca_sha256"])
+    for pin in (*inventory["protected"].values(), inventory["control_sha256"],
                 inventory["package_sha256"]):
         r.digest(pin)
     require(package["environment"] == ticket["environment"] == r.ENV and package["default"] == CLOSED
