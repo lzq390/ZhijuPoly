@@ -95,6 +95,22 @@ def admit(*, data_bytes, docker_bytes=0):
     return dict(row, data_bytes=data_bytes, metadata_margin_bytes=overhead)
 
 
+def admit_outputs(sizes, *, docker_bytes=0):
+    """Charge each concurrently retained output, including its own metadata."""
+    _budget(0, docker_bytes)
+    total = overhead = count = 0
+    for size in sizes:
+        overhead += _budget(size, 0)
+        _need(size > 0, "expected a positive output limit")
+        total += size
+        count += 1
+    _need(count and total + overhead < 2**63, "invalid aggregate output budget")
+    row = probe()
+    _check(row, total, overhead)
+    return dict(row, outputs=count, data_bytes=total, metadata_margin_bytes=overhead,
+                data_remaining_above_floor=row["data_free_bytes"] - FLOOR - total - overhead)
+
+
 def _mount_id(fd):
     match = re.search(r"^mnt_id:\s*(\d+)$", Path(f"/proc/self/fdinfo/{fd}").read_text(), re.M)
     _need(match, "mount identity unavailable")
@@ -215,7 +231,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="kind", required=True)
     budget = actions.add_parser("probe", allow_abbrev=False)
-    budget.add_argument("--data-bytes", type=int, default=0)
+    sizes = budget.add_mutually_exclusive_group()
+    sizes.add_argument("--data-bytes", type=int, default=0)
+    sizes.add_argument("--output-bytes", type=int, action="append",
+                       help="repeat for every output retained at the same time")
     budget.add_argument("--docker-bytes", type=int, default=0)
     for name in ("archive", "restore", "media"):
         action = actions.add_parser(name, allow_abbrev=False)
@@ -225,7 +244,9 @@ def main():
             action.add_argument("--sha256", required=True)
     args = parser.parse_args()
     try:
-        if args.kind == "probe":
+        if args.kind == "probe" and args.output_bytes is not None:
+            report = admit_outputs(args.output_bytes, docker_bytes=args.docker_bytes)
+        elif args.kind == "probe":
             report = admit(data_bytes=args.data_bytes, docker_bytes=args.docker_bytes)
         else:
             report = _write(args.output, args.kind, args.size, sys.stdin.buffer, getattr(args, "sha256", None))
