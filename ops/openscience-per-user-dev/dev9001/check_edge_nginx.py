@@ -9,26 +9,30 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from edge import VARIANTS, render
+from edge import LEGACY_HOST, VARIANTS, render
 
 IMAGE = "nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10"
 
 
-def check(monitoring: bool) -> None:
+def check(monitoring: bool, *, http_dev=False) -> None:
     # Always use the local engine, even in a shell configured for a remote host.
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         root = Path(tmp)
-        tls = root / "tls"
-        tls.mkdir()
-        subprocess.run([
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", "/CN=app.dev.test", "-addext", "subjectAltName=DNS:app.dev.test,DNS:agent.dev.test",
-            "-keyout", tls / "key.pem", "-out", tls / "fullchain.pem",
-        ], check=True, stderr=subprocess.PIPE)
+        if http_dev:
+            pair = ("http://" + LEGACY_HOST,)*2
+        else:
+            pair = ("https://app.dev.test:9001", "https://agent.dev.test:9001")
+            tls = root / "tls"
+            tls.mkdir()
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-subj", "/CN=app.dev.test", "-addext", "subjectAltName=DNS:app.dev.test,DNS:agent.dev.test",
+                "-keyout", tls / "key.pem", "-out", tls / "fullchain.pem",
+            ], check=True, stderr=subprocess.PIPE)
         for variant in VARIANTS:
             print(f"nginx -t ({variant})", flush=True)
-            config = render("https://app.dev.test:9001", "https://agent.dev.test:9001", variant, monitoring=monitoring)
+            config = render(*pair, variant, monitoring=monitoring, http_dev=http_dev)
             (root / "nginx.conf").write_text(config, encoding="utf-8")
             subprocess.run([
                 "docker", "--host", "unix:///var/run/docker.sock", "run", "--rm", "--pull=never",
@@ -42,4 +46,6 @@ def check(monitoring: bool) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitoring", action="store_true", help="Also include the read-only monitoring route")
-    check(parser.parse_args().monitoring)
+    parser.add_argument("--http-dev", action="store_true")
+    args = parser.parse_args()
+    check(args.monitoring, http_dev=args.http_dev)

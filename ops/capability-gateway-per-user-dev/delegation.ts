@@ -40,7 +40,9 @@ export class ToolDelegation {
     this.operation = request.headers.get("X-OpenScience-Operation");
     this.argumentsHash = sha(canonical(args));
     const parent = runtime?.parent ?? process.env.OPENSCIENCE_M3_PARENT_ORIGIN ?? "https://app.m2.test:18760";
-    if (!runtime && (new URL(parent).origin !== parent || !/^https:\/\/[a-z0-9.-]+\.test(?::\d+)?$/.test(parent)))
+    const httpFixture = process.env.DEV9001_DISPOSABLE_CI === "1" &&
+      process.env.OPENSCIENCE_DEV9001_HTTP === "1" && parent === "http://114.214.255.154:9001";
+    if (!runtime && !httpFixture && (new URL(parent).origin !== parent || !/^https:\/\/[a-z0-9.-]+\.test(?::\d+)?$/.test(parent)))
       throw Error("Expected an independent HTTPS development parent");
     this.frontendOrigin = parent;
   }

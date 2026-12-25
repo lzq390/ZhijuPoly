@@ -216,3 +216,32 @@ test("runtime gateway is offline, only accepts single Tg and pins both role keys
   process.env.NEXPOLY_DEV9001_RUNTIME = "0"
   assert.equal(gatewayRuntime(),null)
 })
+
+test("only an explicitly configured HTTP router accepts the fixed 9001 host", async t => {
+  const ip = "http://114.214.255.154:9001"
+  const settings = {OPENSCIENCE_DEV9001_PARENT_ORIGIN:ip, OPENSCIENCE_DEV9001_AGENT_ORIGIN:ip}
+  runtimeEnv(t, settings)
+  const {plan} = await fixture(t)
+  const http = {...config,http_dev:true,public_origin:ip,parent_origins:[ip]}
+  await assert.rejects(dev9001Transport(http), /Invalid 9001 runtime/)
+  process.env.OPENSCIENCE_DEV9001_HTTP = "1"
+  await assert.rejects(dev9001Transport({...http,http_dev:false}), /HTTP profile/)
+  const router = await dev9001Transport(http)
+  assert.ok(router.registered(plan.owners.a.user_id))
+  assert.ok(!router.registered(plan.owners.u.user_id))
+  assert.equal(router.assistant.local_queue_owners,20)
+  const host = new URL(ip).host
+  const accepts = changes => router.accepts({headersDistinct:{
+    host:[host],"x-forwarded-host":[host],"x-forwarded-port":["9001"],"x-forwarded-proto":["http"],
+    "x-real-ip":["127.0.0.1"],"x-forwarded-for":["127.0.0.1"],...changes,
+  }})
+  assert.ok(accepts({}))
+  for (const change of [{host:[host,host]},{"x-forwarded-proto":["https"]},{"x-forwarded-port":["9011"]}])
+    assert.ok(!accepts(change))
+  Object.assign(process.env,gateway)
+  assert.equal(gatewayRuntime().parent,ip)
+  for (const value of ["0", "true", "http"]) {
+    process.env.OPENSCIENCE_DEV9001_HTTP = value
+    assert.throws(gatewayRuntime, /profile/)
+  }
+})

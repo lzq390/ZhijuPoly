@@ -37,12 +37,14 @@ export function gatewayRuntime() {
   const enabled = env.NEXPOLY_DEV9001_RUNTIME ?? "0"
   if (enabled === "0") return null
   const parent = env.OPENSCIENCE_DEV9001_PARENT_ORIGIN, agent = env.OPENSCIENCE_DEV9001_AGENT_ORIGIN
-  if (enabled !== "1" || process.getuid() === 0 ||
-      !domain(parent) || parent === agent || domain(agent) !== domain(parent) ||
+  const httpDev = env.OPENSCIENCE_DEV9001_HTTP ?? "0"
+  if (enabled !== "1" || process.getuid() === 0 || !["0","1"].includes(httpDev) ||
+      (httpDev === "1" ? parent !== "http://114.214.255.154:9001" || agent !== parent :
+        !domain(parent) || parent === agent || domain(agent) !== domain(parent)) ||
       /\.(test|invalid|localhost):9001$/.test(parent) ||
       Object.entries(paths).some(([name, path]) => env[name] !== path) ||
       Object.keys(env).some(k => env[k] && /^(DEV9001_|OPENSCIENCE_|M3_|M4_|NEXPOLY_CAPACITY20_)/.test(k) &&
-        !Object.hasOwn(paths, k) && !["OPENSCIENCE_DEV9001_PARENT_ORIGIN","OPENSCIENCE_DEV9001_AGENT_ORIGIN"].includes(k)))
+        !Object.hasOwn(paths, k) && !["OPENSCIENCE_DEV9001_HTTP","OPENSCIENCE_DEV9001_PARENT_ORIGIN","OPENSCIENCE_DEV9001_AGENT_ORIGIN"].includes(k)))
     throw Error("Invalid 9001 gateway profile")
   const interfaces = readFileSync("/proc/net/dev", "utf8").trim().split("\n").slice(2)
   const authority = paths.OPENSCIENCE_M3_AUTH_SOCKET

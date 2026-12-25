@@ -599,7 +599,9 @@ function AppContent() {
   function agentWorkspaceRouteUrl(pathname: string) {
     try {
       const url = new URL(agentWorkspaceUrl());
-      url.pathname = pathname;
+      // The HTTP router owns a subpath. A root navigation must keep the
+      // prewarmed frame bound to that router, including on repeated clicks.
+      url.pathname = import.meta.env.VITE_DEV9001_HTTP === "1" ? "/assistant" + pathname : pathname;
       url.search = "";
       url.hash = "";
       return url.toString();

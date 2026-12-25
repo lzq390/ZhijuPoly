@@ -1,7 +1,9 @@
-// Runs synchronously in the dedicated Agent origin before OpenScience starts.
+// Runs synchronously in the assistant frame before OpenScience starts.
 (() => {
   const key = "np_page";
   const current = new URL(location.href);
+  const prefix = current.origin === "http://114.214.255.154:9001" ? "/assistant" : "";
+  const frameRoot = prefix + "/";
   // The history entry belongs to this document. Never recover a different
   // document's context from a shared cookie or another tab's storage.
   const page = current.searchParams.get(key) || history.state?.npPage;
@@ -19,19 +21,42 @@
     expired = true;
     entry?.controller?.abort();
     document.documentElement.style.visibility = "hidden";
-    if (parentOrigin && parent !== window) {
+    if (parentOrigin && parent !== window && (!prefix || parentOrigin === current.origin)) {
       parent.postMessage({ type: "nexpoly:openscience:expired", page_context: page }, parentOrigin);
     }
     // Replace the document and terminate the old app and its running listeners.
-    location.replace("/_nexpoly/expired");
+    location.replace(prefix + "/_nexpoly/expired");
   }
   document.documentElement.style.visibility = "hidden";
-  if (!page) { expire(); return; }
+  if (!page || (prefix && (parent === window || parentOrigin !== current.origin ||
+      !current.pathname.startsWith(frameRoot) ||
+      document.currentScript?.src !== current.origin + prefix + "/_nexpoly/browser.js"))) {
+    expire();
+    return;
+  }
+  if (prefix && !crypto.randomUUID) {
+    // The pinned SDK uses UUIDs for local comments. getRandomValues is
+    // available on plain HTTP even when the UUID convenience API is absent.
+    crypto.randomUUID = () => {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      return Array.from(bytes, (value, i) =>
+        ([4, 6, 8, 10].includes(i) ? "-" : "") + value.toString(16).padStart(2, "0")).join("");
+    };
+  }
   const initialState = history.state;
   history.replaceState({ ...initialState, npPage: page, npParent: parentOrigin }, "");
   for (const method of ["pushState", "replaceState"]) {
     const original = history[method].bind(history);
-    history[method] = (state, unused, url) => original({ ...state, npPage: page, npParent: parentOrigin }, unused, url);
+    history[method] = (state, unused, url) => {
+      if (prefix && url != null) {
+        const target = new URL(url, location.href);
+        if (target.origin === current.origin && !target.pathname.startsWith(frameRoot)) target.pathname = prefix + target.pathname;
+        url = target.href;
+      }
+      return original({ ...state, npPage: page, npParent: parentOrigin }, unused, url);
+    };
   }
   // The pinned UI stores local recents, drafts and settings in Web Storage.
   // Give every loaded document its own ephemeral store, including old tabs.
@@ -50,16 +75,28 @@
     Object.defineProperty(window, name, { value: privateStorage(), configurable: false });
   }
 
-  function isPrivateUrl(url) {
-    return url.origin === location.origin && /^\/(?:openscience-api|api|knowledge-api)(?:\/|$)/.test(url.pathname);
+  // SDK requests already use the scoped base URL. The folder browser,
+  // history preloader, cleanup page and media previews use root-relative URLs.
+  const privatePath = /^\/(?:openscience-api|api|knowledge-api)(?:\/|$)/;
+  function privateUrl(input) {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (prefix && url.origin === current.origin && privatePath.test(url.pathname)) url.pathname = prefix + url.pathname;
+    return url;
   }
-  const privateUrl = input => new URL(input instanceof Request ? input.url : input, location.href);
+  function isPrivateUrl(url) {
+    return url.origin === current.origin && url.pathname.startsWith(frameRoot) &&
+      privatePath.test(url.pathname.slice(prefix.length));
+  }
   window.fetch = async (input, init) => {
     const url = privateUrl(input);
     if (!isPrivateUrl(url)) return nativeFetch(input, init);
     if (expired) throw new Error("Workspace authorization expired");
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set("X-Nexpoly-Page", page);
+    if (prefix) {
+      if (!(input instanceof Request)) input = url.href;
+      else if (input.url !== url.href) input = new Request(url, input);
+    }
     const response = await nativeFetch(input, { ...init, headers, credentials: "same-origin", cache: "no-store" });
     if (response.status === 401) expire();
     return response;
@@ -72,8 +109,9 @@
   };
   const nativeXhrOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-    nativeXhrOpen.call(this, method, url, ...rest);
-    if (isPrivateUrl(privateUrl(url))) this.setRequestHeader("X-Nexpoly-Page", page);
+    const target = privateUrl(url);
+    nativeXhrOpen.call(this, method, prefix ? target.href : url, ...rest);
+    if (isPrivateUrl(target)) this.setRequestHeader("X-Nexpoly-Page", page);
   };
   // Embedded attachment previews can use native image/media requests rather
   // than fetch. Scope only private API destinations before the request starts.
@@ -117,7 +155,7 @@
     timer = setTimeout(expire, Math.max(0, deadline - performance.now()));
   }
   function acknowledge(nonce, home, validUntil) {
-    if (home && location.pathname !== "/") {
+    if (home && location.pathname !== frameRoot) {
       history.replaceState(history.state, "", "/");
       window.dispatchEvent(new PopStateEvent("popstate", {state: history.state}));
     }
@@ -160,7 +198,7 @@
     const attempt = entry = {nonce,controller,commit,home,startedOnCommit:commit,state:"checking",until:0,monoUntil:0};
     const timeout = setTimeout(() => controller.abort(),3000);
     try {
-      const response = await nativeFetch("/_nexpoly/status", {
+      const response = await nativeFetch(prefix + "/_nexpoly/status", {
         headers:{"X-Nexpoly-Page":page, "X-Nexpoly-Entry-Check":"1"},
         credentials:"same-origin", cache:"no-store", signal:controller.signal,
       });
@@ -184,7 +222,7 @@
     if (expired) return;
     const id = ++counter;
     try {
-      const response = await nativeFetch("/_nexpoly/status", {
+      const response = await nativeFetch(prefix + "/_nexpoly/status", {
         headers: { "X-Nexpoly-Page": page, ...(freshEntry && { "X-Nexpoly-Entry-Check": "1" }) },
         cache: "no-store", credentials: "same-origin",
         signal: AbortSignal.timeout(3000),
@@ -224,7 +262,7 @@
         typeof data.nonce !== "string" || !data.nonce) return;
     if (phasedEntry) {
       if (data.type === "nexpoly:openscience:focus-editor") {
-        if (document.hidden || location.pathname !== "/" || entry?.nonce !== data.nonce || entry.state !== "consumed" ||
+        if (document.hidden || location.pathname !== frameRoot || entry?.nonce !== data.nonce || entry.state !== "consumed" ||
             !entry.home || entry.focusUsed || performance.now() >= entry.monoUntil || Date.now() >= entry.until) return;
         entry.focusUsed = true;
         const editor = document.querySelector('[data-component="prompt-input"][role="textbox"][contenteditable="true"]');

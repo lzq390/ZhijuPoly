@@ -116,6 +116,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
   useEffect(() => {
     let controller = new AbortController();
     const origin = new URL(url).origin;
+    const base = import.meta.env.VITE_DEV9001_HTTP === "1" ? origin + "/assistant/" : origin;
     let handoff = "";
     let context = "";
     let released = false;
@@ -223,7 +224,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
         context = data.page_context;
         cleanupOnly = true;
         clearTimeout(timeout);
-        const target = new URL("/_nexpoly/cleanup", origin);
+        const target = new URL("_nexpoly/cleanup", base);
         target.searchParams.set("np_page", context);
         setCleanupUrl(target.href);
         unavailable.current?.();
@@ -257,7 +258,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
     const release = () => {
       if (!context || released) return;
       released = true;
-      const endpoint = new URL("/_nexpoly/auth/leave", origin).href;
+      const endpoint = new URL("_nexpoly/auth/leave", base).href;
       const body = new URLSearchParams({page_context: context});
       if (navigator.sendBeacon?.(endpoint, body)) return;
       void fetch(endpoint, {method: "POST", credentials: "include", mode: "no-cors", keepalive: true, body}).catch(() => {});
@@ -302,7 +303,7 @@ export function PrivateAgentFrame({ url, homeRequest, takeTicket, iframeRef, ent
       const { browser, data } = await (prepared?.result ?? requestWorkspaceTicket(controller.signal, epoch));
       assertSessionEpoch(epoch);
       if (!active || !frame.current) return;
-      const exchange = new URL("/_nexpoly/auth/exchange", origin);
+      const exchange = new URL("_nexpoly/auth/exchange", base);
       if (data.exchange_url !== exchange.href || !data.ticket || !data.handoff_id) throw new Error("工作区来源验证失败。");
       // Ticket redemption still starts immediately. Only the hidden frame's
       // wait for an authorized, ready workspace uses the supervisor's budget.
