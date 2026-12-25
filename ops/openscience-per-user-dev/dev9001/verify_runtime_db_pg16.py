@@ -172,6 +172,69 @@ def _scope_guards(conn, owner, control):
                 """, (uuid4(), owner, uuid4(), owner, os.urandom(32)))
 
 
+def _prepare_control(conn, owners, control):
+    with _reject(ValueError):
+        runtime_db.install(conn, owners, control, control_login="offline_control")
+    conn.execute("CREATE ROLE offline_control LOGIN NOINHERIT")
+    conn.execute("GRANT USAGE ON SCHEMA governance, polymerization_batch TO offline_control")
+    conn.execute("""GRANT SELECT, UPDATE(drain_enabled, activated_at, updated_at, activated_by, reason, release_sha)
+                    ON governance.deployment_control TO offline_control""")
+    conn.execute("""GRANT SELECT(singleton, available, heartbeat_at)
+                    ON polymerization_batch.worker_status TO offline_control""")
+    conn.execute("GRANT SELECT ON auth.sessions TO offline_control")
+    with _reject(ValueError):
+        runtime_db.install(conn, owners, control, control_login="offline_control")
+    conn.execute("REVOKE SELECT ON auth.sessions FROM offline_control")
+    if conn.execute("SELECT to_regnamespace('openscience_m2')").fetchone() != (None,):
+        raise AssertionError("Invalid control role left a partial extension")
+
+
+def _verify_control(conn, dsn, owners, control):
+    runtime_db.verify_closed(conn, owners, control, control_login="offline_control")
+    with _reject(ValueError):
+        runtime_db.verify_closed(conn, owners, control, control_login="offline_auth")
+    with psycopg.connect(dsn("offline_control"), autocommit=True) as reader:
+        # Keep this aligned with the two ONLY checks in dev9001_host.Host.fence.
+        if reader.execute("""SELECT
+              (SELECT count(*)=1 AND bool_and(environment='dev-9001' AND enabled IS FALSE)
+               FROM ONLY openscience_m2.environments)
+              AND (SELECT count(*)=21 AND count(*) FILTER (WHERE is_control)=1
+                   AND bool_and(environment='dev-9001' AND enabled IS FALSE)
+                   FROM ONLY openscience_m2.workspace_bindings)""").fetchone() != (True,):
+            raise AssertionError("Control login cannot verify closed switches")
+        for query in (
+            "SELECT user_id FROM openscience_m2.workspace_bindings",
+            "SELECT workspace_user_id FROM openscience_m2.workspace_bindings",
+            "SELECT * FROM openscience_m2.handoffs",
+            "SELECT * FROM openscience_m2.dev9001_migrations",
+            "SELECT * FROM openscience_m3.operations",
+            "SELECT * FROM openscience_m4.model_requests",
+            "UPDATE openscience_m2.workspace_bindings SET enabled=false WHERE false",
+            "UPDATE openscience_m2.environments SET enabled=false WHERE false",
+        ):
+            with _reject(psycopg.errors.InsufficientPrivilege):
+                reader.execute(query)
+    # These changes leave M2's schema, table and column ACLs intact.
+    for grant, revoke in (
+        ("GRANT nexpoly_api TO offline_control WITH INHERIT FALSE, SET TRUE",
+         "REVOKE nexpoly_api FROM offline_control"),
+        ("GRANT offline_control TO offline_service", "REVOKE offline_control FROM offline_service"),
+        ("ALTER ROLE offline_control CREATEDB", "ALTER ROLE offline_control NOCREATEDB"),
+        ("GRANT UPDATE(control_key) ON governance.deployment_control TO offline_control",
+         "REVOKE UPDATE(control_key) ON governance.deployment_control FROM offline_control"),
+        ("GRANT SELECT(engine) ON polymerization_batch.worker_status TO offline_control",
+         "REVOKE SELECT(engine) ON polymerization_batch.worker_status FROM offline_control"),
+        ("REVOKE SELECT(heartbeat_at) ON polymerization_batch.worker_status FROM offline_control",
+         "GRANT SELECT(heartbeat_at) ON polymerization_batch.worker_status TO offline_control"),
+    ):
+        conn.execute(grant)
+        with _reject(ValueError):
+            runtime_db.verify_closed(conn, owners, control)
+        conn.execute(revoke)
+        runtime_db.verify_closed(conn, owners, control)
+    print("PASS control login can verify the closed state without roster or switch-write access")
+
+
 def _verify_restore(conn, restore_ledger, owners, control):
     def ledger():
         return conn.execute("SELECT * FROM openscience_m2.dev9001_migrations ORDER BY version").fetchall()
@@ -189,7 +252,7 @@ def _verify_restore(conn, restore_ledger, owners, control):
                       WHERE oid='openscience_m2.dev9001_migrations'::regclass""").fetchone() != (True,):
         raise AssertionError("Recovery committed despite unrelated drift")
     conn.execute("ALTER TABLE openscience_m3.operations FORCE ROW LEVEL SECURITY")
-    runtime_db.restore_ledger_acl(conn, owners, control)
+    runtime_db.restore_ledger_acl(conn, owners, control, control_login="offline_control")
     runtime_db.verify_closed(conn, owners, control)
     if ledger() != original:
         raise AssertionError("Recovery changed the migration ledger")
@@ -383,9 +446,11 @@ def _exercise(dsn, restore_ledger):
         if conn.execute("""SELECT EXISTS(SELECT FROM pg_namespace WHERE starts_with(nspname,'openscience_'))
             OR EXISTS(SELECT FROM pg_trigger WHERE starts_with(tgname,'openscience_'))""").fetchone() != (False,):
             raise AssertionError("Extension transaction did not roll back")
-        runtime_db.install(conn, owners, control)
+        _prepare_control(conn, owners, control)
+        runtime_db.install(conn, owners, control, control_login="offline_control")
         runtime_db.verify_closed(conn, owners, control)
         _verify_restore(conn, restore_ledger, owners, control)
+        _verify_control(conn, dsn, owners, control)
         with _reject(ValueError):
             runtime_db.install(conn, owners, control)
         dev9001_runtime.check_database(profile)
@@ -430,6 +495,9 @@ def _exercise(dsn, restore_ledger):
         from verify_runtime_sessions import verify_sessions
         verify_sessions(dsn, users, profile)
         runtime_db.verify_closed(conn, owners, control)
+        verify_sessions(dsn, users, profile, http_dev=True)
+        runtime_db.verify_closed(conn, owners, control)
+        print("PASS HTTPS and HTTP session binding, M4 fixture tool and ledger, M3 cancellation and revocation")
 
 
 def main():

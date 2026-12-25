@@ -3,6 +3,7 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
+import hmac
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from app import dev9001_config as config
 from app.auth import openscience_delegation_dev as m3, openscience_dev9001 as dev
 from app.auth.context import Identity
+from app.auth.dev9001_origins import HTTP_ORIGIN
 from app.auth.openscience_m4_tools import PREDICT
 from app.auth.service import csrf_token, hash_password
 from app.postgres_pool import close_runtime_pools
@@ -70,7 +72,7 @@ def _offline_provider(*, uds):
 
 
 @contextmanager
-def isolated_transports(local, profile, directory):
+def isolated_transports(local, profile, directory, *, http_dev=False):
     # Keep the real runtime factory, DSN validation, role checks and both
     # direct and pooled psycopg connections. Change only the final transport.
     settings = {key: make_conninfo(host="lab-postgres", user="offline_"+role, dbname="nexpoly_dev")
@@ -90,7 +92,8 @@ def isolated_transports(local, profile, directory):
             raise AssertionError("Unexpected marker")
         return read(directory / path.name, mode, limit)
 
-    env = {**config.REQUIRED, **settings, config.PARENT: profile.parent, config.AGENT: profile.agent,
+    env = {**config.required_settings(http_dev=http_dev), **settings,
+           config.PARENT: profile.parent, config.AGENT: profile.agent,
            "ALLOWED_ORIGINS": profile.parent, "USAGE_ENTITLEMENTS_POLICY_FILE": "/run/dev9001/policy.json"}
     close_runtime_pools()
     with patch.dict(os.environ, env), patch.object(psycopg, "connect", offline), \
@@ -228,7 +231,7 @@ async def _check_cancellations(conn, app, profile, post, issue, body, raw):
 async def _exercise(conn, app, profile, users, password, directory):
     auth = app.state.auth
     portal = app.state.check_dev9001_portal
-    actors, cookies = {}, {}
+    actors, cookies, bindings = {}, {}, {}
     for uid in users:
         username, = conn.execute("SELECT username FROM auth.users WHERE user_id=%s", (uid,)).fetchone()
         session, cookie = auth.login(username, password, "offline")
@@ -236,6 +239,10 @@ async def _exercise(conn, app, profile, users, password, directory):
         _require(actor.user_id == uid and actor.session_id == str(session["session_id"]), "Login identity")
         cookies[uid] = {"Cookie": f"{auth.settings.cookie_name}={cookie}", "Origin": profile.parent,
                         "X-CSRF-Token": csrf_token(cookie), "X-Session-Context": actor.session_id}
+        if profile.parent == HTTP_ORIGIN:
+            bindings[uid] = hmac.digest(cookie.encode(), b"nexpoly/dev9001/http/session/v1", "sha256").hex()
+            cookies[uid].update({"X-Forwarded-Proto": "http", "X-Forwarded-Host": HTTP_ORIGIN.removeprefix("http://"),
+                                 "X-Forwarded-Port": "9001", "X-Real-IP": "192.0.2.12", "X-Forwarded-For": "192.0.2.12"})
     a, b, u, ordinary = users
 
     async def uds(scope, receive, send):
@@ -258,6 +265,11 @@ async def _exercise(conn, app, profile, users, password, directory):
             body = dict(handoff_id=raw["handoff_id"], ticket=raw["ticket"],
                         parent_origin=profile.parent, agent_origin=profile.agent)
             path = "/internal/openscience/tickets/redeem"
+            if bindings:
+                _require(raw["exchange_url"] == HTTP_ORIGIN + "/assistant/_nexpoly/auth/exchange", "HTTP entry")
+                await post(path, body, 403)
+                await post(path, {**body, "http_session_hash": bindings[b if uid == a else a]}, 401)
+                body["http_session_hash"] = bindings[uid]
             grant = await post(path, body)
             _require(grant["workspace_user_id"] == uid and grant["session_id"] == actors[uid].session_id,
                      "Ticket identity")
@@ -362,11 +374,12 @@ async def _exercise(conn, app, profile, users, password, directory):
         await ticket(b, 401)
 
 
-def verify_sessions(dsn, users, profile):
+def verify_sessions(dsn, users, profile, *, http_dev=False):
     local = _targets(dsn)
     profile = replace(profile, router_key=secrets.token_urlsafe(32).encode(),
                       gateway_key=secrets.token_urlsafe(32).encode(), model_key=secrets.token_urlsafe(32).encode(),
-                      parent="https://portal.offline.example.org:9001", agent="https://assistant.offline.example.org:9001")
+                      parent=HTTP_ORIGIN if http_dev else "https://portal.offline.example.org:9001",
+                      agent=HTTP_ORIGIN if http_dev else "https://assistant.offline.example.org:9001")
     pilot = [users[0], users[1], profile.control]
     ordinary, password = str(uuid4()), secrets.token_urlsafe(32)
     test_users = [*pilot, ordinary]
@@ -391,7 +404,7 @@ def verify_sessions(dsn, users, profile):
                              (hash_password(password), test_users))
                 conn.execute("UPDATE billing.accounts SET override_tier='member' WHERE owner_user_id=ANY(%s::uuid[])",
                              (test_users,))
-            with isolated_transports(local, profile, Path(directory)):
+            with isolated_transports(local, profile, Path(directory), http_dev=http_dev):
                 from app.auth.openscience_dev import create_runtime_authority
                 app = create_runtime_authority(profile)
                 asyncio.run(_exercise(conn, app, profile, test_users, password, Path(directory)))

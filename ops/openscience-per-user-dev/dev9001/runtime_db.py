@@ -7,8 +7,10 @@ the environment. Errors roll back the entire extension transaction.
 """
 from hashlib import sha256
 from pathlib import Path
+import re
 from uuid import UUID
 
+from psycopg import sql
 from psycopg.pq import TransactionStatus
 
 import authority_db as reviewed
@@ -85,7 +87,95 @@ def _preflight(conn, roster, create):
         raise ValueError("Expected 21 existing active non-system users with completed login setup")
 
 
-def _check(conn, owners, control, *, create, restore_acl=False):
+def _control_access(conn, login, *, create):
+    """Grant only the switch columns read by dev9001_host.Host.fence, before sealing the ACLs."""
+    if create and login is not None:
+        if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s AND rolcanlogin", (login,)).fetchone():
+            raise ValueError("Missing development control login")
+        role = sql.Identifier(login)
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA openscience_m2 TO {}").format(role))
+        conn.execute(sql.SQL("GRANT SELECT(environment, enabled) ON openscience_m2.environments TO {}").format(role))
+        conn.execute(sql.SQL("GRANT SELECT(environment, enabled, is_control) "
+                             "ON openscience_m2.workspace_bindings TO {}").format(role))
+
+    # Rediscover the grant on verification, including calls made with the old
+    # three-argument API. Role attributes and memberships can drift without
+    # changing any of the catalog ACLs.
+    readers = conn.execute("""
+        SELECT r.rolname FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a
+        JOIN pg_roles r ON r.oid=a.grantee
+        WHERE n.nspname='openscience_m2' AND a.grantee<>n.nspowner
+          AND r.rolname<>'nexpoly_auth' AND a.privilege_type='USAGE'
+    """).fetchall()
+    if login is None and not readers:
+        return
+    if len(readers) != 1 or (login is not None and readers != [(login,)]):
+        raise ValueError("Unexpected development control login")
+    valid = conn.execute("""
+        WITH objects AS (
+            SELECT c.oid, c.relkind
+              FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+             WHERE NOT starts_with(n.nspname,'pg_') AND n.nspname<>'information_schema'
+        )
+        SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
+           AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid)
+           AND NOT EXISTS (SELECT FROM pg_shdepend WHERE refclassid='pg_authid'::regclass
+                           AND refobjid=r.oid AND deptype='o'
+                           AND dbid IN (0, (SELECT oid FROM pg_database WHERE datname=current_database())))
+           AND has_database_privilege(r.oid,current_database(),'CONNECT')
+           AND NOT has_database_privilege(r.oid,current_database(),
+                   'CREATE,CONNECT WITH GRANT OPTION,TEMPORARY WITH GRANT OPTION')
+           AND has_schema_privilege(r.oid,'governance','USAGE')
+           AND has_schema_privilege(r.oid,'polymerization_batch','USAGE')
+           AND NOT EXISTS (
+               SELECT FROM pg_namespace n WHERE NOT starts_with(n.nspname,'pg_')
+                 AND n.nspname<>'information_schema' AND (
+                     has_schema_privilege(r.oid,n.oid,'CREATE,USAGE WITH GRANT OPTION')
+                     OR (n.nspname NOT IN ('public','governance','polymerization_batch','openscience_m2')
+                         AND has_schema_privilege(r.oid,n.oid,'USAGE'))))
+           AND NOT EXISTS (
+               SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                WHERE n.nspname IN ('public','governance','polymerization_batch','openscience_m2')
+                  AND p.prosecdef AND has_function_privilege(r.oid,p.oid,'EXECUTE'))
+           AND NOT EXISTS (
+               SELECT FROM objects o WHERE CASE WHEN relkind='S' THEN
+                   has_sequence_privilege(r.oid,o.oid,'USAGE,SELECT,UPDATE')
+               WHEN relkind IN ('r','p','v','m','f') THEN
+                   has_table_privilege(r.oid,o.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER')
+                   OR has_any_column_privilege(r.oid,o.oid,
+                         'INSERT,REFERENCES,UPDATE WITH GRANT OPTION,SELECT WITH GRANT OPTION')
+                   OR (has_any_column_privilege(r.oid,o.oid,'UPDATE')
+                       AND o.oid<>'governance.deployment_control'::regclass)
+                   OR (has_any_column_privilege(r.oid,o.oid,'SELECT') AND o.oid NOT IN
+                      ('governance.deployment_control'::regclass,'polymerization_batch.worker_status'::regclass,
+                       'openscience_m2.environments'::regclass,'openscience_m2.workspace_bindings'::regclass))
+               ELSE false END)
+           AND has_table_privilege(r.oid,'governance.deployment_control','SELECT')
+           AND ARRAY(SELECT attname::text FROM pg_attribute
+                      WHERE attrelid='governance.deployment_control'::regclass AND attnum>0 AND NOT attisdropped
+                        AND has_column_privilege(r.oid,attrelid,attnum,'UPDATE') ORDER BY attname)
+               = ARRAY['activated_at','activated_by','drain_enabled','reason','release_sha','updated_at']
+           AND ARRAY(SELECT attname::text FROM pg_attribute
+                      WHERE attrelid='polymerization_batch.worker_status'::regclass AND attnum>0 AND NOT attisdropped
+                        AND has_column_privilege(r.oid,attrelid,attnum,'SELECT') ORDER BY attname)
+               = ARRAY['available','heartbeat_at','singleton']
+           AND NOT EXISTS (
+               SELECT FROM pg_attribute WHERE attnum>0 AND NOT attisdropped
+                 AND attrelid IN ('openscience_m2.environments'::regclass,'openscience_m2.workspace_bindings'::regclass)
+                 AND has_column_privilege(r.oid,attrelid,attnum,'SELECT')
+                     <> (attname IN ('environment','enabled','is_control')))
+          FROM pg_roles r WHERE r.rolname=%s
+    """, readers[0]).fetchone()
+    if valid != (True,):
+        raise ValueError("Invalid development control login privileges")
+
+
+def _check(conn, owners, control, *, create, restore_acl=False, control_login=None):
+    if control_login is not None and (not isinstance(control_login, str)
+            or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", control_login)
+            or control_login in {"public", "postgres", "nexpoly_dev", "nexpoly_auth", "nexpoly_api", "nexpoly_service"}
+            or control_login.startswith(("pg_", "m2_"))):
+        raise ValueError("Invalid development control login")
     roster = _roster(owners, control)
     scripts = _scripts()
     if conn.info.transaction_status != TransactionStatus.IDLE:
@@ -102,6 +192,7 @@ def _check(conn, owners, control, *, create, restore_acl=False):
                 SELECT uid,uid=%s::uuid FROM unnest(%s::uuid[]) AS owners(uid)""", (control, roster))
             for body in scripts:
                 conn.execute(body)
+        _control_access(conn, control_login, create=create)
         conn.execute("""LOCK TABLE openscience_m2.dev9001_migrations, openscience_m2.environments,
             openscience_m2.workspace_bindings, openscience_m2.handoffs, openscience_m3.operations,
             openscience_m3.delegations, openscience_m4.model_requests IN SHARE MODE""")
@@ -132,20 +223,20 @@ def _check(conn, owners, control, *, create, restore_acl=False):
             raise ValueError("Expected the original development roster and all switches closed")
 
 
-def install(conn, owners: frozenset[str], control: str) -> None:
+def install(conn, owners: frozenset[str], control: str, *, control_login: str | None = None) -> None:
     """Only accept a fresh standard database. A repeated install is rejected."""
-    _check(conn, owners, control, create=True)
+    _check(conn, owners, control, create=True, control_login=control_login)
 
 
-def verify_closed(conn, owners: frozenset[str], control: str) -> None:
+def verify_closed(conn, owners: frozenset[str], control: str, *, control_login: str | None = None) -> None:
     """Recheck the installed catalog and disabled bindings without modifying them."""
-    _check(conn, owners, control, create=False)
+    _check(conn, owners, control, create=False, control_login=control_login)
 
 
-def restore_ledger_acl(conn, owners: frozenset[str], control: str) -> None:
+def restore_ledger_acl(conn, owners: frozenset[str], control: str, *, control_login: str | None = None) -> None:
     """Only on an independently verified, offline restore, before verify_closed.
 
     Do not edit the recorded fingerprints. Any remaining drift, enabled switch
     or roster mismatch rolls the ACL change back with the transaction.
     """
-    _check(conn, owners, control, create=False, restore_acl=True)
+    _check(conn, owners, control, create=False, restore_acl=True, control_login=control_login)
