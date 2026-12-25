@@ -108,17 +108,19 @@ def private_dir(path):
 
 def flags(role, package, inventory):
     result = dict(package["environment_fragments"][SERVICES[role]])
-    result.update(NVIDIA_VISIBLE_DEVICES="void", CUDA_VISIBLE_DEVICES="")
     if role in (NEW_API, NEW_WORKER):
-        result.update(GPU_BROKER_ENABLED="false", DEPLOYMENT_DRAIN_ENABLED="true",
-                      MONOMER_POLYMERIZATION_BATCH_ENABLED="true",
+        # Preserve the frozen CPU feature set even when image defaults enable
+        # models or submissions. The new stack enforces the dedicated policy
+        # and completely hides NVIDIA devices from both processes.
+        result.update(dict(item.split("=", 1) for item in scope.CPU_APPLICATION),
+                      USAGE_ENTITLEMENTS_ENABLED="true",
                       MONOMER_POLYMERIZATION_BATCH_STORAGE_ROOT=BATCH_DATA)
+    result.update(NVIDIA_VISIBLE_DEVICES="void", CUDA_VISIBLE_DEVICES="")
     if role == NEW_API:
         result["USAGE_ENTITLEMENTS_POLICY_FILE"] = "/run/dev9001/policy.json"
         result["NEXPOLY_DEV9001_STATUS_SOCKET"] = "1"
     if role == NEW_WORKER:
-        result.update(USAGE_METERING_ENABLED="true", USAGE_ENTITLEMENTS_ENABLED="true",
-                      USAGE_ENTITLEMENTS_ALLOW_EXAMPLE="false", USAGE_ENTITLEMENTS_POLICY_FILE="/run/policy.json",
+        result.update(USAGE_ENTITLEMENTS_POLICY_FILE="/run/policy.json",
                       APP_SERVICE_POSTGRES_DSN=f"host=lab-postgres dbname=nexpoly_dev user={inventory['worker_login']} port=5432",
                       PGPASSFILE="/run/worker.pgpass")
     return result
@@ -186,9 +188,10 @@ def check_candidate(row, role, inventory, package, directory):
     mounts = {}
     if edge:
         mounts = {"/run/dev9001": (directory / role, False),
-                  "/run/dev9001/tls": (directory / "tls", False),
                   "/srv/dev9001/www": (directory / "web", False),
                   "/etc/nginx/nginx.conf": (directory / (role + ".conf"), False)}
+        if not r.http_mode(package["release"]):
+            mounts["/run/dev9001/tls"] = (directory / "tls", False)
     else:
         mounts[BATCH_DATA] = (Path(inventory["dev_root"]) / ".runtime/state/monomer-polymerization-batch", True)
         if role == NEW_WORKER:
@@ -248,7 +251,7 @@ def check_live_source(root, baseline):
     require(source == expected, "Legacy source changed")
 
 
-def request(path, host, *, uds, forward=True, peer_pid=None):
+def request(path, host, *, uds, forward=True, peer_pid=None, http_dev=False):
     conn = http.client.HTTPConnection(host, timeout=5)
     try:
         conn.sock = socket.socket(socket.AF_UNIX)
@@ -260,13 +263,35 @@ def request(path, host, *, uds, forward=True, peer_pid=None):
             require(pid == peer_pid and uid == os.getuid(), "Wrong UDS process")
         headers = {"Host": host}
         if forward:
-            headers["X-Forwarded-Proto"] = "https"
+            headers.update({"X-Forwarded-Proto": "http" if http_dev else "https",
+                            "X-Forwarded-Host": host, "X-Forwarded-Port": "9001"})
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
         require(response.status == 200, "Local probe failed")
         return json.loads(response.read(65537), object_pairs_hook=r.unique)
     finally:
         conn.close()
+
+
+def http_probe(root, release, role):
+    # Check only the closed / rollback edge through the loopback interface.
+    r.origins(release["parent"], release["agent"], http_dev=True)
+    for path, status in (("/index.html", 200), ("/health", 200), (r.edge.TICKET, 404),
+                         ("/internal/deployment/status", 404), ("/assistant/", 404)):
+        conn = http.client.HTTPConnection("127.0.0.1", 9001, timeout=8)
+        try:
+            conn.request("POST" if path == r.edge.TICKET else "GET", path,
+                         headers={"Host": r.edge.LEGACY_HOST, "Connection": "close"})
+            with conn.getresponse() as res:
+                require(res.status == status and res.getheader("Location") is None
+                        and res.getheader("Set-Cookie") is None, "Unexpected HTTP edge result")
+                if path == "/index.html":
+                    require(res.read(1048577) == (root / "web" / role / "index.html").read_bytes(),
+                            "Unexpected HTTP portal")
+                if path == "/health":
+                    require(json.loads(res.read(65536)) == {"status": "ok"}, "Unexpected HTTP backend")
+        finally:
+            conn.close()
 
 
 def tls_probe(root, release, role):
@@ -307,17 +332,18 @@ class Host:
         self.base = inventory["scope"]
         self.dev = Path(inventory["dev_root"])
         self.ids = {**inventory["candidates"], **package["old"]["targets"]}
+        self.http_dev = r.http_mode(self.release)
         self.host = urlsplit(self.release["parent"]).netloc
         self.backend = self.base["targets"][scope.API]
         self.bridge = rollback_bridge.contract(
             self.release["parent"], self.release["agent"], self.backend["id"], self.backend["image"],
-            self.base["revision"], directory / BACK / "platform.sock")
+            self.base["revision"], directory / BACK / "platform.sock", http_dev=self.http_dev)
         self.unit = "nexpoly-dev9001-rollback-" + scope.digest(self.bridge)[:20] + ".service"
 
     def preflight(self, first):
         r.disk._require_operator()
         check_live_source(self.dev, self.base)
-        for name in ("", BACK, CLOSED, "control", "inputs", "tls"):
+        for name in ("", BACK, CLOSED, "control", "inputs") + (() if self.http_dev else ("tls",)):
             private_dir(self.root / name)
         release = self.release
         require(r.web.source_revision() == release["revision"]
@@ -327,7 +353,7 @@ class Host:
         keys = [r.runtime._private(self.root / "inputs" / name, 257).removesuffix(b"\n") for name in API_INPUTS[2:]]
         require(len(set(keys)) == 3 and all(re.fullmatch(rb"[a-zA-Z0-9_-]{32,256}", k) for k in keys),
                 "Invalid API keys")
-        for name in ("inputs/worker.pgpass", "tls/fullchain.pem", "tls/key.pem"):
+        for name in ("inputs/worker.pgpass",) + (() if self.http_dev else ("tls/fullchain.pem", "tls/key.pem")):
             require(r.runtime._private(self.root / name, 65536), "Missing input")
         require(len(os.fsencode(self.root / "control/status.sock")) <= 107, "Control socket path too long")
         if first:
@@ -338,15 +364,17 @@ class Host:
             require(self.package == r.assemble(release, self.dev, self.root / "web", plan, policy),
                     "Release does not match staged package")
         else:
-            r.origins(release["parent"], release["agent"])
+            r.origins(release["parent"], release["agent"], http_dev=self.http_dev)
             r.read(plan, release["plan_sha256"])
             r.read(policy, release["policy_file_sha256"])
             r.image_ids(release["images"], release["revision"], release["tree"])
-            r.web.verify(self.root / "web", release["parent"], release["agent"], release["web_sha256"])
-        r.read(self.root / "ca.pem", self.inventory["ca_sha256"])
+            r.web.verify(self.root / "web", release["parent"], release["agent"], release["web_sha256"],
+                         http_dev=self.http_dev)
+        if not self.http_dev:
+            r.read(self.root / "ca.pem", self.inventory["ca_sha256"])
         for name in (CLOSED, BACK):
             conf = r.runtime._private(self.root / (name + ".conf"), 65536)
-            require(conf.decode() == r.edge.render(release["parent"], release["agent"], name),
+            require(conf.decode() == r.edge.render(release["parent"], release["agent"], name, http_dev=self.http_dev),
                     "Changed Nginx config")
         # The database login is deliberately separate from all application containers.
         with self.connection() as conn:
@@ -511,6 +539,8 @@ class Host:
         argv = [sys.executable, "-IB", str(BRIDGE), "--parent", self.release["parent"],
                 "--agent", self.release["agent"], "--api-id", self.backend["id"], "--image-id",
                 self.backend["image"], "--revision", self.base["revision"], "--socket", str(path)]
+        if self.http_dev:
+            argv.append("--http-dev")
         if start and not os.path.lexists(path):
             command("/usr/bin/systemd-run", "--user", "--collect", "--quiet", "--unit=" + self.unit,
                     "--service-type=exec", "--property=UMask=0077", "--property=NoNewPrivileges=yes",
@@ -525,11 +555,11 @@ class Host:
                 and command("/usr/bin/systemctl", "--user", "is-active", self.unit) == "active"
                 and stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid()
                 and stat.S_IMODE(info.st_mode) == 0o600
-                and request("/health", self.host, uds=path, peer_pid=pid) == {"status": "ok"}, "Unverified bridge")
+                and request("/health", self.host, uds=path, peer_pid=pid, http_dev=self.http_dev) == {"status": "ok"}, "Unverified bridge")
 
     def smoke(self, role):
         if role == BACK:
             self.bridge_up()
-        tls_probe(self.root, self.release, role)
+        (http_probe if self.http_dev else tls_probe)(self.root, self.release, role)
         worker = scope.BATCH if role == BACK else NEW_WORKER
         self.worker_ready(worker)

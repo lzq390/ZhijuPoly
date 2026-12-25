@@ -1,4 +1,4 @@
-// Verify the delivered portal bundles in Chromium. HTTPS origins are simulated:
+// Verify the delivered portal bundles in Chromium. Origins are simulated:
 // the browser is offline and no request is ever forwarded to a running service.
 import assert from 'node:assert/strict';
 import { realpath } from 'node:fs/promises';
@@ -7,22 +7,27 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
 const { values } = parseArgs({ options: {
-  root: { type: 'string' }, parent: { type: 'string' }, agent: { type: 'string' }
+  root: { type: 'string' }, parent: { type: 'string' }, agent: { type: 'string' },
+  'http-dev': { type: 'boolean', default: false }
 } });
 assert.ok(values.root && values.parent && values.agent, 'Specify --root <dir> --parent <origin> --agent <origin>');
 const root = await realpath(values.root);
 const { parent, agent } = values;
+const httpDev = values['http-dev'];
+const agentRoot = httpDev ? '/assistant/' : '/';
 for (const value of [parent, agent]) {
   const url = new URL(value);
-  assert.ok(value === url.origin && url.protocol === 'https:' && url.port === '9001', 'Expected a 9001 HTTPS origin');
+  assert.ok(value === url.origin && url.port === '9001', 'Expected a 9001 origin');
+  assert.equal(url.protocol, httpDev ? 'http:' : 'https:');
+  if (httpDev) assert.match(url.hostname, /^\d+\.\d+\.\d+\.\d+$/);
 }
-assert.notEqual(parent, agent);
+assert.equal(parent === agent, httpDev);
 
 const session = { authenticated: true, account_type: 'member',
   user: { id: 'fixture-user', username: 'fixture-member', must_change_password: false },
   session_id: 'fixture-login', csrf_token: 'fixture-csrf' };
 const guest = { authenticated: false, user: null, session_id: null, csrf_token: null, capabilities: {} };
-const ticket = { ticket: 'fixture-ticket', handoff_id: 'fixture-handoff', exchange_url: agent + '/_nexpoly/auth/exchange' };
+const ticket = { ticket: 'fixture-ticket', handoff_id: 'fixture-handoff', exchange_url: agent + agentRoot + '_nexpoly/auth/exchange' };
 const ready = { type: 'nexpoly:openscience:ready', handoff_id: ticket.handoff_id, page_context: 'fixture-page' };
 
 // Simulate only the child document's login handshake. The portal must issue
@@ -64,9 +69,9 @@ async function verify(browser, variant, enrolled) {
     const { origin, pathname, port, searchParams } = new URL(req.url());
     try {
       assert.notEqual(port, '9011', 'Attempted to use the shared workspace');
-      if (origin === agent) {
+      if (origin === agent && pathname.startsWith(agentRoot)) {
         assert.ok(expected && loggedIn, 'Assistant requested without a permitted login');
-        if (pathname === '/_nexpoly/auth/exchange') {
+        if (pathname === agentRoot + '_nexpoly/auth/exchange') {
           const body = new URLSearchParams(req.postData());
           assert.equal(req.method(), 'POST');
           assert.equal(body.get('ticket'), ticket.ticket);
@@ -76,7 +81,7 @@ async function verify(browser, variant, enrolled) {
           return await route.fulfill({ contentType: 'text/html',
             body: `<script>parent.postMessage(${JSON.stringify(ready)}, ${JSON.stringify(parent)})</script>` });
         }
-        assert.equal(pathname, '/');
+        assert.equal(pathname, agentRoot);
         assert.equal(searchParams.get('np_page'), ready.page_context);
         assert.equal(++frames, 1);
         return await route.fulfill({ contentType: 'text/html', body: workspace });
@@ -116,6 +121,7 @@ async function verify(browser, variant, enrolled) {
   try {
     // A non-assistant page distinguishes login preload from opening the workspace.
     await page.goto(parent + '/research-tools');
+    if (httpDev) assert.equal(await page.evaluate(() => window.isSecureContext), false);
     const sidebar = page.locator('.np-sidebar-desktop');
     await sidebar.getByRole('button', { name: '游客账号菜单', exact: true }).click();
     await page.getByRole('menuitem', { name: '登录', exact: true }).click();
@@ -129,6 +135,11 @@ async function verify(browser, variant, enrolled) {
     assert.equal(new URL(page.url()).pathname, '/research-tools');
     if (expected) {
       await page.frameLocator('iframe').locator('html[data-login-prepared="true"]').waitFor({ state: 'attached' });
+      await page.evaluate(() => document.addEventListener('nexpoly:workspace-entry-authorized',
+        () => document.documentElement.dataset.workspaceEntered = 'yes', { once: true }));
+      await sidebar.getByRole('button', { name: '智能助手', exact: true }).click();
+      await page.locator('html[data-workspace-entered=yes]').waitFor({ state: 'attached' });
+      assert.equal(await page.locator('iframe').count(), 1);
     } else {
       assert.equal(await page.locator('iframe').count(), 0);
       await page.goto(parent + '/');

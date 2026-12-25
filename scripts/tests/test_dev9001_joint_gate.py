@@ -152,6 +152,8 @@ def test_all_nine_order_and_independent_runs(monkeypatch):
     ("PASS Nine", '"held": 0', '"held": 1'),
     ("PASS Nine", '"usage_events": 1680', '"usage_events": 1681'),
     ("PASS Assistant", '"provider_matched": 320', '"provider_matched": 319'),
+    ("PASS Assistant", '"foreground_streams": 100', '"foreground_streams": 99'),
+    ("M4 provider prefill", "prefill 320", "prefill 319"),
     ("PASS initial residents", "released", "missing"),
     ("PASS removed", "temporary databases", "temporary"),
     ("20 login ms", "failures []", "failures [1]"),

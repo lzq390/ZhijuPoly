@@ -1,6 +1,7 @@
 // P05 runs three rounds of three 20-member waves, using the same frozen serial
 // reference as nine.py. The caller transfers the private receipts to PG.
 import assert from 'node:assert/strict'
+import {portal} from './origins.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {lstatSync,readFileSync,readdirSync} from 'node:fs'
 
@@ -60,9 +61,9 @@ export function nineInput(index,wave) {
 
 // The login credential and CSRF value never leave the originating page.
 // Prepare all twenty bodies and authorization checks before a single release.
-export async function prepareNine({owner,loginId,handoffId,key,input,network}) {
+export async function prepareNine({owner,loginId,handoffId,key,input,network,portal='https://app.dev.test:9001'}) {
   if (network) performance.setResourceTimingBufferSize(4096)
-  const active = () => location.origin === 'https://app.dev.test:9001' &&
+  const active = () => location.origin === portal &&
     window.abEvents?.handoffId === handoffId && !window.abEvents.expired && !window.abEvents.failed
   if (!active()) throw Error('Inactive handoff')
   const init = {credentials:'same-origin',redirect:'error',cache:'no-store'}
@@ -218,7 +219,7 @@ export function portalPlan(accounts,network=false) {
     const rows = accounts.map((account,index) => ({account,index,wave,key:randomUUID()}))
     assert.ok(await collect(rows,'prepare',async row => {
       const {page,owner,loginId,handoffId} = row.account
-      row.handle = await page.evaluateHandle(prepareNine,{network,owner,loginId,handoffId,key:row.key,input:nineInput(row.index,wave)})
+      row.handle = await page.evaluateHandle(prepareNine,{portal,network,owner,loginId,handoffId,key:row.key,input:nineInput(row.index,wave)})
     }))
     return rows
   }

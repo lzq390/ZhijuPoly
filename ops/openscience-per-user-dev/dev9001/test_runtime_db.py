@@ -80,3 +80,29 @@ def test_cannot_nest_a_partial_install():
     with pytest.raises(ValueError, match="idle"):
         db.install(conn, frozenset(str(uuid4()) for _ in range(20)), str(uuid4()))
     conn.transaction.assert_not_called()
+
+
+@pytest.mark.parametrize("login", [
+    "", False, 1, "public", "postgres", "nexpoly_auth", "nexpoly_service", "nexpoly_api", "nexpoly_dev",
+    "m2_admin", "pg_read_all_data", "control ", "Someone", "operator;reset role", "a" * 64,
+])
+def test_reject_invalid_control_login_before_any_statement(login):
+    conn = Mock()
+    owners, control = frozenset(str(uuid4()) for _ in range(20)), str(uuid4())
+    for operation in (db.install, db.verify_closed, db.restore_ledger_acl):
+        with pytest.raises(ValueError, match="control login"):
+            operation(conn, owners, control, control_login=login)
+    conn.transaction.assert_not_called()
+    conn.execute.assert_not_called()
+
+
+def test_control_reader_is_optional_and_cannot_be_ambiguous():
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = []
+    db._control_access(conn, None, create=True)
+    conn.execute.assert_called_once()
+    with pytest.raises(ValueError, match="control login"):
+        db._control_access(conn, "control_login", create=False)
+    conn.execute.return_value.fetchall.return_value = [("first",), ("second",)]
+    with pytest.raises(ValueError, match="control login"):
+        db._control_access(conn, None, create=False)

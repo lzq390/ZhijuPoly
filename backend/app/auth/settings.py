@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .acceptance import IsolatedAcceptancePolicy, OWNERS, ORIGIN, LAB_DATABASES
+from .dev9001_origins import HTTP_COOKIE, HTTP_ORIGIN, http_enabled
 
 
 ISOLATED_AB_COOKIE_NAME = "nexpoly_dev_isolated_ab_session"
@@ -94,8 +95,18 @@ class AuthSettings:
     isolated_acceptance_policy: IsolatedAcceptancePolicy | None = None
     acceptance_lab_dsns: tuple[str, str] | None = field(default=None, repr=False)
     production_http_enabled: bool = False
+    dev9001_http: bool = False
 
     def __post_init__(self):
+        if type(self.dev9001_http) is not bool or (self.cookie_name == HTTP_COOKIE) != self.dev9001_http:
+            raise ValueError("The 9001 HTTP cookie requires the dedicated development profile")
+        if self.dev9001_http and (
+            self.runtime_environment != "dev" or self.cookie_secure is not False
+            or self.allowed_origins != (HTTP_ORIGIN,) or self.production_http_enabled
+            or self.isolated_ab_session_policy is not None or self.isolated_acceptance_policy is not None
+            or self.acceptance_lab_dsns is not None
+        ):
+            raise ValueError("The 9001 HTTP profile requires its exact development origin and cookie")
         if type(self.production_http_enabled) is not bool:
             raise ValueError("Production HTTP authentication requires an explicit boolean opt-in")
         if self.production_http_enabled and (
@@ -138,6 +149,7 @@ class AuthSettings:
         """Permit forwarded HTTP entries only for the ordinary development runtime."""
         return (
             self.runtime_environment == "dev" and self.cookie_secure is False
+            and not self.dev9001_http
             and self.cookie_name.startswith("nexpoly_dev_")
             and self.isolated_ab_session_policy is None
             and self.isolated_acceptance_policy is None
@@ -180,6 +192,15 @@ class AuthSettings:
         if policy is not None and os.getenv("FORWARDED_ALLOW_IPS") != "":
             raise ValueError("Isolated A/B sessions require explicitly disabled proxy-header trust")
         dev_http_origins = frozenset(value.strip() for value in os.getenv("AUTH_DEV_HTTP_ORIGINS", "").split(",") if value.strip())
+        http_dev = http_enabled(os.environ)
+        if http_dev and (
+            os.getenv("OPENSCIENCE_M2_ENVIRONMENT") != "dev-9001"
+            or os.getenv("OPENSCIENCE_DEV9001_PARENT_ORIGIN") != HTTP_ORIGIN
+            or os.getenv("OPENSCIENCE_DEV9001_AGENT_ORIGIN") != HTTP_ORIGIN
+            or os.getenv("AUTH_COOKIE_SECURE") != "false" or os.getenv("FORWARDED_ALLOW_IPS")
+            or os.getenv("AUTH_DEV_HTTP_ORIGINS")
+        ):
+            raise ValueError("Expected only the dedicated 9001 HTTP entry")
         if production_http_enabled and dev_http_origins:
             raise ValueError("Production HTTP authentication cannot use development HTTP origins")
         if dev_http_origins:
@@ -197,6 +218,7 @@ class AuthSettings:
                     raise ValueError("Development HTTP origins must be exact allowed HTTP origins on port 9001")
         if not secure and any(urlsplit(origin).hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}
                               and origin not in dev_http_origins
+                              and not (http_dev and origin == HTTP_ORIGIN)
                               and not (production_http_enabled and origin == PRODUCTION_HTTP_ORIGIN)
                               and (policy is None or origin != policy.origin) for origin in origins):
             raise ValueError("Non-Secure authentication cookies are restricted to loopback development origins")
@@ -213,4 +235,5 @@ class AuthSettings:
             isolated_acceptance_policy=acceptance,
             acceptance_lab_dsns=lab_dsns,
             production_http_enabled=production_http_enabled,
+            dev9001_http=http_dev,
         )

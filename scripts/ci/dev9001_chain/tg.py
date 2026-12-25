@@ -384,6 +384,16 @@ def install_tg(portal, *, mixed_portal=None):
     require(policy_sha256(installed) == policy_sha256(state.entitlement_policy), "Policy mismatch")
     state.usage_collector = UsageCollector(settings.application_dsn, settings=settings)
     require(state.usage_collector.enabled, "Metering required")
+    if (TWENTY and not ASSISTANT and
+            os.getenv("DEV9001_CHAIN_HTTP") == os.getenv("DEV9001_CHAIN_POOLED") == "1"):
+        from anyio import CapacityLimiter
+        from app.dev9001_config import REQUIRED
+
+        require(state.usage_collector._parallel_rf and all(
+            os.environ.get(k) == v for k, v in REQUIRED.items() if k.startswith("RF_PREDICTION_")
+        ), "HTTP portal RF configuration differs from the candidate")
+        state.login_limiter = CapacityLimiter(8)
+        print("RF HTTP portal settings verified, parallel metering, login concurrency 8", flush=True)
     configure_task_control(state.auth.authorize_memory_start)
 
     dependencies = {"scikit-learn": "1.8.0", "rdkit": "2023.9.1", "numpy": "1.26.4",
@@ -478,23 +488,35 @@ def stop_tg():
 
 
 def assistant_turns(proof, owners):
-    require(set(proof) == {"members", "retained", "running_cancelled", "cancelled", "revoked"}
-            and len(proof["members"]) == COUNT and len(proof["retained"]) == (2 if TWENTY else 1),
+    require(isinstance(proof, dict)
+            and set(proof) == {"members", "retained", "running_cancelled", "cancelled", "revoked"}
+            and isinstance(proof["members"], list) and len(proof["members"]) == COUNT
+            and isinstance(proof["retained"], list) and len(proof["retained"]) == (2 if TWENTY else 1),
             "Unexpected assistant receipt")
-    sessions = {}
+    recall = os.getenv("DEV9001_CHAIN_HTTP") == "1"
+    fields = {"session", "turn", "call", "tg_sha256", "chat_session", "chat_turn"}
+    if recall:
+        fields.update(("recall_session", "recall_turns"))
+    sessions, recorded = {}, set()
 
     def record(user, data, kind):
         session, turn = data["session"], data["turn"]
-        require(re.fullmatch(r"ses_[\w-]{1,120}", session, re.ASCII)
-                and re.fullmatch(r"msg_[\w-]{1,120}", turn, re.ASCII)
+        turns = turn if kind == "recall" else [turn]
+        require(isinstance(session, str) and re.fullmatch(r"ses_[\w-]{1,120}", session, re.ASCII)
                 and session not in sessions, "Duplicate or invalid assistant session")
-        sessions[session] = (user, turn, kind)
+        require(isinstance(turns, list) and len(turns) == (3 if kind == "recall" else 1)
+                and all(isinstance(t, str) and re.fullmatch(r"msg_[\w-]{1,120}", t, re.ASCII) for t in turns)
+                and len(set(turns)) == len(turns) and (not recall or recorded.isdisjoint(turns)),
+                "Duplicate or invalid assistant turn")
+        recorded.update(turns)
+        sessions[session] = (user, tuple(turns) if kind == "recall" else turn, kind)
 
     for owner, data in zip(owners[:COUNT], proof["members"], strict=True):
-        require(set(data) == {"session", "turn", "call", "tg_sha256", "chat_session", "chat_turn"},
-                "Unexpected assistant member receipt")
+        require(isinstance(data, dict) and set(data) == fields, "Unexpected assistant member receipt")
         record(owner, data, "prediction")
         record(owner, dict(session=data["chat_session"], turn=data["chat_turn"]), "chat")
+        if recall:
+            record(owner, dict(session=data["recall_session"], turn=data["recall_turns"]), "recall")
     for index, data in enumerate(proof["retained"], 1):
         record(owners[index], data, "retained")
     record(owners[0], proof["cancelled"], "cancelled")
@@ -529,6 +551,7 @@ def verify_assistant(conn, owners, proof):
               JOIN openscience_m3.delegations d USING(operation_id)
               JOIN usage_entitlements.operations q ON q.owner_user_id=o.owner_id AND q.operation_id=d.usage_operation_id
              WHERE o.owner_id=%s AND h.owner_id=o.owner_id AND h.redeemed_at IS NOT NULL
+               AND o.environment='dev-9001' AND o.workspace_user_id=o.owner_id::text
                AND h.revoked_at IS NOT NULL AND o.tool='predict_polymer_properties'
                AND d.audience='nexpoly-native' AND d.used_at IS NOT NULL AND d.response_status=200
                AND q.key_hash=encode(sha256(convert_to('openscience-'||o.operation_id::text,'UTF8')),'hex')
@@ -542,28 +565,43 @@ def verify_assistant(conn, owners, proof):
                 and hashlib.sha256(f"{value:.6f}".encode()).hexdigest() == data["tg_sha256"],
                 "Browser and native prediction differ")
         actors[owner] = (record[0], hashlib.sha256(record[1].encode()).hexdigest())
+    if os.getenv("DEV9001_CHAIN_HTTP") == "1":
+        require(len({login for login, _ in actors.values()}) == len({gen for _, gen in actors.values()}) == COUNT,
+                "Shared assistant login or workspace generation")
     print("M3 verified", COUNT, "owner-bound delegated predictions and settlements")
     rows = conn.execute("""
         SELECT request_id,owner_id,login_id,workspace_generation_fingerprint,workspace_session,
-               turn_id,state,input_tokens,output_tokens,max_output FROM openscience_m4.model_requests
+               turn_id,state,input_tokens,output_tokens,max_output,workspace_user_id,environment
+          FROM openscience_m4.model_requests ORDER BY created_at,request_id
     """).fetchall()
+    require(all(row[10:] == (str(row[1]), "dev-9001") for row in rows), "Unexpected model workspace")
     with closing(sqlite3.connect("file:/m4receipts/receipts.sqlite?mode=ro", uri=True)) as db:
-        receipts = {UUID(key): (n, m) for key, n, m in db.execute(
-            "SELECT request_id,input_tokens,output_tokens FROM receipts")}
-    report, candidates = verify_model_rows(rows, receipts, sessions, actors)
+        receipts = {}
+        for key, n, m in db.execute("SELECT request_id,input_tokens,output_tokens FROM receipts"):
+            request = UUID(key)
+            require(request not in receipts, "Duplicate provider receipt")
+            receipts[request] = (n, m)
+    report, candidates = verify_model_rows([row[:10] for row in rows], receipts, sessions, actors)
     return dict(owners=COUNT, predictions=COUNT, queued_cancelled=1, queued_revoked=1, **report), candidates
 
 
 def verify_model_rows(rows, receipts, sessions, actors):
     actual, seen, candidates = {}, set(), []
+    recall = {}
     for key, owner, login, generation, session, turn, state, inputs, outputs, maximum in rows:
         require(session in sessions and actors.get(owner) == (login, generation), "Unknown model actor")
         expected, original, kind = sessions[session]
-        require(owner == expected and original == turn and kind not in ("cancelled", "revoked"),
+        require(owner == expected and kind not in ("cancelled", "revoked")
+                and (turn in original if kind == "recall" else original == turn),
                 "Model work issued for a different owner or a blocked request")
         require(state == "actual" and inputs > 0 and 0 <= outputs <= maximum, "Unsettled local inference")
         actual[key] = (inputs, outputs)
         seen.add(session)
+        if kind == "recall":
+            # Titles and summaries can finish after the next foreground turn.
+            # Compare the first reservation of each turn in PG creation order.
+            turns = recall.setdefault(session, {})
+            turns[turn] = turns.get(turn, 0) + outputs
         if kind == "running_cancelled" and outputs < maximum:
             # Short responses can also be EOS. The runner separately checks the
             # provider's cancellation and EOS flags for these request hashes.
@@ -571,7 +609,12 @@ def verify_model_rows(rows, receipts, sessions, actors):
     require(actual == receipts and len(actual) == len(rows), "Provider and PG receipts differ")
     require(seen == {s for s, (_, _, kind) in sessions.items() if kind not in ("cancelled", "revoked")},
             "Missing foreground model receipt")
+    extra = {}
+    if os.getenv("DEV9001_CHAIN_HTTP") == "1":
+        require(len(recall) == COUNT and all(len(turns) == 3 and tuple(turns) == sessions[session][1]
+                and all(turns.values()) for session, turns in recall.items()), "Missing or unordered recall turn")
+        extra["recall_turns"] = sum(map(len, recall.values()))
     require(candidates, "Missing interrupted foreground candidate")
     return dict(model_requests=len(rows), provider_matched=len(receipts),
                 input_tokens=sum(pair[0] for pair in actual.values()),
-                output_tokens=sum(pair[1] for pair in actual.values())), sorted(candidates)
+                output_tokens=sum(pair[1] for pair in actual.values()), **extra), sorted(candidates)

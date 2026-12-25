@@ -99,7 +99,7 @@ export function plainAnswerFormat(text) {
 
 // Serialized by Playwright into the user's selected, newly created conversation.
 export function observeModelAnswer(target) {
-  const {session, readablePattern} = typeof target === "string" ? {session: target} : target;
+  const {session, readablePattern, prefix = ""} = typeof target === "string" ? {session: target} : target;
   const readable = new RegExp(readablePattern ?? /\bwhite\b/.source, "i");
   const final = '[data-slot="session-turn-markdown"]';
   const live = '[data-slot="session-turn-streaming-answer"]';
@@ -111,7 +111,7 @@ export function observeModelAnswer(target) {
     pre_final_step_panel_mounted: false, visible_step_text: false, visible_final_text: false, visible_streaming_text: false};
   const seen = window.__npLocalModelObservation = {armed: false, first: null, readable: null, turns: new Map(), presentation};
   const inspect = () => {
-    if (!seen.armed || document.visibilityState !== "visible" || location.pathname !== "/chat/" + session) return;
+    if (!seen.armed || document.visibilityState !== "visible" || location.pathname !== prefix + "/chat/" + session) return;
     for (const button of document.querySelectorAll(toggle)) {
       const group = button.closest("[data-message-id]");
       if (!group || group.querySelector(final)?.innerText.trim()) continue;

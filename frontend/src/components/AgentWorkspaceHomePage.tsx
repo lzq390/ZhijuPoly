@@ -90,6 +90,7 @@ function GuestConversation({ draft, setDraft }: { draft: string; setDraft: (valu
 
 export function agentWorkspaceUrl() {
   if (privateWorkspaceEnabled()) {
+    if (import.meta.env.VITE_DEV9001_HTTP === "1") return window.location.origin + "/assistant/";
     const configured = resolveAgentWorkspaceUrl(import.meta.env.VITE_OPENSCIENCE_ROUTER_URL ?? "");
     if (!configured) return "";
     const router = new URL(configured);
@@ -178,7 +179,8 @@ function IdentityWorkspace({
   const workspaceUrl = resolveAgentWorkspaceUrl(src);
   const configuredRouter = privateMode ? agentWorkspaceUrl() : "";
   const trustedRouter = Boolean(workspaceUrl && configuredRouter &&
-    new URL(workspaceUrl).origin === new URL(configuredRouter).origin);
+    (import.meta.env.VITE_DEV9001_HTTP === "1" ? workspaceUrl === configuredRouter :
+      new URL(workspaceUrl).origin === new URL(configuredRouter).origin));
 
   return (
     <div className="np-member-conversation">

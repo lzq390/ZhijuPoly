@@ -166,6 +166,25 @@ def audit_pools():
         assert values["requests_num"] > 0 and not (values["requests_errors"] or values["requests_waiting"])
 
 
+def place_api(portal):
+    if os.environ.get("DEV9001_CHAIN_COMPACT_API") == "1":
+        # RF processes are already running on the full eight cores.
+        # Keep this single-interpreter API loop and the I/O
+        # threads it starts on one shared CPU. Short blocking PG
+        # calls otherwise repeatedly hand off the GIL across
+        # cores. The PG server and RF pool keep all eight CPUs.
+        available = sorted(os.sched_getaffinity(0))
+        assert len(available) == 8
+        # Keep the real hash parameters and eight-slot limiter.
+        # The hash threads compete with PG and RF inside the
+        # same eight-CPU cgroup, away from the event loop.
+        portal.state.auth.login_verify_cpus = frozenset(available[1:])
+        print("RF login verification cores", available[1:], flush=True)
+        os.sched_setaffinity(0, available[:1])
+        assert os.sched_getaffinity(0) == set(available[:1])
+        print("RF API loop cores", available[:1], flush=True)
+
+
 async def serve():
     """No inherited administrator connection, boot credentials or root privileges."""
     from app.auth.openscience_dev import create_app
@@ -215,22 +234,7 @@ async def serve():
                 from mixed_audit import Monitor
                 assert ASSISTANT and TWENTY and pooled
                 install_tg(authority, mixed_portal=portal)
-                if os.environ.get("DEV9001_CHAIN_COMPACT_API") == "1":
-                    # RF processes are already running on the full eight cores.
-                    # Keep this single-interpreter API loop and the I/O
-                    # threads it starts on one shared CPU. Short blocking PG
-                    # calls otherwise repeatedly hand off the GIL across
-                    # cores. The PG server and RF pool keep all eight CPUs.
-                    available = sorted(os.sched_getaffinity(0))
-                    assert len(available) == 8
-                    # Keep the real hash parameters and eight-slot limiter.
-                    # The hash threads compete with PG and RF inside the
-                    # same eight-CPU cgroup, away from the event loop.
-                    portal.state.auth.login_verify_cpus = frozenset(available[1:])
-                    print("RF login verification cores", available[1:], flush=True)
-                    os.sched_setaffinity(0, available[:1])
-                    assert os.sched_getaffinity(0) == set(available[:1])
-                    print("RF API loop cores", available[:1], flush=True)
+                place_api(portal)
                 if NINE:
                     from nine import NineProbe
                     probe = NineProbe()
@@ -245,6 +249,10 @@ async def serve():
                 monitor = Monitor(ROOT, gate, probe, SOAK, transfer)
             else:
                 install_tg(authority if ASSISTANT else portal)
+                if pooled and not ASSISTANT and os.getenv("DEV9001_CHAIN_HTTP") == "1":
+                    from anyio.to_thread import current_default_thread_limiter
+                    current_default_thread_limiter().total_tokens = 18
+                    place_api(portal)
         for name, app in (("platform", portal), ("authority", authority)):
             if ASSISTANT and app is authority:
                 await stack.enter_async_context(app.router.lifespan_context(app))

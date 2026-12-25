@@ -5,6 +5,7 @@ import {writeFileSync} from 'node:fs'
 import {predictionWorkload} from '../openscience_model_queue_status.mjs'
 import {installGuard, checkGuard, prepare, send, finish, verifyDispatch, history,
   checkQuestion, cancel, native, waitUntil} from './assistant.mjs'
+import {prefix} from './origins.mjs'
 import {preparePortal, portalCommand, finishPortal} from './tg.mjs'
 
 const isAssistant = row => row.assistant
@@ -201,10 +202,10 @@ async function controlled(rows,observer,revoke,signal) {
     (async () => {
       await revoke()
       await waitUntil(() => observer.drained(a),30000)
-      const denied = await a.account.probe.evaluate(async ({id,key}) => {
-        const path = '/openscience-api/session/' + id + '/message?directory=%2Fopenscience%2Ffiles%2Fgeneral'
+      const denied = await a.account.probe.evaluate(async ({id,key,prefix}) => {
+        const path = prefix + '/openscience-api/session/' + id + '/message?directory=%2Fopenscience%2Ffiles%2Fgeneral'
         return (await fetch(path,{headers:{'X-Nexpoly-Page':key},cache:'no-store',redirect:'error'})).status
-      },{id:a.session,key:a.account.key})
+      },{id:a.session,key:a.account.key,prefix})
       assert.equal(denied,401)
       const elapsed = Math.ceil(performance.now()-revoking)
       assert.ok(elapsed <= 30000)

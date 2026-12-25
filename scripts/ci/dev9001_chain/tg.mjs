@@ -1,6 +1,7 @@
 // Explicit, same-origin test client. No prompt, message, assistant-secret transfer or external inference.
 import assert from 'node:assert/strict'
 import {createHash, randomUUID} from 'node:crypto'
+import {prefix} from './origins.mjs'
 import {writeFileSync} from 'node:fs'
 
 const property = 'Glass transition temperature'
@@ -14,16 +15,16 @@ let saved, revoked = false
 async function authorized({probe, key}, active = true) {
   // Force a fresh authority check. The dev router also checks the active
   // workspace generation and transport credential for this exact page.
-  const result = await probe.evaluate(async id => {
-    const r = await fetch('/_nexpoly/status', {cache:'no-store', redirect:'error',
+  const result = await probe.evaluate(async ({id,prefix}) => {
+    const r = await fetch(prefix + '/_nexpoly/status', {cache:'no-store', redirect:'error',
       headers:{'X-Nexpoly-Page':id, 'X-Nexpoly-Entry-Check':'1'}})
     return r.ok && (await r.json()).authorized !== true ? 0 : r.status
-  }, key)
+  }, {id:key,prefix})
   assert.equal(result, active ? 200 : 401)
 }
 
 async function workspace({frame, key}, method, path, data) {
-  return frame.evaluate(async ({key, method, path, data}) => {
+  return frame.evaluate(async ({key, method, path, data, prefix}) => {
     if (history.state.npPage !== key) throw Error('Assistant page changed')
     const query = new URLSearchParams({directory:'/openscience/files/general'})
     if (method === 'GET' && path === '/file/content') query.set('path', data.path)
@@ -32,17 +33,17 @@ async function workspace({frame, key}, method, path, data) {
       init.headers = {'Content-Type':'application/json'}
       init.body = JSON.stringify(data)
     }
-    const r = await fetch('/openscience-api' + path + '?' + query, init)
+    const r = await fetch(prefix + '/openscience-api' + path + '?' + query, init)
     if (!r.ok) throw Error('Assistant session or receipt failed ' + r.status)
     if (method === 'GET' || method === 'POST') return r.json()
-  }, {key, method, path, data})
+  }, {key, method, path, data, prefix})
 }
 
 // Prepare the real portal identity independently in each browser. Return a
 // handle to a one-shot closure, never a CSRF token or a serialized credential.
 async function preparePrediction(account, index, handoff, active = true, queue = null) {
   const {page, owner, loginId} = account
-  return page.evaluateHandle(async ({owner, loginId, handoff, smiles, property, active, queue}) => {
+  return page.evaluateHandle(async ({owner, loginId, handoff, smiles, property, active, queue, submissionKey}) => {
     const init = {credentials:'same-origin', cache:'no-store', redirect:'error'}
     const state = await (await fetch('/api/v1/auth/session', init)).json()
     if (!state.authenticated || state.user.id !== owner || state.session_id !== loginId ||
@@ -52,7 +53,7 @@ async function preparePrediction(account, index, handoff, active = true, queue =
     }
     const submission = {...init, method:'POST', headers:{
       'Content-Type':'application/json', 'X-CSRF-Token':state.csrf_token,
-      'X-Session-Context':loginId, 'Idempotency-Key':queue?.key ?? 'tg-' + crypto.randomUUID(),
+      'X-Session-Context':loginId, 'Idempotency-Key':submissionKey,
       'X-Dev9001-Tg-Handoff':handoff,
       ...(queue && {'X-Prediction-Request-Id':queue.rf_id}),
     }, body:JSON.stringify({smiles, properties:[property]})}
@@ -89,7 +90,8 @@ async function preparePrediction(account, index, handoff, active = true, queue =
         metered:[...r.headers.keys()].some(h => h.startsWith('x-usage-')),
         start:performance.timeOrigin + start, end:performance.timeOrigin + end, timings, elapsed_ms:end - start}
     }
-  }, {owner, loginId, handoff, smiles:inputs[index % inputs.length], property, active, queue})
+  }, {owner, loginId, handoff, smiles:inputs[index % inputs.length], property, active, queue,
+    submissionKey:queue?.key ?? 'tg-' + randomUUID()})
 }
 
 async function release(handle) {
@@ -183,10 +185,10 @@ export async function finishPortal(portal, wave, cancelled = false) {
 }
 
 async function denySession(account, other) {
-  const foreign = await account.frame.evaluate(async id => {
+  const foreign = await account.frame.evaluate(async ({id,prefix}) => {
     const query = new URLSearchParams({directory:'/openscience/files/general'})
-    return (await fetch('/openscience-api/session/' + id + '?' + query, {redirect:'error'})).status
-  }, other.id)
+    return (await fetch(prefix + '/openscience-api/session/' + id + '?' + query, {redirect:'error'})).status
+  }, {id:other.id,prefix})
   assert.equal(foreign, 404)
 }
 

@@ -19,6 +19,7 @@ from station import (HERE, PY, ROOT, Station, dev, manager, run, sandbox,
 from openscience_m2_dev import UI_IMAGE, install_login_preparation
 
 PG_STEPS = ("revoke-a","enable-a","close-all","open-all")
+DISPOSABLE_IMAGE = "sha256:eb4759788a2182f08257135e61a34f2cfc3c2914079f3465d64ee62350f4d081"
 PORTAL_REV = "7dc6b4077b9a1e2d1d15d36866abde863f9ba79d"
 PORTAL_SHA = "0ac8afd4e997723b4b827355adc9a296928afdfca22548222c1f6f061c87fd5e"
 
@@ -44,7 +45,19 @@ def ui_assets(base):
     install_login_preparation(dest)
 
 
-def verify_portal(web):
+def verify_portal(web, expected=None, http_dev=False):
+    if expected is not None:
+        import build_dev9001_web as release
+        from app.auth.dev9001_origins import HTTP_ORIGIN
+        parent, agent = ((HTTP_ORIGIN, HTTP_ORIGIN) if http_dev else
+                         ("https://app.dev.test:9001", "https://agent.dev.test:9001"))
+        if not re.fullmatch("[a-f0-9]{64}", expected):
+            raise ValueError("Expected reviewed web manifest hash")
+        release.verify(web, parent, agent, expected, http_dev=http_dev)
+        print("PASS verified current portal files", expected)
+        return
+    if http_dev:
+        raise ValueError("Pass --web-sha256 for the reviewed HTTP bundle")
     info = web / "manifest.json"
     if sha256(info.read_bytes()).hexdigest() != PORTAL_SHA:
         raise ValueError("Expected the frozen closed/isolated/rollback portal release")
@@ -65,10 +78,10 @@ def verify_portal(web):
 def _summary_line(line):
     # Nine can include timings for as many as nine waves of 20 owners.
     # Keep a hard cap and parse the complete JSON before exporting it.
-    if line.startswith(("PASS Nine {", "PASS RF phases {")):
+    if line.startswith(("PASS Nine {", "PASS RF phases {", "PASS Assistant {")):
         limit = 192 * 1024 if line.startswith("PASS Nine {") else 32 * 1024
         if len(line) > limit:
-            raise ValueError("Oversized RF summary")
+            raise ValueError("Oversized rehearsal summary")
         json.loads(line[line.index("{"):])
         return line
     return line[:480]
@@ -110,7 +123,7 @@ def platform(base, backing, tg, twenty, pooled, stack_cpus, assistant=False, mod
                 proc.wait(timeout=45)
             finally:
                 stop_process(proc)
-                cleanup_pg(base)
+                cleanup_container(base, "pg")
                 for line in log.read_text(errors="replace").splitlines():
                     if line.startswith(("CI authority failure", "signed, consumed:", "Tg ", "PASS ", "PG shutdown ", "M3 ", "M4 ", "Assistant ", "RF ")):
                         print(_summary_line(line))
@@ -148,8 +161,11 @@ def resource_snapshot(base):
     assert metrics["oom_kill"] == 0
 
 
-def cleanup_pg(base):
-    cid = base/"pg.cid"
+def cleanup_container(base, role):
+    # A disconnected Docker client may exit before its --rm container.
+    # Verify the full ID and this run's private bind before stopping it.
+    source, target = {"pg": ("pg", "/exchange"), "browser": ("edge", "/run/dev9001")}[role]
+    cid = base / (role + ".cid")
     if not cid.is_file():
         return
     ident = cid.read_text().strip()
@@ -157,15 +173,18 @@ def cleanup_pg(base):
     if run("docker","ps","-aq","--no-trunc","--filter","id="+ident) != ident:
         return
     meta = json.loads(run("docker","inspect","--format","[{{json .Image}},{{json .Mounts}}]",ident))
-    assert meta[0]=="sha256:eb4759788a2182f08257135e61a34f2cfc3c2914079f3465d64ee62350f4d081"
-    assert any(m["Destination"]=="/exchange" and m["Source"]==str(base/"pg") for m in meta[1])
+    assert meta[0] == DISPOSABLE_IMAGE
+    assert any(m["Destination"] == target and m["Source"] == str(base / source) for m in meta[1])
     run("docker","stop",ident)
     wait_until(lambda: not run("docker","ps","-aq","--filter","id="+ident))
 
 
 def browser(base,web,cpus,tg,twenty,assistant=False,mode=None,*,profile=None,smoke=False,joint=0,extra=False,continuous=False,overload=False):
+    http_dev = os.environ.get("DEV9001_CHAIN_HTTP") == "1"
     env = dict(PATH="/opt/node/bin:/usr/sbin:/usr/bin:/bin", HOME="/tmp", LANG="C.UTF-8",
                PLAYWRIGHT_BROWSERS_PATH="/opt/pw")
+    if http_dev:
+        env["DEV9001_CHAIN_HTTP"] = "1"
     if profile:
         env["DEV9001_CHAIN_PROFILE"] = "business" if profile == "business-nine" else profile
         env["DEV9001_CHAIN_BUSINESS_NINE"] = str(int(profile == "business-nine"))
@@ -211,7 +230,37 @@ def browser(base,web,cpus,tg,twenty,assistant=False,mode=None,*,profile=None,smo
         args.append("--assistant")
     if mode:
         args.append("--"+mode)
+    if http_dev:
+        return http_browser(base, args, env, cpus)
     return subprocess.Popen(args,env=env)
+
+
+def http_browser(base, args, env, cpus):
+    # The original IP exists only on the loopback device of a disconnected
+    # test container. No host route, published port, DNS or browser override.
+    # Reuse precisely the browser mounts selected above.
+    command = ["docker", "--host", "unix:///var/run/docker.sock", "run", "--rm", "--pull=never",
+               "--network=none", "--runtime=runc", "--read-only", "--log-driver=none",
+               "--security-opt=no-new-privileges", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
+               "--cap-add=SETPCAP", "--cap-add=SETUID", "--cap-add=SETGID", "--cpuset-cpus", cpus,
+               "--shm-size=2g", "--memory=24g", "--memory-swap=24g", "--pids-limit=4096",
+               "--cidfile", str(base / "browser.cid"), "--entrypoint=/bin/bash", "--workdir=/repo"]
+    for path in ("/tmp","/run","/var/cache/fontconfig","/var/log/nginx","/var/lib/nginx","/var/lib/postgresql/data"):
+        command.extend(["--tmpfs", path + ":rw,nosuid,nodev,mode=1777,size=" + ("3g" if path=="/tmp" else "8m")])
+    for i, flag in enumerate(args):
+        if flag in ("--bind","--ro-bind"):
+            src, dst = map(str, args[i+1:i+3])
+            if "," in src or "," in dst:
+                raise ValueError("Unexpected bind path")
+            command.extend(["--mount", f"type=bind,src={src},dst={dst}" + (",readonly" if flag=="--ro-bind" else "")])
+    for key, value in env.items():
+        command.extend(["--env", key + "=" + value])
+    command.extend([DISPOSABLE_IMAGE,
+        "-ec", 'test "$(ls /sys/class/net)" = lo && ip addr add 114.214.255.154/32 dev lo || exit 1; '
+        'exec setpriv --reuid="$1" --regid="$2" --clear-groups --bounding-set=-all '
+        '--inh-caps=-all --ambient-caps=-all --no-new-privs nice -n 12 node scripts/ci/dev9001_chain/browser.mjs "${@:3}"',
+        "http-browser", str(os.getuid()), str(os.getgid()), *args[args.index("scripts/ci/dev9001_chain/browser.mjs")+1:]])
+    return subprocess.Popen(command)
 
 
 def checkpoint(station):
@@ -278,6 +327,8 @@ def exercise(base, data, backing, args):
         assert profile["backing_uuid"]==backing
         first = stack.enter_context(closing(Station(base,data,profile,"initial",twenty=args.twenty,assistant=args.assistant)))
         first.start()
+        if args.http_dev:
+            clients.callback(cleanup_container, base, "browser")
         node = browser(base,args.web,args.cpus,args.tg,args.twenty,args.assistant,args.mode,
                        profile=args.profile,smoke=args.smoke,joint=args.joint_round,
                        extra=args.joint_extra,continuous=args.joint_continuous,overload=args.overload)
@@ -392,6 +443,8 @@ def exercise(base, data, backing, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--media-parent", type=Path, required=True)
+    parser.add_argument("--http-dev", action="store_true")
+    parser.add_argument("--web-sha256")
     parser.add_argument("--web", type=Path, required=True)
     parser.add_argument("--cpus", required=True)
     parser.add_argument("--tg",action="store_true")
@@ -399,8 +452,8 @@ def main():
     parser.add_argument("--pooled", action="store_true", help="Use the platform runtime PG pools in a 20-owner run")
     parser.add_argument("--stack-cpus", type=int, choices=(6,8), default=6,
                         help="CPU quota for the disposable twenty-owner API, PG and RF combined")
-    parser.add_argument("--worker-cores", help="Mixed station only. Twelve distinct cores on one NUMA node, "
-                        "eight for PG/API/RF followed by four for the local model")
+    parser.add_argument("--worker-cores", help="One NUMA node. Eight distinct cores for the HTTP portal run, "
+                        "plus four more for the local model in mixed mode")
     parser.add_argument("--assistant",action="store_true",help="Real offline assistant conversation and delegated Tg")
     parser.add_argument("--catalog",action="store_true",help="Compare batched schema checks during the mixed rehearsal")
     parser.add_argument("--parallel-metering",action="store_true",help="Add independent RF execution ledger writes")
@@ -424,18 +477,23 @@ def main():
     parser.add_argument("--auth-pool", type=int, choices=(8,16), default=8,
                         help="Compare disposable database authorization pool sizes on the mixed stack")
     args = parser.parse_args()
+    if args.http_dev and args.assistant:
+        parser.error("--http-dev does not run model inference. Omit --assistant and GPU options.")
     args.stack_cores, args.model_cores = "", None
     if args.worker_cores is not None:
-        if not args.mode:
-            parser.error("--worker-cores requires --mixed or --soak")
+        portal_only = args.http_dev and args.twenty and args.pooled and args.stack_cpus == 8 and not args.assistant
+        if not (args.mode or portal_only):
+            parser.error("--worker-cores requires a mixed run or a pooled HTTP 20-owner portal run with 8 CPUs")
         from openscience_m2_dev import local_model_placement
         try:
             cores = local_model_placement(args.worker_cores)["cpus"].split(",")
         except ValueError as exc:
             parser.error(str(exc))
-        if len(cores) != 12:
-            parser.error("Expected exactly 8 stack cores and 4 model cores")
-        args.stack_cores, args.model_cores = ",".join(cores[:8]), ",".join(cores[8:])
+        if len(cores) != (8 if portal_only else 12):
+            parser.error("Expected 8 stack cores and, for mixed runs, 4 additional model cores")
+        args.stack_cores = ",".join(cores[:8])
+        if args.mode:
+            args.model_cores = ",".join(cores[8:])
         print("PASS selected CPU placement PG/API/RF", args.stack_cores, "model", args.model_cores)
     if args.auth_pool != 8 and not args.mode:
         parser.error("--auth-pool 16 requires --mixed or --soak")
@@ -470,7 +528,10 @@ def main():
         parser.error("--twenty requires --tg")
     if not __debug__ or not os.environ.get("CI_VENV"):
         raise ValueError("Requires assertions and a disposable authority test venv")
-    verify_portal(args.web)
+    os.environ["DEV9001_CHAIN_HTTP"] = str(int(args.http_dev))
+    verify_portal(args.web, args.web_sha256, args.http_dev)
+    if args.http_dev:
+        print("PASS HTTP dev 9001 original IP, private network")
     with sandbox(args.media_parent) as (base,data,uuid):
         if args.twenty:
             free = shutil.disk_usage(data).free // 1024**2

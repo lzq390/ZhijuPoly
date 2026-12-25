@@ -22,6 +22,31 @@ def enough():
 
 
 class BudgetTests(unittest.TestCase):
+    def test_peak_charges_all_archives_and_only_one_sequential_restore(self):
+        sizes = [8 * disk.MIB] * 21 + [3072 * disk.MIB]
+        margin = sum(8 * disk.MIB + (n + 99) // 100 for n in sizes)
+        row = dict(enough(), data_free_bytes=disk.FLOOR + sum(sizes) + margin)
+        with patch.object(disk, "probe", return_value=row):
+            receipt = disk.admit_outputs(iter(sizes))
+            self.assertEqual(receipt["metadata_margin_bytes"], margin)
+            self.assertEqual(receipt["data_remaining_above_floor"], 0)
+            self.assertEqual(receipt["outputs"], 22)
+            with self.assertRaises(disk.DiskError):
+                disk.admit_outputs(sizes + [1])
+            row["data_free_bytes"] -= 1
+            with self.assertRaises(disk.DiskError):
+                disk.admit_outputs(sizes)
+            # A single-output allowance undercounts 21 fixed margins.
+            disk.admit(data_bytes=sum(sizes))
+
+    def test_invalid_or_unbounded_multi_output_plan(self):
+        with patch.object(disk, "probe", side_effect=AssertionError("checked too late")):
+            for sizes in ([], [0], [1, -1], [True], [2**62, 2**62]):
+                with self.assertRaises(disk.DiskError):
+                    disk.admit_outputs(sizes)
+            with self.assertRaises(disk.DiskError):
+                disk.admit_outputs([1], docker_bytes=1)
+
     def test_original_floors_and_full_data_peak(self):
         self.assertEqual(disk.FLOOR, 77824 * disk.MIB)
         self.assertEqual(disk.MEMORY_FLOOR, 37952 * disk.MIB)

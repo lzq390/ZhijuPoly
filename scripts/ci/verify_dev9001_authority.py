@@ -20,6 +20,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import uvicorn
 
+from app.auth.dev9001_origins import HTTP_COOKIE, HTTP_ORIGIN, HTTP_SWITCH
 from app.auth.middleware import AuthenticationMiddleware
 from app.auth.openscience_dev9001 import authority_settings
 from app.auth.router import router
@@ -32,8 +33,9 @@ from authority_db import export_members, install
 from dev9001_registry import enrollment, plan
 from verify_dev9001_extensions import rehearsal
 
-PARENT = "https://app.dev.test:9001"
-AGENT = "https://agent.dev.test:9001"
+HTTP_DEV = os.getenv("DEV9001_CHAIN_HTTP") == "1"
+PARENT = HTTP_ORIGIN if HTTP_DEV else "https://app.dev.test:9001"
+AGENT = HTTP_ORIGIN if HTTP_DEV else "https://agent.dev.test:9001"
 DATABASE = "nexpoly_dev9001_test"
 TICKET = "/api/v1/openscience/workspace-ticket"
 REDEEM = "/internal/openscience/tickets/redeem"
@@ -63,6 +65,8 @@ def prepare():
     os.environ.update(OPENSCIENCE_M2_ENVIRONMENT="dev-9001", GPU_BROKER_ENVIRONMENT="dev",
                       ALLOWED_ORIGINS=PARENT, AUTH_COOKIE_SECURE="true", AUTH_COOKIE_NAME="nexpoly_dev_9001",
                       OPENSCIENCE_DEV9001_PARENT_ORIGIN=PARENT, OPENSCIENCE_DEV9001_AGENT_ORIGIN=AGENT)
+    if HTTP_DEV:
+        os.environ.update({HTTP_SWITCH: "1", "AUTH_COOKIE_SECURE": "false", "AUTH_COOKIE_NAME": HTTP_COOKIE})
     return make_conninfo(source, dbname=DATABASE)
 
 

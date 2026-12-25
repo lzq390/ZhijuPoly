@@ -1,11 +1,16 @@
-"""Disposable 20-owner dev-9001 station. Share an empty volume, never its reading."""
-from contextlib import contextmanager
+"""20-owner dev-9001 admission. Share an empty volume, never its reading."""
+from contextlib import ExitStack, contextmanager
 import json
+import os
 import re
+import subprocess
+from threading import Lock
 from uuid import uuid4
 
 
 ENV = "DEV9001_CHAIN_FREE_PROBE"
+ENABLED = "NEXPOLY_DEV9001_ADMISSION_PROBE"
+RECEIPT = "NEXPOLY_DEV9001_ADMISSION_RECEIPT"
 _COMMAND = ["python", "-ISB", "-c", "import signal; signal.pause()"]
 _USER = "65534:65534"
 _LIMIT = 96 * 1024**2
@@ -61,7 +66,7 @@ def _verify(info):
 
 
 @contextmanager
-def running(manager, deployment):
+def running(manager, deployment, *, removed=None):
     # The random label also identifies an interrupted create with no returned ID.
     nonce = uuid4().hex
     labels = _labels(manager.PREFIX, deployment, nonce)
@@ -91,6 +96,8 @@ def running(manager, deployment):
         if (docker("container", "inspect", "--format", "{{.Id}}", info["Id"], missing=True) is not None or
                 docker("volume", "inspect", "--format", "{{.Name}}", volume, missing=True) is not None):
             raise ValueError("Station disk probe removal not confirmed")
+        if removed is not None:
+            removed()
 
 
 def sample(docker, image, prefix, deployment, receipt, identity, script):
@@ -105,3 +112,76 @@ def sample(docker, image, prefix, deployment, receipt, identity, script):
     except (TypeError, KeyError, AttributeError) as exc:
         raise ValueError("Missing station disk probe evidence") from exc
     return docker("exec", "--user", identity, identifier, "python", "-ISB", "-c", script, timeout=8)
+
+
+def check_station(registry, assistant):
+    runtime = "dev9001_runtime_sha256" in registry.data
+    if (os.getenv(ENABLED) != "1" or os.getenv(ENV) is not None
+            or registry.data.get("format") != 7 or not registry.data.get("dev9001")
+            or registry.capacity_station_slots() != 20):
+        raise ValueError("Expected a dedicated 20-owner admission probe")
+    if runtime:
+        # assistant_root has already verified the pinned native enrollment.
+        if not assistant or os.getenv("NEXPOLY_DEV9001_RUNTIME") != "1":
+            raise ValueError("Unverified native admission probe")
+    elif (os.getenv("DEV9001_DISPOSABLE_CI") != "1" or os.getenv("DEV9001_CHAIN_HTTP") != "1"
+          or not re.fullmatch(r"/tmp/d9\.[a-z0-9_]{8}/edge/workspaces", str(registry.root))):
+        raise ValueError("Expected the disposable HTTP station")
+
+
+class AdmissionProbe:
+    """Only overlapping ensure processes share a read-only Docker volume."""
+    def __init__(self, manager, deployment):
+        self.manager, self.deployment = manager, deployment
+        self.lock = Lock()
+        self.users = 0
+        self.failed = False
+
+    def _removed(self):
+        self.failed = False
+
+    @contextmanager
+    def admission(self, registry, user):
+        # This unlocked snapshot is only a performance hint. The manager
+        # always makes its own locked decision. If a resident disappears,
+        # the ordinary one-use probe still measures the driver on cold start.
+        with ExitStack() as stack:
+            try:
+                row = registry.data["workspaces"].get("dev-9001/" + user)
+                if not row or (row["generation"] and row["id"] in registry.resident_ids()):
+                    receipt = None
+                else:
+                    receipt = stack.enter_context(self.borrow())
+            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+                # Allow the manager to attest a live workspace or open its
+                # low-watermark cleanup route. Never admit a cold start on
+                # a missing measurement. Do not retry a manager invocation.
+                self.manager.log_diagnostic("9001 admission probe unavailable. Check deployment probes and disk space.")
+                receipt = "unavailable"
+            yield receipt
+
+    @contextmanager
+    def borrow(self):
+        with self.lock:
+            if self.failed:
+                raise RuntimeError("Unconfirmed admission probe cleanup")
+            if not self.users:
+                # An interrupted supervisor might have left an anonymous
+                # volume in use. Never adopt or remove it by label.
+                prefix = self.manager.PREFIX
+                if self.manager.docker("ps", "-aq", "--filter", "label="+prefix+"free-probe",
+                                       "--filter", "label="+prefix+"deployment="+self.deployment):
+                    raise RuntimeError("A previous 9001 admission probe still exists")
+                self.stack = ExitStack()
+                self.failed = True
+                self.receipt = self.stack.enter_context(running(self.manager, self.deployment, removed=self._removed))
+                self.failed = False
+            self.users += 1
+        try:
+            yield self.receipt
+        finally:
+            with self.lock:
+                self.users -= 1
+                if not self.users:
+                    self.failed = True
+                    self.stack.close()

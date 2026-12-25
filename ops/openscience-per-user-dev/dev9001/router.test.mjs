@@ -1,7 +1,7 @@
 /** Run with node --test ops/openscience-per-user-dev/dev9001/router.test.mjs. Unix sockets only. */
 import assert from "node:assert/strict"
 import {spawn} from "node:child_process"
-import {createHash, randomBytes, randomUUID} from "node:crypto"
+import {createHash, createHmac, randomBytes, randomUUID} from "node:crypto"
 import {once} from "node:events"
 import {chmod, copyFile, link, mkdir, mkdtemp, rename, rm, stat, symlink, unlink, writeFile} from "node:fs/promises"
 import http from "node:http"
@@ -108,7 +108,8 @@ test("CLI drains the main and twenty tool sockets, tolerates repeated signals an
     await copyFile(new URL("../"+file, import.meta.url),join(root,"router",file))
   for (const module of ["openscience-m3-dev","openscience-m4-dev/services.mjs"])
     await symlink(new URL("../../"+module,import.meta.url),join(root,module))
-  await writeFile(join(root,"router/m2-ui.mjs"),"export const patchUiAsset = () => 'ui'")
+  await writeFile(join(root,"router/m2-ui.mjs"),
+    "export const patchUiAsset = () => 'ui', installDev9001HttpUi = () => { throw Error('Unexpected HTTP mode') }")
   await writeFile(join(root,"router/quota-ui.mjs"),"export function installQuotaUi() {}")
   await writeFile(join(root,"openscience-m4-dev/workspace-ui.mjs"),
     "export const knowledgeChunk = '/chunk', privateKnowledgeChunk = () => 'fixture'")
@@ -256,6 +257,109 @@ test("the router and supervisor require the same private two- or twenty-slot reg
   control.filesystem_uuid = full.owners.a.filesystem_uuid
   await write(full)
   await assert.rejects(dev9001Transport(config), /Invalid 9001 registry/)
+})
+
+test("HTTP exchange, workspace reads and leave require the same login and page cookies", async t => {
+  const root = await mkdtemp("/tmp/np-")
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const dir = join(root, "dev9001"), work = join(dir, "workspaces")
+  const plan = registry(2), owner = plan.owners.a
+  const workspace = join(work, owner.workspace)
+  for (const sub of ["secret", "transport"]) await mkdir(join(workspace, sub), {recursive:true, mode:0o700})
+  // Only the UI assets are stubbed. Exercise the actual HTTP router over private test sockets.
+  for (const file of ["m2-router.mjs", "request-timing.mjs", "dev9001/router.mjs"])
+    await copyFile(new URL("../"+file, import.meta.url), join(root, file))
+  await writeFile(join(root, "quota-ui.mjs"), "export function installQuotaUi() {}")
+  await writeFile(join(root, "m2-ui.mjs"),
+    "export function patchUiAsset() {} export function installDev9001HttpUi() { return 'fixture' }")
+  const {startRouter: start} = await import(pathToFileURL(join(root, "m2-router.mjs")))
+  const host = "114.214.255.154:9001", origin = "http://" + host
+  const socket = join(dir, "router.sock"), supervisor = join(work, "supervisor.sock")
+  const registryFile = join(dir, "plan.json"), serviceFile = join(dir, "service")
+  const serviceKey = token(), credential = randomBytes(32).toString("hex")
+  await writeFile(registryFile, JSON.stringify(plan), {mode:0o600})
+  await writeFile(serviceFile, serviceKey, {mode:0o600})
+  await writeFile(join(workspace, "secret/token"), credential, {mode:0o600})
+  const login = token(), cookie = "nexpoly_dev_9001_http=" + login, other = "nexpoly_dev_9001_http=" + token()
+  const binding = createHmac("sha256", login).update("nexpoly/dev9001/http/session/v1").digest("hex")
+  const form = {ticket:token(), handoff_id:randomUUID(), browser_id:randomUUID()}
+  const now = Date.now()/1000
+  const grant = {handoff_id:form.handoff_id, environment:profile.environment, user_id:owner.user_id,
+    workspace_user_id:owner.user_id, session_id:randomUUID(), agent_session:token(),
+    issued_at:now, login_issued_at:now, valid_until:now+30, expires_at:now+3600}
+  let redeemed = false, ensures = 0, reads = 0
+  await listen(t, http.createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, "Bearer " + serviceKey)
+    assert.equal(req.headers.cookie, undefined)
+    let body = ""
+    for await (const chunk of req) body += chunk
+    assert.ok(!body.includes(login))
+    const data = JSON.parse(body)
+    if (req.url === "/internal/openscience/tickets/redeem") {
+      if (redeemed || data.http_session_hash !== binding) return res.writeHead(401).end()
+      assert.deepEqual(data, {ticket:form.ticket, handoff_id:form.handoff_id, parent_origin:origin,
+        agent_origin:origin, http_session_hash:binding})
+      redeemed = true
+    } else {
+      assert.equal(req.url, "/internal/openscience/sessions/validate")
+      assert.deepEqual(data, {agent_session:grant.agent_session, agent_origin:origin})
+    }
+    res.end(JSON.stringify(grant))
+  }), join(dir, "authority.sock"))
+  await listen(t, net.createServer(client => client.once("data", raw => {
+    assert.deepEqual(JSON.parse(raw), {operation:"ensure", environment:profile.environment, user_id:owner.user_id})
+    ensures++
+    client.end(JSON.stringify({ok:true, result:{...owner, deployment:plan.deployment, state:"running",
+      generation:1, token_sha256:digest(credential), storage_backend:"direct-ext4-user-quota",
+      quota:{filesystem_uuid:owner.filesystem_uuid}}})+"\n")
+  })), supervisor)
+  await listen(t, http.createServer((req, res) => {
+    assert.equal(req.url, "/session")
+    assert.equal(req.headers.cookie, undefined)
+    assert.equal(req.headers.authorization, "Bearer " + credential)
+    reads++
+    res.end("personal")
+  }), join(workspace, "transport/api"))
+  const router = await start({...profile, http_dev:true, public_origin:origin, parent_origins:[origin],
+    socket_dir:dir, supervisor_socket:supervisor, service_token_file:serviceFile,
+    registry_json:registryFile, ui_root:root}, async () => ({boot:"", index:"portal", patchedApp:"fixture"}))
+  t.after(() => new Promise(resolve => router.close(resolve)))
+  const edge = {host, "x-forwarded-host":host, "x-forwarded-proto":"http"}
+  const post = (path, cookie, fields) => call(socket, "/assistant/_nexpoly/auth/" + path,
+    {...edge, cookie, origin, "content-type":"application/x-www-form-urlencoded"}, new URLSearchParams(fields).toString())
+  for (const invalid of ["", other, cookie + "; " + cookie, "nexpoly_dev_9001=" + login]) {
+    const result = await post("exchange", invalid, form)
+    assert.match(result.text, /session_expired/)
+    assert.equal(result.headers["set-cookie"], undefined)
+  }
+  assert.equal(ensures, 0)
+  const result = await post("exchange", "unrelated=x; " + cookie, form)
+  assert.match(result.text, /openscience:ready/)
+  assert.doesNotMatch(result.text, /Storage\.clear/)
+  assert.equal(ensures, 1)
+  const key = result.text.match(/"page_context":"([^"]+)"/)[1]
+  assert.equal(result.headers["set-cookie"].length, 1)
+  const [issued] = result.headers["set-cookie"]
+  const page = issued.split(";")[0], both = cookie + "; " + page
+  assert.ok(page.startsWith("np_os_dev9001_http_" + key + "="))
+  assert.ok(issued.endsWith("; Path=/assistant/; HttpOnly; SameSite=Strict"))
+  const read = cookie => call(socket, "/assistant/openscience-api/session", {...edge, cookie, "x-nexpoly-page":key})
+  const wrongPage = cookie + "; np_os_dev9001_http_" + key + "=" + randomBytes(24).toString("base64url")
+  for (const invalid of [cookie, page, other + "; " + page, wrongPage, both + "; " + cookie, both + "; " + page]) {
+    assert.equal((await read(invalid)).status, 401)
+    assert.equal((await post("leave", invalid, {page_context:key})).status, 401)
+  }
+  assert.equal(reads, 0)
+  const session = await read(both)
+  assert.equal(session.text, "personal")
+  assert.equal(session.headers["content-disposition"], "attachment")
+  assert.match(session.headers["content-security-policy"], /sandbox/)
+  const leave = await post("leave", both, {page_context:key})
+  assert.equal(leave.status, 204)
+  assert.deepEqual(leave.headers["set-cookie"],
+    ["np_os_dev9001_http_" + key + "=; Max-Age=0; Path=/assistant/; HttpOnly; SameSite=Strict"])
+  assert.equal((await read(both)).status, 401)
+  assert.equal(reads, 1)
 })
 
 test("dev-9001 edge, authority, supervisor and twenty private workspace sockets", async t => {

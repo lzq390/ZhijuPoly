@@ -127,7 +127,25 @@ class AuthenticationMiddleware:
                                headers={'Cache-Control': 'private, no-store'})(scope, receive, send)
 
         trusted_origin = headers.get('origin') in self.auth.settings.allowed_origins
-        if (getattr(self.auth.settings, 'production_http_enabled', False)
+        http_dev = getattr(self.auth.settings, 'dev9001_http', False) is True
+        if http_dev:
+            from .openscience_dev9001 import dev9001_origins
+
+            if (not dev9001_origins(Request(scope), self.auth.settings)
+                    or headers.getlist('sec-fetch-site') not in ([], ['same-origin'], ['none'])
+                    or any(len(headers.getlist(name)) > 1 for name in ('x-session-context', 'x-csrf-token'))):
+                return await reject(403, '请求来源未获授权。', 'untrusted_origin')
+            # Cookies for the same IP are shared across ports. Ignore unrelated
+            # cookies and reject ambiguous names instead of picking one value.
+            token = None
+            for header in headers.getlist('cookie'):
+                for part in header.split(';'):
+                    name, _, value = part.strip().partition('=')
+                    if name.strip() == self.auth.settings.cookie_name:
+                        if token is not None or name != name.strip() or not re.fullmatch(r'[a-zA-Z0-9_-]{43}', value):
+                            return await reject(400, '请求凭据格式无效。', 'invalid_session_cookie')
+                        token = value
+        elif (getattr(self.auth.settings, 'production_http_enabled', False)
                 or getattr(self.auth.settings, 'development_http_enabled', False)) and path != '/health':
             # Network access remains governed by the ingress firewall. HTTP
             # forwarding can change the browser-facing host/port; bind writes
@@ -145,7 +163,10 @@ class AuthenticationMiddleware:
             return await reject(403, '请求来源未获授权。', 'untrusted_origin')
         # Mobile checkout authenticates only its short-lived order capability.
         # Ignore ambient cookies, so preview cannot touch a login session.
-        token = None if path in SIMULATION_CHECKOUT_PATHS else Request(scope).cookies.get(self.auth.settings.cookie_name)
+        if path in SIMULATION_CHECKOUT_PATHS:
+            token = None
+        elif not http_dev:
+            token = Request(scope).cookies.get(self.auth.settings.cookie_name)
         try:
             session = await anyio.to_thread.run_sync(self.auth.resolve, token)
         except Exception:

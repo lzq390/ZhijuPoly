@@ -2,14 +2,14 @@
 import http from "node:http"
 import https from "node:https"
 import net from "node:net"
-import { randomBytes } from "node:crypto"
+import { createHash, createHmac, randomBytes } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { chmod, readFile, realpath, stat } from "node:fs/promises"
 import { dirname, extname, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { once } from "node:events"
 import { gzipSync } from "node:zlib"
-import { patchUiAsset } from "./m2-ui.mjs"
+import { installDev9001HttpUi, patchUiAsset } from "./m2-ui.mjs"
 import { readDurations, addDuration, timeOperation, sendTimings } from "./request-timing.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -152,6 +152,8 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     throw Error("Invalid 9001 runtime entry")
   const edge = c.environment === "dev-9001"
     ? await (await import("./dev9001/router.mjs")).dev9001Transport(c) : null
+  const httpDev = edge?.httpDev === true
+  if (!httpDev && c.http_dev !== undefined) throw Error("Unexpected HTTP switch")
   const assistant = edge?.assistant
   if ((c.assistant !== undefined && !assistant) || c.m3?.isolated_tg || c.m4?.isolated_tg ||
       (rehearsalObserver !== undefined && (!assistant || typeof rehearsalObserver !== "function")))
@@ -193,11 +195,8 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
   const uiRoot = await realpath(c.ui_root)
   if (process.env.NEXPOLY_DEV9001_RUNTIME === "1" && uiRoot !== c.ui_root)
     throw Error("Unexpected 9001 runtime UI path")
-  const {boot, index:baseIndex, patchedApp, theme} = await loadUi(uiRoot, parents, preparedStation || !!edge,
+  const {boot, index:baseIndex, patchedApp:baseApp, theme} = await loadUi(uiRoot, parents, preparedStation || !!edge,
     !!edge || (c.capacity_twenty === true && c.phased_entry_check === true), edge?.loginTheme)
-  // Encode only the reviewed, fixed UI entry once, before accepting traffic.
-  // No page, auth, private API or streaming response shares these bytes.
-  const mainGzip = edge ? gzipSync(patchedApp, {level:3}) : null
   const developmentAssets = new Map()
   if (edge?.loginTheme) developmentAssets.set("/openscience-theme-preload.js", theme)
   let index = baseIndex
@@ -222,12 +221,18 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     const {installQuotaUi} = await import("./quota-ui.mjs")
     await installQuotaUi(developmentAssets, uiRoot)
   }
+  // Only the pinned application may run on the shared HTTP origin.
+  const patchedApp = httpDev ? await installDev9001HttpUi(uiRoot, developmentAssets, baseApp) : baseApp
+  if (httpDev) index = index.replace(/(["'])\/(?!\/)/g, "$1/assistant/")
+  const importMap = httpDev && index.match(/<script\s+type=["']importmap["']>([\s\S]*?)<\/script>/i)
+  const importPolicy = importMap ? " 'sha256-" + createHash("sha256").update(importMap[1]).digest("base64") + "'" : ""
+  const mainGzip = edge ? gzipSync(patchedApp, {level:3}) : null
   const pages = new Map(), profiles = new Map(), startups = new Map()
   const supervisor = new AbortController()
   let draining = false
   const secure = origin.protocol === "https:"
-  const cookieName = key => edge ? "__Host-np_os_dev9001_" + key : (secure ? "__Host-" : "") + "np_os_m2_" + key
-  const cookieAttributes = "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
+  const cookieName = key => httpDev ? "np_os_dev9001_http_" + key : edge ? "__Host-np_os_dev9001_" + key : (secure ? "__Host-" : "") + "np_os_m2_" + key
+  const cookieAttributes = httpDev ? "; Path=/assistant/; HttpOnly; SameSite=Strict" : "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
   function retire(page, reason) {
     pages.delete(page.key)
     for (const cancel of page.active) cancel.abort(reason)
@@ -332,12 +337,26 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     }
     return startups.get(owner)
   }
+  function browserSession(req) {
+    if (!httpDev) return undefined
+    const values = (req.headers.cookie || "").split(/;\s*/).filter(v => v.startsWith("nexpoly_dev_9001_http="))
+    const token = values[0]?.split("=")[1]
+    if (values.length !== 1 || !/^[A-Za-z0-9_-]{43}$/.test(token ?? "") ||
+        values[0] !== "nexpoly_dev_9001_http=" + token) throw new Refusal(401, "session_expired")
+    return createHmac("sha256", token).update("nexpoly/dev9001/http/session/v1").digest("hex")
+  }
+  function validCookie(req, page) {
+    const name = cookieName(page.key)
+    if (httpDev && ((req.headers.cookie || "").split(/;\s*/).filter(s => s.startsWith(name+"=")).length !== 1 ||
+        browserSession(req) !== page.sessionHash)) return false
+    return cookies(req).get(name) === page.cookie
+  }
   function scope(req, url) {
     const header = req.headers["x-nexpoly-page"], query = url.searchParams.get("np_page")
     if (header && query && header !== query) throw new Refusal(401,"page_mismatch")
     const key = header || query
     const page = opaque(key) && pages.get(key)
-    if (!page || page.clientClosed || cookies(req).get(cookieName(key)) !== page.cookie) throw new Refusal(401, "session_expired")
+    if (!page || page.clientClosed || !validCookie(req, page)) throw new Refusal(401, "session_expired")
     gate(page, false)
     return page
   }
@@ -348,7 +367,7 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     const form = new URLSearchParams((await body(req, 512)).toString())
     const key = form.get("page_context")
     const page = opaque(key) && pages.get(key)
-    if (!page || !page.profile.startsWith(parent + "/") || cookies(req).get(cookieName(key)) !== page.cookie)
+    if (!page || !page.profile.startsWith(parent + "/") || !validCookie(req, page))
       throw new Refusal(401, "session_expired")
     // Retire browser access separately from work already accepted for this login.
     page.clientClosed = true
@@ -371,8 +390,9 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     try {
       const timing = res.workspaceTiming
       const clock = observed ?? timing
+      const sessionHash = browserSession(req)
       const r = await timeOperation(clock, "redeem", () => auth("tickets/redeem",
-        {ticket:form.get("ticket"), handoff_id:handoff, parent_origin:parent}, timing))
+        {ticket:form.get("ticket"), handoff_id:handoff, parent_origin:parent, ...(httpDev && {http_session_hash:sessionHash})}, timing))
       if (r.handoff_id !== handoff || r.environment !== c.environment || !r.workspace_user_id || !r.session_id ||
           !r.agent_session || !Number.isFinite(r.issued_at) || !Number.isFinite(r.login_issued_at)) throw new Refusal(403, "invalid_handoff")
       if (edge && (r.user_id !== r.workspace_user_id || !edge.registered(r.user_id) ||
@@ -422,7 +442,7 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
           throw new Refusal(401,"stale_handoff")
       }
       const key = id(), cookie = id()
-      pages.set(key, {key,cookie,grant:r.agent_session,login:r.session_id,user:r.user_id,owner:r.workspace_user_id,profile,
+      pages.set(key, {key,cookie,sessionHash,grant:r.agent_session,login:r.session_id,user:r.user_id,owner:r.workspace_user_id,profile,
         checked:Date.now(),until:expires(current),expiry:Number(current.expires_at)*1000,route,active:new Set()})
       const prefix = cookieName("")
       const expired = [...cookies(req).keys()].filter(name => {
@@ -438,7 +458,7 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
         if (header) res.setHeader("Server-Timing",header)
       }
       shell(res,parent,{type:route.cleanupOnly ? "nexpoly:openscience:cleanup" : "nexpoly:openscience:ready",
-        handoff_id:handoff,page_context:key},true)
+        handoff_id:handoff,page_context:key},!httpDev)
     } catch (e) { shell(res,parent,{type:"nexpoly:openscience:error",handoff_id:handoff,reason:e instanceof Refusal ? e.message : "workspace_unavailable"}) }
   }
   let tools, formAdapter, m4
@@ -587,6 +607,17 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     }
     if ((edge && !edge.accepts(req)) || req.headers.host !== origin.host || !req.url?.startsWith("/") || req.url.startsWith("//"))
       throw new Refusal(403,"origin_denied")
+    if (httpDev) {
+      if (!req.url.startsWith("/assistant/") || (req.headers.origin && req.headers.origin !== c.public_origin) ||
+          /(?:\\|%2f|%5c|%2e|\/\.{1,2}(?:\/|$)|\/\/)/i.test(req.url.split("?")[0]))
+        throw new Refusal(403, "origin_denied")
+      // Cookies are not port scoped. Drop all unrelated cookies here, before
+      // the HTTP request reaches the shared handler or any assistant code.
+      req.headers.cookie = (req.headers.cookie || "").split(/;\s*/)
+        .filter(value => value.startsWith("nexpoly_dev_9001_http=") || value.startsWith(cookieName("")))
+        .join("; ")
+      req.url = req.url.slice("/assistant".length)
+    }
     const url = new URL(req.url, origin), path = url.pathname
     const action = c.capacity_twenty === true && c.chat_action_timing === true &&
       req.headers["x-nexpoly-action-timing"] === "1" && (
@@ -598,6 +629,22 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
     res.setHeader("Referrer-Policy","no-referrer")
     res.setHeader("X-Content-Type-Options","nosniff")
     res.setHeader("Content-Security-Policy","frame-ancestors " + parents.join(" ") + "; connect-src 'self'; object-src 'none'; base-uri 'self'")
+    if (httpDev) {
+      // API responses, including user-controlled file types, are never
+      // executable documents. Only audited static paths can provide scripts.
+      const api = /^\/(openscience-api|api|knowledge-api)\//.test(path)
+      const base = c.public_origin + "/assistant/"
+      if (api) {
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
+        res.setHeader("Content-Disposition", "attachment")
+      } else {
+        const scripts = ["assets/", "_nexpoly/browser.js", "_nexpoly/cleanup.js", "openscience-theme-preload.js"]
+          .map(p => base + p).join(" ")
+        res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; " +
+          "form-action 'none'; connect-src " + base + "; img-src " + base + " data: blob:; media-src " + base +
+          " blob:; font-src " + base + " data:; style-src 'self' 'unsafe-inline'; worker-src blob: " + base + "assets/; script-src 'wasm-unsafe-eval' " + scripts + importPolicy)
+      }
+    }
     if (path === "/_nexpoly/expired" && req.method === "GET") return reply(res,401,"<!doctype html><html lang=zh><meta charset=utf-8><title>会话已失效</title><p>工作区会话已失效，请从平台重新进入。</p></html>",MIME[".html"])
     if (path === "/_nexpoly/auth/exchange" && req.method === "POST") return exchange(req,res)
     if (path === "/_nexpoly/auth/leave" && req.method === "POST") return leave(req,res)
@@ -616,9 +663,10 @@ export async function startRouter(c, loadUi = pinnedUi, rehearsalObserver) {
       const page = scope(req,url)
       await validate(page)
       if (!page.route.cleanupOnly) throw new Refusal(403,"route_disabled")
-      res.setHeader("Content-Security-Policy","default-src 'none'; frame-ancestors " + parents.join(" ") +
+      if (!httpDev) res.setHeader("Content-Security-Policy","default-src 'none'; frame-ancestors " + parents.join(" ") +
         "; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
-      return reply(res,200,await readFile(resolve(HERE,"cold-cleanup.html")),MIME[".html"])
+      const cleanup = await readFile(resolve(HERE,"cold-cleanup.html"), "utf8")
+      return reply(res,200,httpDev ? cleanup.replaceAll("/_nexpoly/","/assistant/_nexpoly/") : cleanup,MIME[".html"])
     }
     if (path.startsWith("/openscience-api/") || path.startsWith("/api/") || path.startsWith("/knowledge-api/")) {
       const page = scope(req,url)

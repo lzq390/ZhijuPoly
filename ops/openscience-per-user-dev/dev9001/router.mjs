@@ -106,12 +106,12 @@ function domain(origin) {
       !/^\d+$/.test(labels.at(-1))) return labels.slice(1).join(".")
 }
 
-function edgeRequest(req, host) {
+function edgeRequest(req, host, httpDev) {
   const h = req.headersDistinct
   const exact = (name, value) => h[name]?.length === 1 && h[name][0] === value
   const ip = h["x-real-ip"]?.[0]
   return exact("host", host) && exact("x-forwarded-host", host) &&
-    exact("x-forwarded-proto", "https") && exact("x-forwarded-port", "9001") &&
+    exact("x-forwarded-proto", httpDev ? "http" : "https") && exact("x-forwarded-port", "9001") &&
     isIP(ip) && exact("x-real-ip", ip) && exact("x-forwarded-for", ip) &&
     !h.forwarded && !h["x-forwarded-prefix"] && !h["x-original-url"] && !h["x-rewrite-url"] &&
     !h["x-openscience-delegation"] && (!h.origin || h.origin.length === 1)
@@ -208,29 +208,34 @@ export function prepareLoginTheme(index, theme, script, pins) {
 }
 
 export async function dev9001Transport(c) {
-  const allowed = ["environment","enabled","public_origin","parent_origins","socket_dir",
+  const httpDev = c.http_dev === true
+  if ((Object.hasOwn(c, "http_dev") && !httpDev) ||
+      (httpDev && (c.public_origin !== "http://114.214.255.154:9001" || c.parent_origins?.[0] !== c.public_origin)))
+    throw Error("Invalid 9001 HTTP profile")
+  const allowed = ["http_dev","environment","enabled","public_origin","parent_origins","socket_dir",
     "supervisor_socket","service_token_file","ui_root","quota_files","startup_timeout_seconds","registry_json","assistant","mixed_gate"]
   const parent = c.parent_origins?.[0]
   const runtime = process.env.NEXPOLY_DEV9001_RUNTIME === "1"
   const dir = c.socket_dir ?? "/run/dev9001"
   if (!["0","1"].includes(process.env.NEXPOLY_DEV9001_RUNTIME ?? "0") ||
-      (runtime && (process.getuid() === 0 || c.assistant !== true || c.mixed_gate !== true ||
+      (runtime && ((process.env.OPENSCIENCE_DEV9001_HTTP ?? "0") !== (httpDev ? "1" : "0") ||
+        process.getuid() === 0 || c.assistant !== true || c.mixed_gate !== true ||
         dir !== "/run/dev9001" || c.ui_root !== "/srv/dev9001/assistant-ui" || c.registry_json !== dir + "/plan.json" ||
         c.service_token_file !== dir + "/router.key" ||
         parent !== process.env.OPENSCIENCE_DEV9001_PARENT_ORIGIN ||
         c.public_origin !== process.env.OPENSCIENCE_DEV9001_AGENT_ORIGIN ||
         /\.(test|invalid|localhost):9001$/.test(parent) ||
         Object.keys(process.env).some(k => process.env[k] && /^(DEV9001_|OPENSCIENCE_|M3_|M4_|NEXPOLY_CAPACITY20_)/.test(k) &&
-          !["OPENSCIENCE_DEV9001_PARENT_ORIGIN","OPENSCIENCE_DEV9001_AGENT_ORIGIN"].includes(k)))))
+          !["OPENSCIENCE_DEV9001_HTTP","OPENSCIENCE_DEV9001_PARENT_ORIGIN","OPENSCIENCE_DEV9001_AGENT_ORIGIN"].includes(k)))))
     throw Error("Invalid 9001 runtime configuration")
   if (c.environment !== "dev-9001" || c.enabled !== true || c.quota_files !== true ||
       typeof c.registry_json !== "string" || resolve(c.registry_json) !== c.registry_json ||
       (Object.hasOwn(c,"mixed_gate") && (c.mixed_gate !== true || c.assistant !== true)) ||
-      (Object.hasOwn(c,"assistant") && (c.assistant !== true || (!runtime &&
+      (Object.hasOwn(c,"assistant") && (c.assistant !== true || (!runtime && !httpDev &&
        (c.public_origin !== "https://agent.dev.test:9001" || parent !== "https://app.dev.test:9001")))) ||
       Object.keys(c).some(key => !allowed.includes(key)) || (c.startup_timeout_seconds ?? 30) !== 30 ||
       !Array.isArray(c.parent_origins) || c.parent_origins.length !== 1 ||
-      !domain(parent) || domain(parent) !== domain(c.public_origin) || c.public_origin === parent)
+      (!httpDev && (!domain(parent) || domain(parent) !== domain(c.public_origin) || c.public_origin === parent)))
     throw Error("Invalid 9001 router profile")
   const listener = resolve(dir, "router.sock")
   const authoritySocket = resolve(dir, "authority.sock")
@@ -262,7 +267,7 @@ export async function dev9001Transport(c) {
       await readSystemFile(resolve(c.ui_root, "openscience-theme-preload.js")),
       await readSystemFile(new URL("../login-ready.js", import.meta.url)), loginPins) : undefined,
     authorityCredential:() => serviceKey,
-    accepts:req => edgeRequest(req, host),
+    httpDev, accepts:req => edgeRequest(req, host, httpDev),
     auth:(path, options) => authority(authoritySocket, path, options, assistant),
     registered:owner => routable.has(owner),
     current:route => route.cleanupOnly || active.get(route.owner) === route,

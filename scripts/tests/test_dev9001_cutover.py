@@ -517,7 +517,37 @@ def test_identity_does_not_allow_shared_database_or_gpu(site):
         c.validate(site.inventory, site.package)
 
 
-def test_edge_accepts_only_https_and_minimal_mounts(site, tmp_path):
+@pytest.mark.parametrize("role", [h.NEW_API, h.NEW_WORKER])
+def test_cpu_candidates_pin_disabled_features_and_keep_new_policy(site, role):
+    fragments = {"backend": c.r.runtime.required_settings(http_dev=True), "worker": {}, "edge": {}}
+    site.package["environment_fragments"] = fragments
+    original = deepcopy(fragments)
+    flags = h.flags(role, site.package, site.inventory)
+    expected = dict(
+        GPU_BROKER_ENABLED="false", GPU_BROKER_ENVIRONMENT="dev", GPU_PRELOAD_MODE="lazy",
+        NVIDIA_VISIBLE_DEVICES="void", CUDA_VISIBLE_DEVICES="", WEB_CONCURRENCY="1",
+        MONOMER_MD_SUBMIT_ENABLED="false", MONOMER_DFT_SUBMIT_ENABLED="false",
+        GEN_DEVICE="cpu", GEN_MODEL_ENABLED="false", OCSR_DEVICE="cpu", OCSR_ENABLED="false",
+        POLYTAO_DEVICE="cpu", POLYTAO_ENABLED="false", RETRO_DEVICE="cpu", RETRO_MODEL_ENABLED="false",
+        MONOMER_POLYMERIZATION_BATCH_ENABLED="true", DEPLOYMENT_DRAIN_ENABLED="true",
+        USAGE_METERING_ENABLED="true", USAGE_ENTITLEMENTS_ENABLED="true", USAGE_ENTITLEMENTS_ALLOW_EXAMPLE="false",
+    )
+    assert expected.items() <= flags.items()
+    projected = h.projection(flags)
+    for key, value in expected.items():
+        assert json.dumps(key) in projected and json.dumps(f"{key}={value}") in projected
+    if role == h.NEW_API:
+        assert flags["OPENSCIENCE_DEV9001_HTTP"] == "1"
+        assert flags["RF_PREDICTION_NUMERIC_PROCESSES"] == "8"
+        assert flags["USAGE_ENTITLEMENTS_POLICY_FILE"] == "/run/dev9001/policy.json"
+    else:
+        assert flags["USAGE_ENTITLEMENTS_POLICY_FILE"] == "/run/policy.json"
+    for edge in (h.CLOSED, h.BACK):
+        assert h.flags(edge, site.package, site.inventory) == {"NVIDIA_VISIBLE_DEVICES": "void", "CUDA_VISIBLE_DEVICES": ""}
+    assert fragments == original
+
+
+def test_edge_protocol_and_minimal_mounts(site, tmp_path):
     role = h.BACK
     site.package["environment_fragments"] = {"edge": {}}
     flags = h.flags(role, site.package, site.inventory)
@@ -544,6 +574,44 @@ def test_edge_accepts_only_https_and_minimal_mounts(site, tmp_path):
                 dict(pg_extra="x"), dict(flags=["NVIDIA_VISIBLE_DEVICES=all", None])):
         with pytest.raises(ValueError):
             check(**bad)
+
+
+    site.release.update(http_dev=True, parent="http://114.214.255.154:9001", agent="http://114.214.255.154:9001")
+    with pytest.raises(ValueError):
+        c.validate(site.inventory, site.package)
+    site.inventory["ca_sha256"] = None
+    c.validate(site.inventory, site.package)
+    with pytest.raises(ValueError):
+        check()
+    assert check(mounts=[m for m in binds if m["Destination"] != "/run/dev9001/tls"]) == "running"
+
+
+def test_http_smoke_is_loopback_only_and_does_not_follow_redirects(site, monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    page = tmp_path / "web/rollback/index.html"
+    page.parent.mkdir(parents=True)
+    page.write_text("closed")
+    calls = []
+    redirect = False
+    def client(host, port, timeout):
+        assert (host, port) == ("127.0.0.1", 9001)
+        conn = MagicMock()
+        def request(method, path, headers):
+            assert headers["Host"] == h.r.edge.LEGACY_HOST
+            calls.append(path)
+            res = conn.getresponse.return_value.__enter__.return_value
+            res.status = 200 if path in ("/index.html", "/health") else 404
+            res.getheader.return_value = "/" if redirect else None
+            res.read.return_value = b'{"status":"ok"}' if path == "/health" else b"closed"
+        conn.request.side_effect = request
+        return conn
+    monkeypatch.setattr(h.http.client,"HTTPConnection",client)
+    site.release.update(http_dev=True, parent="http://114.214.255.154:9001", agent="http://114.214.255.154:9001")
+    h.http_probe(tmp_path, site.release, h.BACK)
+    assert calls == ["/index.html", "/health", h.r.edge.TICKET, "/internal/deployment/status", "/assistant/"]
+    redirect = True
+    with pytest.raises(ValueError):
+        h.http_probe(tmp_path, site.release, h.BACK)
 
 
 def test_smoke_pins_local_tls_and_forbids_assistant_and_internal_routes(site, monkeypatch, tmp_path):

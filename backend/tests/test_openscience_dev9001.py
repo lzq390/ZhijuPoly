@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.auth.middleware import AuthenticationMiddleware
+from app.auth.dev9001_origins import HTTP_COOKIE, HTTP_ORIGIN, HTTP_SWITCH, validate_origins
 from app.auth.openscience_dev9001 import dev9001_config, dev9001_origins
 from app.auth.router import router
 from app.auth.settings import AuthSettings
@@ -270,6 +271,95 @@ def assistant_environment(authority_environment, monkeypatch):
         "OPENSCIENCE_M2_ROUTER_TOKEN_FILE": "/exchange/key",
     }.items():
         monkeypatch.setenv(name, value)
+
+
+@pytest.fixture
+def http_settings(assistant_environment, monkeypatch):
+    from app.auth.openscience_dev9001 import authority_settings
+
+    for name, value in {
+        HTTP_SWITCH: "1", "AUTH_COOKIE_NAME": HTTP_COOKIE, "AUTH_COOKIE_SECURE": "false",
+        "ALLOWED_ORIGINS": HTTP_ORIGIN, "OPENSCIENCE_DEV9001_PARENT_ORIGIN": HTTP_ORIGIN,
+        "OPENSCIENCE_DEV9001_AGENT_ORIGIN": HTTP_ORIGIN,
+    }.items():
+        monkeypatch.setenv(name, value)
+    settings, parent, agent = authority_settings()
+    assert settings.dev9001_http and not settings.development_http_enabled
+    assert parent == agent == HTTP_ORIGIN
+    return settings
+
+
+@pytest.mark.parametrize("key,value", [
+    (HTTP_SWITCH, "0"), (HTTP_SWITCH, "true"), ("AUTH_COOKIE_NAME", "nexpoly_dev_9001"),
+    ("AUTH_COOKIE_SECURE", "true"), ("AUTH_PROD_HTTP_ENABLED", "true"),
+    ("AUTH_DEV_HTTP_ORIGINS", HTTP_ORIGIN), ("FORWARDED_ALLOW_IPS", "*"),
+    ("GPU_BROKER_ENVIRONMENT", "prod"), ("ALLOWED_ORIGINS", HTTP_ORIGIN + "," + PARENT),
+    ("OPENSCIENCE_DEV9001_PARENT_ORIGIN", HTTP_ORIGIN + "/"),
+    ("OPENSCIENCE_DEV9001_AGENT_ORIGIN", HTTP_ORIGIN.replace("9001", "9011")),
+])
+def test_http_development_is_exact_and_opt_in(http_settings, monkeypatch, key, value):
+    from app.auth.openscience_dev9001 import authority_settings
+
+    with pytest.raises(ValueError):
+        validate_origins(HTTP_ORIGIN, HTTP_ORIGIN)
+    with pytest.raises(ValueError):
+        validate_origins(PARENT, AGENT, http_dev=True)
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError):
+        authority_settings()
+
+
+def test_http_platform_exact_edge_cookie_preload_and_csrf(http_settings):
+    from app.auth.service import AuthService, csrf_token
+
+    app = FastAPI()
+    auth = app.state.auth = IdentityFixture(http_settings)
+    bindings = app.state.entitlement_repository = Bindings()
+    auth.connection = bindings.connection
+    login_fixture = auth.login
+    token = "P" * 43
+
+    def issue(*args, **kwargs):
+        session, key = login_fixture(*args, **kwargs)
+        auth.sessions[token] = auth.sessions.pop(key)
+        return session, token
+
+    auth.login = issue
+    app.include_router(router)
+    app.add_middleware(AuthenticationMiddleware, auth_service=auth)
+    host = urlsplit(HTTP_ORIGIN).netloc
+    edge = {"X-Forwarded-Host": host, "X-Forwarded-Port": "9001", "X-Forwarded-Proto": "http"}
+    login_path = "/api/v1/auth/login"
+    body = {"username": "fixture-a", "password": "unused"}
+
+    async def socket(scope, receive, send):
+        await app({**scope, "client": None, "server": None}, receive, send)
+
+    assert TestClient(app, base_url=HTTP_ORIGIN).get(SESSION, headers=edge).status_code == 403
+    with TestClient(socket, base_url=HTTP_ORIGIN, headers=edge) as browser:
+        for bad in ({}, {"Origin": "null"}, {"Origin": PARENT}, {"Origin": HTTP_ORIGIN, "Host": "other:9001"},
+                    {"Origin": HTTP_ORIGIN, "X-Forwarded-Proto": "https"}, {"Origin": HTTP_ORIGIN, "Forwarded": "x"}):
+            assert browser.post(login_path, json=body, headers=bad).status_code == 403
+        assert auth.login_calls == 0
+        response = browser.post(login_path, json=body, headers={"Origin": HTTP_ORIGIN})
+        assert response.status_code == 200 and response.json()["capabilities"][HINT]
+        cookie = response.headers["set-cookie"]
+        assert cookie.startswith(HTTP_COOKIE + "=") and "HttpOnly" in cookie and "Secure" not in cookie
+        assert "Path=/" in cookie and "Domain=" not in cookie and "SameSite=lax" in cookie
+        assert browser.get(SESSION).json()["capabilities"][HINT]
+        current = f"{HTTP_COOKIE}={token}"
+        assert browser.get(SESSION, headers={"Cookie": f"nexpoly_dev_session=old; {current}"}).status_code == 200
+        assert browser.get(SESSION, headers={"Cookie": f"{current}; {current}"}).status_code == 400
+        assert browser.get(SESSION, headers={"Origin": HTTP_ORIGIN.replace("9001", "9000")}).status_code == 403
+        logout = "/api/v1/auth/logout"
+        headers = {"Origin": HTTP_ORIGIN, "X-Session-Context": "session-1"}
+        assert browser.post(logout, headers=headers).status_code == 403
+        headers["X-CSRF-Token"] = csrf_token(token)
+        assert browser.post(logout, headers={**headers, "X-Session-Context": "stale"}).status_code == 409
+        assert browser.post(logout, headers=headers).status_code == 204
+        assert not browser.get(SESSION).json()["authenticated"]
+    legacy = AuthSettings("unused", "unused", "unused")
+    assert AuthService(legacy)._session_hash(token) != AuthService(http_settings)._session_hash(token)
 
 
 @pytest.mark.parametrize("variable,value", [

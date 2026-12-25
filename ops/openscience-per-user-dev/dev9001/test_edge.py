@@ -94,14 +94,15 @@ class Edge(unittest.TestCase):
             threading.Thread(target=service.serve_forever, args=(0.05,), daemon=True).start()
 
     @contextmanager
-    def nginx(self, variant="isolated", monitoring=False, *, platform=None):
+    def nginx(self, variant="isolated", monitoring=False, *, platform=None, http_dev=False):
         site = self.root / variant
         assets = site / "assets/ketcher/v1"
         assets.mkdir(parents=True, exist_ok=True)
         (assets / "sample.js").write_text("verified")
         (site / "index.html").write_text(variant)
-        config = render(PARENT, WORKSPACE, variant, monitoring=monitoring)
-        self.assertEqual(config.count("listen 9001 ssl"), 3)
+        pair = ("http://" + LEGACY_HOST,)*2 if http_dev else (PARENT, WORKSPACE)
+        config = render(*pair, variant, monitoring=monitoring, http_dev=http_dev)
+        self.assertEqual(config.count("listen 9001 ssl"), 0 if http_dev else 3)
         self.assertNotRegex(config, r"proxy_pass (?!http://unix:/run/dev9001/)")
         if platform:
             config = config.replace("/run/dev9001/platform.sock", str(platform))
@@ -109,8 +110,8 @@ class Edge(unittest.TestCase):
         listener.unlink(missing_ok=True)
         config = (config.replace("/tmp/dev9001", f"{self.root}/temp").replace("/run/dev9001", str(self.root))
                   .replace("/etc/nginx/mime.types", str(self.root / "mime.types"))
-                  .replace("/srv/dev9001/www", str(self.root)).replace("listen 9001 ssl", f"listen unix:{listener} ssl"))
-        self.assertEqual(re.findall(r"\blisten (\S+)", config), [f"unix:{listener}"] * 3)
+                  .replace("/srv/dev9001/www", str(self.root)).replace("listen 9001 ", f"listen unix:{listener} "))
+        self.assertEqual(re.findall(r"\blisten (\S+)", config), [f"unix:{listener}"] * (1 if http_dev else 3))
         path = self.root / "nginx.conf"
         path.write_text(config)
         cmd = ["nginx", "-e", "stderr", "-p", str(self.root), "-c", str(path)]
@@ -153,6 +154,34 @@ class Edge(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(PARENT, WORKSPACE, "../isolated")
         self.assertNotIn("authority.sock", render(PARENT, WORKSPACE))
+
+    def test_http_ip_only(self):
+        origin = "http://" + LEGACY_HOST
+        for bad in (PARENT, origin+"/", origin+"0", origin.replace("9001", "9000")):
+            with self.assertRaises(ValueError):
+                render(origin, bad, http_dev=True)
+        with self.assertRaises(ValueError):
+            render(origin, origin)
+        for variant in VARIANTS:
+            with self.nginx(variant, http_dev=True):
+                params = dict(sni=None, host=LEGACY_HOST)
+                self.assertEqual(self.fetch("/", **params)[1], variant.encode())
+                self.fetch("/", 421, sni=None, host="114.214.255.154:9000")
+                self.fetch("/api/v1/auth/login", 403, method="POST", headers={"Origin": PARENT}, **params)
+                for path in ("/internal/xyz", "/mcp", "/_nexpoly/status", "/openscience-api/session"):
+                    self.fetch(path, 404, **params)
+                session = "nexpoly_dev_9001_http=" + "a"*43
+                self.fetch("/api/v1/auth/session", 400, headers={"Cookie": session+"; other=x; "+session}, **params)
+                data = json.loads(self.fetch("/api/v1/auth/session", headers={
+                    "Cookie":"other=no; "+session, "X-Forwarded-Proto":"https"}, **params)[1])
+                self.assertEqual(data["headers"]["cookie"], session)
+                self.assertEqual(data["headers"]["x-forwarded-proto"], "http")
+                self.assertEqual(data["service"], "platform")
+                status = 200 if variant == "isolated" else 404
+                _, reply = self.fetch("/assistant/_nexpoly/status", status, **params)
+                if status == 200:
+                    self.assertEqual(json.loads(reply)["service"], "router")
+                self.fetch(TICKET, status, method="POST", headers={"Origin": origin}, **params)
 
     def test_sni_host_and_private_paths(self):
         with self.nginx():

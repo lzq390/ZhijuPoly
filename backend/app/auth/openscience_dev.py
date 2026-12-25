@@ -89,6 +89,7 @@ class Redeem(BaseModel):
     handoff_id: UUID
     parent_origin: str = Field(max_length=256)
     agent_origin: str = Field(max_length=256)
+    http_session_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", strict=True, max_length=64)
 
 
 class Validate(BaseModel):
@@ -252,7 +253,7 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
                 403, "Workspace router authentication required", headers={"Cache-Control": "no-store"}
             )
 
-    def current_grant(conn, owner, login_id, *, portal_prediction=False):
+    def current_grant(conn, owner, login_id, *, portal_prediction=False, http_session_hash=None):
         ordinary = runtime and portal_prediction and str(owner) not in owner_workspaces
         if runtime and (str(owner) == runtime_profile.control
                         or (str(owner) not in owner_workspaces and not ordinary)):
@@ -260,6 +261,10 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
         if platform_login and not dev9001.allowed_database(conn, runtime=runtime):
             raise HTTPException(403, "Unexpected workspace database role")
         with timing.stage("grant_login"):
+            # Bind an HTTP exchange to the portal session under the same locks
+            # as the ordinary login check. The raw cookie never reaches M2 here.
+            binding = " AND s.token_hash=%s" if http_session_hash is not None else ""
+            params = (login_id, owner) if not binding else (login_id, owner, bytes.fromhex(http_session_hash))
             row = conn.execute(
                 """
                 SELECT s.created_at AS login_issued_at,s.expires_at, clock_timestamp() AS checked_at
@@ -267,9 +272,8 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
                  WHERE s.session_id=%s AND s.user_id=%s AND s.revoked_at IS NULL
                    AND s.expires_at>clock_timestamp() AND u.status='active'
                    AND NOT u.is_system AND NOT u.must_change_password
-                   FOR SHARE OF u,s
-            """,
-                (login_id, owner),
+            """ + binding + " FOR SHARE OF u,s",
+                params,
             ).fetchone()
         if row is None:
             raise HTTPException(401, "Login is no longer active")
@@ -406,15 +410,15 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
             "handoff_id": str(handoff),
             "expires_in": 60,
             "startup_timeout_seconds": startup_seconds,
-            "exchange_url": agent + "/_nexpoly/auth/exchange",
+            "exchange_url": agent + ("/assistant" if auth.settings.dev9001_http else "") + "/_nexpoly/auth/exchange",
         }
 
-    def inspect_handoff(conn, row):
+    def inspect_handoff(conn, row, *, http_session_hash=None):
         if not row or row["revoked_at"] is not None:
             raise HTTPException(401, "Workspace handoff is no longer active")
-        if runtime and (row["parent_origin"], row["agent_origin"]) != (parent, agent):
+        if (runtime or auth.settings.dev9001_http) and (row["parent_origin"], row["agent_origin"]) != (parent, agent):
             raise HTTPException(403, "Unexpected workspace handoff audience")
-        grant = current_grant(conn, row["owner_id"], row["login_id"])
+        grant = current_grant(conn, row["owner_id"], row["login_id"], http_session_hash=http_session_hash)
         if grant["workspace_user_id"] != row["workspace_user_id"]:
             raise HTTPException(403, "Workspace binding changed")
         return {**grant, "issued_at": row["issued_at"].timestamp(), "handoff_id": str(row["handoff_id"])}
@@ -423,6 +427,9 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
     def redeem(body: Redeem):
         if body.parent_origin != parent or body.agent_origin != agent:
             raise HTTPException(403, "Workspace audience mismatch")
+        if ((auth.settings.dev9001_http and body.http_session_hash is None)
+                or (not auth.settings.dev9001_http and "http_session_hash" in body.model_fields_set)):
+            raise HTTPException(403, "Workspace HTTP session binding mismatch")
         credential = secrets.token_urlsafe(32)
         with timing.database(auth.connection(), "auth") as conn:
             with timing.stage("handoff_lookup"):
@@ -434,7 +441,7 @@ def _authority(*, auth, parent, agent, environment, startup_seconds, mode, owner
                 """,
                     (body.handoff_id, digest(body.ticket), environment, parent, agent),
                 ).fetchone()
-            grant = inspect_handoff(conn, row)
+            grant = inspect_handoff(conn, row, http_session_hash=body.http_session_hash)
             with timing.stage("handoff_consume"):
                 redeemed = conn.execute(
                     """

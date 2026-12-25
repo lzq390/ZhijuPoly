@@ -1,6 +1,7 @@
 // Disposable P08 browser exercise. Only the already authenticated portal pages
 // issue HTTP. No credentials, record IDs or response text enter public reports.
 import assert from 'node:assert/strict'
+import {portal} from './origins.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {writeFileSync} from 'node:fs'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -46,8 +47,8 @@ export function businessPlan(smoke,withNine=false) {
 // The closure remains in one independent browser context for the entire run.
 // Every write uses this session's own CSRF token. Each auth/session read is
 // itself a measured request, including the initial check before creating data.
-function portalClient({owner,loginId}) {
-  if (location.origin !== 'https://app.dev.test:9001') throw Error('Unexpected portal')
+function portalClient({owner,loginId,portal}) {
+  if (location.origin !== portal) throw Error('Unexpected portal')
   let csrf
   return async ({path,method,body}) => {
     const headers = {'X-Session-Context':loginId}
@@ -381,7 +382,7 @@ export async function runBusiness(accounts,onBurst,smoke=false,captureUsage,smok
   try {
     await Promise.all(actors.map(async actor => {
       const {owner,loginId,index} = actor
-      actor.handle = await accounts[index].page.evaluateHandle(portalClient,{owner,loginId})
+      actor.handle = await accounts[index].page.evaluateHandle(portalClient,{owner,loginId,portal})
     }))
     for (const route of ['session','create','detail']) await check('initial',route)
     const start = performance.now()

@@ -70,7 +70,7 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
     monkeypatch.setattr(r.web, "source_revision", lambda: REV)
     monkeypatch.setattr(r.web, "git", lambda *cmd: TREE.encode() if cmd[0] == "rev-parse" else b"")
     seen = []
-    monkeypatch.setattr(r.web, "verify", lambda *v: seen.append(v))
+    monkeypatch.setattr(r.web, "verify", lambda *v, http_dev=False: seen.append((*v, http_dev)))
     monkeypatch.setattr(r.scope, "verify", lambda *a, **kw: live)
     monkeypatch.setattr(r.scope, "run", lambda *cmd: f"{cmd[-1]} {REV} {TREE}")
 
@@ -87,7 +87,7 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
     policy["version"] = r.dev9001_policy_version(owners=owners[:-1], control=owners[-1])
     args["policy_file_sha256"] = private(tmp_path/"policy", policy)
     output = prepare()
-    assert seen[-1] == (tmp_path / "web", args["parent"], args["agent"], PIN)
+    assert seen[-1] == (tmp_path / "web", args["parent"], args["agent"], PIN, False)
     assert output["default"] == "closed" and not output["gpu_granted"] and not output["activation_permitted"]
     assert output["media_sha256"] == r.scope.digest(MEDIA)
     assert set(output["edge"]) == {"closed", "rollback"}
@@ -96,6 +96,24 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
                for env in output["environment_fragments"].values())
     assert not any(item["user_id"] in json.dumps(output) for item in plan["owners"].values())
     assert output["policy_sha256"] == r.policy_sha256(policy)
+    https = dict(args)
+    args.update(parent="http://114.214.255.154:9001", agent="http://114.214.255.154:9001")
+    with pytest.raises(ValueError):
+        prepare()
+    args["http_dev"] = True
+    http = prepare()
+    assert seen[-1] == (tmp_path / "web", args["parent"], args["agent"], PIN, True)
+    assert http["default"] == "closed" and not http["activation_permitted"]
+    assert http["router"]["http_dev"] is True
+    for key in ("backend", "gateway", "router"):
+        assert http["environment_fragments"][key]["OPENSCIENCE_DEV9001_HTTP"] == "1"
+    assert http["environment_fragments"]["backend"]["AUTH_COOKIE_SECURE"] == "false"
+    assert http["environment_fragments"]["supervisor"]["NEXPOLY_DEV9001_ADMISSION_PROBE"] == "1"
+    assert "NEXPOLY_DEV9001_ADMISSION_PROBE" not in output["environment_fragments"]["supervisor"]
+    assert all("listen 9001 default_server" in value and "ssl" not in value and
+               "router.sock" not in value for value in http["edge"].values())
+    args.clear()
+    args.update(https)
     policy["version"] = r.dev9001_policy_version(owners=owners[1:], control=owners[0])
     args["policy_file_sha256"] = private(tmp_path/"policy", policy)
     with pytest.raises(ValueError, match="roster or control"):

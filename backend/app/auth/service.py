@@ -101,6 +101,13 @@ class AuthService:
         self.limiter = LoginLimiter()
         self.registration_limiter = LoginLimiter()
 
+    def _session_hash(self, token: str) -> bytes:
+        # The development profiles can use the same auth.sessions table. A
+        # renamed HTTP cookie must not authenticate on the legacy or TLS portal.
+        if self.settings.dev9001_http:
+            return hmac.digest(token.encode(), b'nexpoly/dev9001/http/session/v1', 'sha256')
+        return hashlib.sha256(token.encode()).digest()
+
     def register(self, username: str, password: str, peer: str):
         """Create the user, trigger-created free identity and first session atomically."""
         import psycopg
@@ -121,7 +128,7 @@ class AuthService:
                         VALUES(%s,%s,%s,false) RETURNING user_id,username,must_change_password''',
                         (user_id, username, encoded)).fetchone()
                     connection.execute('''INSERT INTO auth.sessions(session_id,user_id,token_hash,expires_at)
-                        VALUES(%s,%s,%s,%s)''', (session_id,user_id,hashlib.sha256(token.encode()).digest(),expires_at))
+                        VALUES(%s,%s,%s,%s)''', (session_id,user_id,self._session_hash(token),expires_at))
             except psycopg.errors.UniqueViolation:
                 raise HTTPException(409, '该用户名不可用，请更换用户名。') from None
         return {**user, 'session_id': session_id, 'session_max_age': max_age, 'expires_at': expires_at}, token
@@ -144,7 +151,7 @@ class AuthService:
             return connection.execute('''SELECT u.user_id,u.username,u.must_change_password,s.session_id
                 FROM auth.sessions s JOIN auth.users u USING(user_id)
                 WHERE s.token_hash=%s AND s.revoked_at IS NULL AND s.expires_at>now()
-                  AND u.status='active' AND NOT u.is_system''', (hashlib.sha256(token.encode()).digest(),)).fetchone()
+                  AND u.status='active' AND NOT u.is_system''', (self._session_hash(token),)).fetchone()
 
     @staticmethod
     def identity(session) -> Identity:
@@ -184,7 +191,7 @@ class AuthService:
                                                         isolated_origin=isolated_origin)
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=max_age)
             connection.execute('''INSERT INTO auth.sessions(session_id,user_id,token_hash,expires_at)
-                VALUES(%s,%s,%s,%s)''', (session_id,user['user_id'],hashlib.sha256(token.encode()).digest(),
+                VALUES(%s,%s,%s,%s)''', (session_id,user['user_id'],self._session_hash(token),
                                       expires_at))
         self.limiter.succeeded(attempt)
         return {**user, 'session_id': session_id, 'session_max_age': max_age, 'expires_at': expires_at}, token

@@ -12,6 +12,8 @@ done
 [[ ${DEV9001_BACKING_UUID:?} =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
 [[ ${DEV9001_CHAIN_TG:-0} =~ ^[01]$ && ${DEV9001_CHAIN_TWENTY:-0} =~ ^[01]$ ]]
 [[ ${DEV9001_CHAIN_POOLED:-0} =~ ^[01]$ && ${DEV9001_CHAIN_ASSISTANT:-0} =~ ^[01]$ ]]
+[[ ${DEV9001_CHAIN_HTTP:-0} =~ ^[01]$ ]]
+[[ ${DEV9001_CHAIN_HTTP:-0} == 0 || ${DEV9001_CHAIN_ASSISTANT:-0} == 0 ]]
 cidfile="$share/../pg.cid"
 [[ ! -e "$cidfile" && ! -L "$cidfile" ]]
 
@@ -29,11 +31,16 @@ args=(--rm --runtime=runc --pull=never --network none --read-only --log-driver=n
     --mount "type=bind,src=$(realpath -e "$uv_root"),dst=$uv_root,readonly"
     --mount "type=bind,src=$venv,dst=/ci-venv,readonly"
     --mount "type=bind,src=$share,dst=/exchange"
-    --env "DEV9001_BACKING_UUID=$DEV9001_BACKING_UUID" --workdir /repo)
+    --env "DEV9001_CHAIN_HTTP=${DEV9001_CHAIN_HTTP:-0}" --env "DEV9001_BACKING_UUID=$DEV9001_BACKING_UUID" --workdir /repo)
 if [[ ${DEV9001_CHAIN_TWENTY:-0} == 1 ]]; then
     [[ ${DEV9001_CHAIN_CPUS:-6} =~ ^(6|8)$ ]]
     args+=(--memory=8g --memory-swap=8g --cpus="${DEV9001_CHAIN_CPUS:-6}" --pids-limit=1024 --shm-size=256m
            --env DEV9001_CHAIN_TWENTY=1 --env "DEV9001_CHAIN_POOLED=${DEV9001_CHAIN_POOLED:-0}")
+    if [[ ${DEV9001_CHAIN_ASSISTANT:-0} == 0 && -n ${DEV9001_CHAIN_STACK_CORES:-} ]]; then
+        [[ ${DEV9001_CHAIN_HTTP:-0} == 1 && ${DEV9001_CHAIN_POOLED:-0} == 1 && ${DEV9001_CHAIN_CPUS:-6} == 8 ]]
+        [[ $DEV9001_CHAIN_STACK_CORES =~ ^[0-9]+(,[0-9]+){7}$ ]]
+        args+=(--cpuset-cpus="$DEV9001_CHAIN_STACK_CORES" --env DEV9001_CHAIN_COMPACT_API=1)
+    fi
 else
     args+=(--memory=3g --memory-swap=3g --cpus=3 --pids-limit=240)
 fi

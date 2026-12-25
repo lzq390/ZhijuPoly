@@ -1,9 +1,11 @@
 # 9001 关闭隔离功能时的切换与 L2 回退
 
+默认使用下文的 HTTPS 配置。另选[受控 HTTP 模式](release.md)时，全程保持同一种协议。回退桥使用 `--http-dev`，固定同一 IP 和 9001 端口，检查 HTTP Origin 及代理头，使用单独的 HTTP 登录 Cookie。无需 TLS 文件和挂载。入口检查只连接回环并指定原 Host，禁止跳转，验证门户内容、健康、内部路径、签票和 `/assistant/` 均符合关闭状态。旧 API 不识别新版会话域，回退后需要重新登录。两套方案均须执行停写和撤权。
+
 `scripts/dev9001_cutover.py` 是有写入能力的执行器。默认只检查。仅适用已冻结的 9001 CPU 降级基线和相同的开发数据库。调用主体为原专用开发用户，使用完整、干净的候选源码和已锁定依赖的 Python 3.11。所有部署动作均须在另行授权的真实维护窗口内执行。
 
 - 执行器能操作原 Vite、API、批处理 Worker 和四个预建候选容器。原 Vite 只能停止。9000 与 9011 只采集身份摘要。开发 PostgreSQL 容器只核对身份、地址及健康。数据库写操作仅经独立开发账号调整停写行。禁止置换原检出、按项目批量停启、重建旧容器或覆盖数据库。
-- 仅切换 CPU 平台、唯一 Worker 和关闭入口的 HTTPS 门户。全局开关与 21 个绑定都须关闭，包括 U。不会启动实例、签票入口、M3、M4 或任一 GPU 会话。在此状态下受授权保护的预测可能不可用。恢复平台写入不授予助手使用权。见 [M4 与 GPU1](gpu.md)。
+- 仅切换 CPU 平台、唯一 Worker 和关闭入口的门户。全局开关与 21 个绑定都须关闭，包括 U。不会启动实例、签票入口、M3、M4 或任一 GPU 会话。在此状态下受授权保护的预测可能不可用。恢复平台写入不授予助手使用权。见 [M4 与 GPU1](gpu.md)。
 - 宿主须已缓存[交接包](release.md)指定的镜像。构建和树恢复遵循[容量限制](disk.md)。没有硬限额的宿主导入、解层、构建或恢复不在执行器内。程序不会创建账号、改授权、安装数据库、做备份或自行认定业务写入兼容。以上各项需独立完成或提供证据。
 
 ## 发布目录
@@ -42,6 +44,7 @@
 
 - 统一使用执行用户的数字 UID:GID、runc、private IPC、只读根、去掉全部 capabilities、无设备、无特权、重启策略 no、日志驱动 none 和 `--tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777`。绑定均为 rprivate。环境按 `dev9001_host.flags(role, package, inventory)` 逐项设置。镜像必须包含对应程序、Python 依赖和必要的离线资产。
 - API 与 Worker 仅连接 `nexpoly_dev_default`，不发布端口。将原站 `.runtime/state/monomer-polymerization-batch` 读写绑定到 `/app/.runtime/monomer-polymerization-batch`。两者都明确启用批处理并指定此目录。禁止接管仍有写入者的存储。
+- 预建 API 和 Worker 时用 `dev9001_host.flags` 的完整输出覆盖镜像默认值。两者沿用冻结的 CPU 业务开关，关闭 GPU Broker、单体 MD 和 DFT 提交，关闭生成模型、OCSR、逆合成和 PolyTao 并将四者设备指定为 CPU，保留 `GPU_PRELOAD_MODE=lazy`。新站使用 `NVIDIA_VISIBLE_DEVICES=void`、空的 `CUDA_VISIBLE_DEVICES` 和 `USAGE_ENTITLEMENTS_ENABLED=true`，保持计量开启，禁止示例策略。缺项或不匹配会阻止切换。
 - API 运行 `python -m app.dev9001_runtime`。`closed/` 读写绑定至 `/run/dev9001`，`control/` 读写绑定至 `/run/dev9001-control`。inputs 下除 Worker 凭据以外的五份输入按相对路径逐个只读绑定至 `/run/dev9001`。健康检查应实际通过平台套接字请求 `/health`。启用独立维护套接字后，只有 `GET /internal/deployment/status` 可经该管理套接字读到同一进程的计数。它拒绝转发头与 TCP 请求。旧 API 仅由固定容器内回环探测读取状态。
 - Worker 运行 `python -m app.monomer_polymerization_batch_worker`，同一命令附加 `--healthcheck` 作为健康检查。只读挂入 `/run/worker.pgpass` 和 `/run/policy.json`。健康检查在停写时可能直接成功，执行器还核对数据库 advisory lock 和宿主文件锁归属，恢复写入后要求新的可用心跳。
 - 两个边缘均使用 bridge 网络，唯一发布 `0.0.0.0:9001` 至容器 TCP 9001。启动命令为 `nginx -c /etc/nginx/nginx.conf -g 'daemon off;'`。只读挂入对应套接字目录到 `/run/dev9001`、`tls/` 到 `/run/dev9001/tls`、`web/` 到 `/srv/dev9001/www`、对应配置到 `/etc/nginx/nginx.conf`。回退额外依赖[用户级临时适配器](rollback.md)，无需系统级服务。两种边缘均禁止签票、内部接口和助手域访问。

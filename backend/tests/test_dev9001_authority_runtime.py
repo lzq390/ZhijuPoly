@@ -18,6 +18,7 @@ from fastapi import HTTPException, Request
 from app import dev9001_config as config
 from app.auth import openscience_delegation_dev as m3, openscience_dev9001 as dev
 from app.auth.context import Identity, current_identity, is_service_context, service_context
+from app.auth.dev9001_origins import HTTP_ORIGIN
 from app.auth.openscience_m4_model import BASE
 from app.auth.openscience_m4_tools import PREDICT, auto_prediction_scope, prediction_call
 
@@ -107,6 +108,71 @@ def test_runtime_factory_rejects_drift_after_profile_load(runtime, monkeypatch, 
     monkeypatch.setenv(key, value)
     with pytest.raises(ValueError):
         module.create_runtime_authority(profile)
+
+
+def test_http_exchange_binds_the_ticket_to_the_present_login(runtime, monkeypatch):
+    import hmac
+
+    module, tls_profile = runtime
+    module.Redeem.model_rebuild(_types_namespace=vars(module))
+    ticket = dict(ticket="T" * 43, handoff_id=uuid4(), parent_origin=PARENT, agent_origin=AGENT)
+    tls = module.create_runtime_authority(tls_profile)
+    tls_redeem = next(r.endpoint for r in tls.routes if r.name == "redeem")
+    for value in ("a" * 64, None):
+        with pytest.raises(HTTPException, match="HTTP session binding"):
+            tls_redeem(module.Redeem(**ticket, http_session_hash=value))
+
+    for key, value in {**config.required_settings(http_dev=True), "ALLOWED_ORIGINS": HTTP_ORIGIN,
+                       config.PARENT: HTTP_ORIGIN, config.AGENT: HTTP_ORIGIN}.items():
+        monkeypatch.setenv(key, value)
+    profile = config.load_profile()
+    assert profile.parent == profile.agent == HTTP_ORIGIN
+    with pytest.raises(ValueError):
+        module.create_runtime_authority(tls_profile)
+    monkeypatch.setattr(module, "runtime_postgres_connection", lambda _: nullcontext(object()))
+    monkeypatch.setattr(module, "resolve_billing_membership", lambda *a, **kw: dict(tier="member", paid_until=None))
+    app = module.create_runtime_authority(profile)
+    owner, login = next(iter(profile.owners)), uuid4()
+    token = "P" * 43
+    session_hash = hmac.digest(token.encode(), b"nexpoly/dev9001/http/session/v1", "sha256")
+    assert app.state.auth._session_hash(token) == session_hash
+    now = datetime.now(timezone.utc)
+    handoff = dict(parent_origin=HTTP_ORIGIN, agent_origin=HTTP_ORIGIN, owner_id=owner,
+                   workspace_user_id=owner, login_id=login, revoked_at=None, issued_at=now, handoff_id=ticket["handoff_id"])
+    consumed = []
+
+    def query(sql, args=()):
+        if "FROM openscience_m2.handoffs" in sql:
+            result = handoff
+        elif "UPDATE openscience_m2.handoffs" in sql:
+            consumed.append(args)
+            result = {"handoff_id": handoff["handoff_id"]}
+        elif "pg_has_role" in sql:
+            result = {"allowed": True}
+        elif "FROM auth.sessions" in sql:
+            assert "s.token_hash=%s" in sql and "FOR SHARE OF u,s" in sql and args[:2] == (login, owner)
+            result = (dict(login_issued_at=now, checked_at=now, expires_at=now + timedelta(minutes=1))
+                      if args[2] == session_hash else None)
+        else:
+            assert "lock_workspace" in sql
+            result = {"binding": owner}
+        return Mock(**{"fetchone.return_value": result})
+
+    conn = Mock()
+    conn.execute.side_effect = query
+    monkeypatch.setattr(app.state.auth, "connection", lambda: nullcontext(conn))
+    redeem = next(r.endpoint for r in app.routes if r.name == "redeem")
+    ticket.update(parent_origin=HTTP_ORIGIN, agent_origin=HTTP_ORIGIN)
+    with pytest.raises(HTTPException, match="HTTP session binding"):
+        redeem(module.Redeem(**ticket))
+    with pytest.raises(ValueError):
+        module.Redeem(**ticket, http_session_hash="0" * 63)
+    with pytest.raises(HTTPException, match="Login is no longer active"):
+        redeem(module.Redeem(**ticket, http_session_hash="a" * 64))
+    assert not consumed
+    response = redeem(module.Redeem(**ticket, http_session_hash=session_hash.hex()))
+    assert len(consumed) == 1 and json.loads(response.body)["session_id"] == str(login)
+    assert session_hash.hex().encode() not in response.body
 
 
 def test_portal_rechecks_live_owner_login_binding_and_membership(runtime, monkeypatch):

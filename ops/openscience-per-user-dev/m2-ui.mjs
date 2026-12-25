@@ -1,5 +1,7 @@
 // Adapt only the entry actually referenced by the reviewed November UI index.
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const entry = "/assets/index-production-52b20bca83f6.js";
 const digest = "52b20bca83f65772bb46e040d7252873ed90115c2910402abd11ed49d135a2f4";
@@ -56,4 +58,38 @@ export function patchUiAsset(pathname, originalText, parentOrigins, prioritizeSe
   const source = originalText.replace(anchor, "const trustedParent=XA(history.state?.npParent || document.referrer);return trustedParent&&" +
     JSON.stringify(parentOrigins) + ".includes(trustedParent)");
   return prioritizeSessions ? prioritizeFirstList(source) : source;
+}
+
+// Only the same-origin development profile mounts this immutable UI below
+// /assistant/. Keep the SDK's logical routes intact for snapshots, chat
+// navigation and deep links. m2-browser scopes history writes in the frame.
+export async function installDev9001HttpUi(uiRoot, assets, app) {
+  function replaceOnce(before, after) {
+    if (app.split(before).length !== 2) throw Error("Unexpected HTTP workspace bootstrap");
+    app = app.replace(before, () => after);
+  }
+  replaceOnce('gw=function(e){return"/"+e}', 'gw=function(e){return"/assistant/"+e}');
+  replaceOnce('location.pathname === "/"', 'location.pathname === "/assistant/"');
+  const logicalPath = 'window.location.pathname.slice("/assistant".length)';
+  replaceOnce("window.location.pathname.replace(", logicalPath + ".replace(");
+  replaceOnce("As(window.location.pathname,jn())", "As(" + logicalPath + ",jn())");
+  // Set the base before the SDK builds its Request (including POST bodies).
+  replaceOnce("}/openscience-api`", "}/assistant/openscience-api`");
+
+  // Dynamic module imports are relative. These fixed chunks also carry
+  // absolute font, sprite, WASM, worker and editor-control module URLs.
+  const scoped = source => source.replaceAll("/assets/", "/assistant/assets/").replaceAll("/fonts/", "/assistant/fonts/");
+  const chunks = [
+    "index-CLG89VVQ.css", "katex-DvXFAOB1.css", "katex-Cp579UoJ.css",
+    "RDKit_minimal-cV1tAl2p.js", "pdf.worker.min-BUZPQQf9.js", "session-DxSaVjPe.js",
+  ];
+  for (const file of chunks) {
+    const path = "/assets/" + file;
+    // Apply this last, preserving the verified M4 and quota editor patches.
+    const source = (assets.get(path) ?? await readFile(join(uiRoot, path))).toString("utf8");
+    const updated = scoped(source);
+    if (updated === source) throw Error("Unexpected HTTP workspace asset");
+    assets.set(path, updated);
+  }
+  return scoped(app);
 }
