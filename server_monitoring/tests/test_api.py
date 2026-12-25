@@ -464,6 +464,39 @@ def test_dev9001_rejects_invalid_origins_or_configurable_trust_targets(override)
         MonitoringConfig.model_validate({"enabled": True, "allowed_users": USERS, "dev9001": {**DEV9001, **override}})
 
 
+def test_dev9001_http_requires_exact_socket_profile_and_its_own_cookie(build):
+    origin = "http://114.214.255.154:9001"
+    cookie = "nexpoly_dev_9001_http=" + "a" * 43
+    profile = dict(http_dev=True, parent_origin=origin, agent_origin=origin)
+    for bad in ({"http_dev": False}, {"http_dev": "true"}, {"agent_origin": origin + "/assistant/"},
+                {"parent_origin": origin.replace("9001", "9000")}):
+        with pytest.raises(ValueError):
+            MonitoringConfig.model_validate({"dev9001": {**profile, **bad}})
+    write_json(build.config_path, {"enabled": True, "state_dir": str(build.state), "allowed_users": USERS,
+                                   "dev9001": profile})
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        assert str(request.url) == origin + "/api/v1/auth/session"
+        assert request.headers["cookie"] == cookie and request.headers["origin"] == origin
+        assert request.headers["x-forwarded-proto"] == "http"
+        return httpx.Response(200, json=session(2))
+
+    app = create_app(build.config_path, dev9001=True, auth_transport=httpx.MockTransport(upstream), clock=lambda: NOW)
+    headers = {**EDGE_HEADERS, "Host": "114.214.255.154:9001", "X-Forwarded-Host": "114.214.255.154:9001",
+               "X-Forwarded-Proto": "http", "Cookie": cookie + "; nexpoly_dev_9001=other"}
+    path = f"{PREFIX}/access"
+    assert TestClient(app).get(path, headers=headers).status_code == 403
+    client = unix_client(app)
+    assert client.get(path, headers=headers).status_code == 200
+    for bad in ({"Origin": "null"}, {"X-Forwarded-Proto": "https"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert client.get(path, headers={**headers, **bad}).status_code == 403
+    for bad in (EDGE_HEADERS["Cookie"], f"{cookie}; {cookie}"):
+        assert client.get(path, headers={**headers, "Cookie": bad}).status_code == 401
+    assert len(calls) == 1
+
+
 def test_dev9001_session_uses_fixed_socket_parent_and_only_its_own_cookie(build, monkeypatch):
     calls = []
 

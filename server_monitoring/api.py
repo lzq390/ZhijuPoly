@@ -24,6 +24,8 @@ from .task_history_models import validate_task_history
 AUTH_URL = "http://127.0.0.1:18000/api/v1/auth/session"
 COOKIE_NAME = "nexpoly_dev_session"
 DEV9001_COOKIE_NAME = "nexpoly_dev_9001"
+DEV9001_HTTP_COOKIE = "nexpoly_dev_9001_http"
+DEV9001_HTTP_ORIGIN = "http://114.214.255.154:9001"
 DEV9001_PLATFORM_SOCKET = "/run/dev9001/platform.sock"
 DEV9001_MONITORING_SOCKET = "/run/dev9001/monitoring.sock"
 EXPECTED_USERNAMES = frozenset({"zhiju000", "zhiju001", "zhiju002"})
@@ -63,17 +65,22 @@ class Dev9001Config(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     parent_origin: str
     agent_origin: str
+    http_dev: bool = False
 
     @model_validator(mode="after")
-    def sibling_origins(self):
+    def entry_origins(self):
+        if self.http_dev:
+            if self.parent_origin != DEV9001_HTTP_ORIGIN or self.agent_origin != DEV9001_HTTP_ORIGIN:
+                raise ValueError("Expected the fixed development HTTP entry on port 9001")
+            return self
         domain = _dns_parent(self.parent_origin)
         if not domain or self.parent_origin == self.agent_origin or _dns_parent(self.agent_origin) != domain:
             raise ValueError("Expected different sibling HTTPS origins on port 9001")
         return self
 
     def edge_headers(self) -> dict[str, str]:
-        host = self.parent_origin.removeprefix("https://")
-        return {"host": host, "x-forwarded-host": host, "x-forwarded-port": "9001", "x-forwarded-proto": "https"}
+        scheme, host = self.parent_origin.split("://")
+        return {"host": host, "x-forwarded-host": host, "x-forwarded-port": "9001", "x-forwarded-proto": scheme}
 
 
 class MonitoringConfig(BaseModel):
@@ -184,7 +191,9 @@ def _session_cookie(request: Request, cookie_name: str) -> str:
     for header in request.headers.getlist("cookie"):
         for part in header.split(";"):
             name, separator, value = part.strip().partition("=")
-            if separator and name == cookie_name:
+            if name.strip() == cookie_name and (not separator or name != cookie_name):
+                raise _reject(401, "authentication_required")
+            if name == cookie_name:
                 matches.append(value)
     if len(matches) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", matches[0]):
         raise _reject(401, "authentication_required")
@@ -208,11 +217,14 @@ async def _verify_session(request: Request, transport: httpx.AsyncBaseTransport 
                 or any(request.headers.getlist(k) != [v] for k, v in edge.items())
                 or request.headers.getlist("origin") not in ([], [dev9001.parent_origin])):
             raise _reject(403, "untrusted_origin")
-        cookie = _session_cookie(request, DEV9001_COOKIE_NAME)
-        # TLS terminates at the edge. Reconstruct the platform's trusted HTTPS
-        # metadata from configuration and send HTTP exclusively over its socket.
+        name = DEV9001_HTTP_COOKIE if dev9001.http_dev else DEV9001_COOKIE_NAME
+        cookie = _session_cookie(request, name)
+        if dev9001.http_dev and (len(cookie) != 43
+                                 or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"], ["none"])):
+            raise _reject(403, "untrusted_origin")
+        # Reconstruct the approved edge metadata and use the fixed socket.
         url = f"http://{edge['host']}/api/v1/auth/session"
-        headers = {**edge, "origin": dev9001.parent_origin, "cookie": f"{DEV9001_COOKIE_NAME}={cookie}"}
+        headers = {**edge, "origin": dev9001.parent_origin, "cookie": f"{name}={cookie}"}
         if transport is None:
             transport = httpx.AsyncHTTPTransport(uds=DEV9001_PLATFORM_SOCKET, trust_env=False)
     try:

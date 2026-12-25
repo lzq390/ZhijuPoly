@@ -13,7 +13,7 @@ from uuid import UUID
 
 from psycopg.conninfo import conninfo_to_dict
 
-from app.auth.dev9001_origins import validate_origins
+from app.auth.dev9001_origins import HTTP_COOKIE, HTTP_SWITCH, http_enabled, validate_origins
 
 assembling = ContextVar("dev9001_assembling", default=False)
 ROOT = Path("/run/dev9001")
@@ -57,11 +57,20 @@ class RuntimeProfile:
     control: str
 
 
+def required_settings(*, http_dev=False):
+    if type(http_dev) is not bool:
+        raise ValueError("Expected an explicit development protocol")
+    if http_dev:
+        return {**REQUIRED, HTTP_SWITCH: "1", "AUTH_COOKIE_SECURE": "false", "AUTH_COOKIE_NAME": HTTP_COOKIE}
+    return dict(REQUIRED)
+
+
 def validate_environment(env):
-    for name, value in REQUIRED.items():
+    http_dev = http_enabled(env)
+    for name, value in required_settings(http_dev=http_dev).items():
         if env.get(name) != value:
             raise ValueError(f"Missing or inconsistent development setting {name}")
-    parent, agent = validate_origins(env.get(PARENT, ""), env.get(AGENT, ""))
+    parent, agent = validate_origins(env.get(PARENT, ""), env.get(AGENT, ""), http_dev=http_dev)
     if parent.endswith((".test:9001", ".invalid:9001", ".localhost:9001")) or env.get("ALLOWED_ORIGINS") != parent:
         raise ValueError("A dedicated development origin is required")
     forbidden = ("AUTH_DEV_HTTP_ORIGINS", "AUTH_ISOLATED_AB_SESSION_POLICY", "AUTH_ISOLATED_ACCEPTANCE_POLICY",
@@ -72,7 +81,7 @@ def validate_environment(env):
         raise ValueError("Development session, entitlement or billing boundary is invalid")
     for key, value in env.items():
         if (value and key.startswith(("DEV9001_", "OPENSCIENCE_", "M3_", "M4_", "NEXPOLY_CAPACITY20_"))
-                and key not in REQUIRED and key not in {PARENT, AGENT}):
+                and key not in REQUIRED and key not in {PARENT, AGENT, HTTP_SWITCH}):
             raise ValueError("Unexpected legacy, seed or disposable runtime settings")
     if env.get("PI_POSTGRES_DSN") and env["PI_POSTGRES_DSN"] != env.get("APP_POSTGRES_DSN"):
         raise ValueError("PI requires the owner-bound development application connection")

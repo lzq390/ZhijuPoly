@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import Request
 
-from .dev9001_origins import validate_origins
+from .dev9001_origins import HTTP_COOKIE, HTTP_ORIGIN, http_enabled, validate_origins
 from .settings import AuthSettings
 
 
@@ -27,12 +27,14 @@ _LOG = logging.getLogger(__name__)
 
 def dev9001_config(settings: AuthSettings) -> tuple[str, str] | None:
     parent, agent = os.getenv(_PARENT, ""), os.getenv(_AGENT, "")
-    if (settings.runtime_environment != "dev" or settings.cookie_secure is not True
-            or settings.cookie_name != "nexpoly_dev_9001"
-            or settings.allowed_origins != (parent,)):
-        return None
     try:
-        return validate_origins(parent, agent)
+        http_dev = http_enabled(os.environ)
+        secure, cookie = (False, HTTP_COOKIE) if http_dev else (True, "nexpoly_dev_9001")
+        if (settings.runtime_environment != "dev" or settings.cookie_secure is not secure
+                or settings.cookie_name != cookie
+                or settings.dev9001_http is not http_dev or settings.allowed_origins != (parent,)):
+            return None
+        return validate_origins(parent, agent, http_dev=http_dev)
     except ValueError:
         return None
 
@@ -45,21 +47,22 @@ def dev9001_origins(request: Request, settings: AuthSettings) -> tuple[str, str]
     host = urlsplit(parent).netloc
     if request.headers.getlist("host") != [host]:
         return None
-    if request.scope.get("scheme") != "https":
+    if settings.dev9001_http or request.scope.get("scheme") != "https":
         # Uvicorn with --no-proxy-headers exposes both addresses as None on
         # a Unix listener. Only the dedicated development edge may reach it.
         # A TCP request must never qualify merely by supplying proxy headers.
         scope = request.scope
         if (scope.get("scheme") != "http" or "client" not in scope or "server" not in scope
                 or scope["client"] is not None or scope["server"] is not None
-                or request.headers.getlist("x-forwarded-proto") != ["https"]
+                or request.headers.getlist("x-forwarded-proto") != ["http" if settings.dev9001_http else "https"]
                 or request.headers.getlist("x-forwarded-host") != [host]
                 or request.headers.getlist("x-forwarded-port") != ["9001"]
                 or "forwarded" in request.headers):
             return None
     supplied = request.headers.getlist("origin")
     # Same-origin session GETs can omit Origin. A login or ticket POST cannot.
-    if supplied != [parent] and not (request.method == "GET" and not supplied):
+    read = request.method == "GET" or (settings.dev9001_http and request.method == "HEAD")
+    if supplied != [parent] and not (read and not supplied):
         return None
     return origins
 
@@ -169,7 +172,8 @@ def authority_settings() -> tuple[AuthSettings, str, str]:
         if (os.getenv("DEV9001_DISPOSABLE_CI") != "1" or os.getenv("DEV9001_CHAIN_TG") != "1"
                 or os.getenv("OPENSCIENCE_M2_ENVIRONMENT") != "dev-9001"
                 or targets[0][0] != ("nexpoly_dev9001_test", "/m2pg", "5432")
-                or origins != ("https://app.dev.test:9001", "https://agent.dev.test:9001")
+                or origins != ((HTTP_ORIGIN, HTTP_ORIGIN) if settings.dev9001_http else
+                               ("https://app.dev.test:9001", "https://agent.dev.test:9001"))
                 or os.getenv("OPENSCIENCE_M2_ROUTER_TOKEN_FILE") != "/exchange/key"
                 or os.getenv("M4_LOCAL_MODEL") != INSTRUCT_MODEL
                 or any(k.startswith(("M3_", "M4_")) and k != "M4_LOCAL_MODEL" for k in os.environ)):
