@@ -572,7 +572,7 @@ jobs:
           import xml.etree.ElementTree as ET
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
           required = {"test_eight_spawned_forests_and_reuse_after_cancel",
-                      "test_routing_and_forwarded_headers", "test_closed_and_rollback",
+                      "test_routing_and_forwarded_headers", "test_closed_and_rollback", "test_http_ip_only",
                       "test_closes_all_and_is_idempotent", "test_closed_handover_never_restarts_the_database",
                       "test_real_process_hard_limit_in_disposable_child",
                       "test_closed_cutover_and_rollback_never_overlap_writers",
@@ -591,6 +591,7 @@ jobs:
           PY
           PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_db_pg16.py
           PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py
+          PYTHONPATH=backend:. python ops/openscience-per-user-dev/dev9001/verify_runtime_rf.py --http-dev
 
       - name: Run OpenScience M2/M3 authority integration
         if: matrix.shard == 0
