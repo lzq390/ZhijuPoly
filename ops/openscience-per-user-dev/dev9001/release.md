@@ -1,5 +1,7 @@
 # 9001 更新和回退交接
 
+本文的 B0/B1、备份容量及 L3 恢复要求适用于默认流程。已有 21 块专盘的 HTTP CPU 开发站可显式选择[直接更新](direct_update.md)，按该文交接，保留当前数据并仅支持兼容的应用回退。HTTPS 保持原流程。
+
 这组工具分别处理原站身份、发布配置、停写证据、紧急撤权和受限写入。只适用于 9001。dev9001_release.py 只向标准输出写 JSON，不启动服务，不执行数据库迁移，不修改入口或解除停写。[切换执行器](cutover.md)与 L1 的数据库操作具有独立的写入效果。任何检查失败均不得据此恢复流量。
 
 ## 先固定范围
@@ -20,7 +22,7 @@ python -IB scripts/dev9001_disk.py probe --data-bytes "$PEAK" --docker-bytes 0
 - 仅有单体 MD 导航的四个未暂存修改，分别为旧门户下的 `App.tsx`、`routing.ts`、`App.monomerMd.test.tsx` 和 `App.researchTools.test.tsx`。每个文件的字节摘要必须与回退构建的修复结果完全一致。暂存、部分修复、其他变动、隐藏索引标志和链接均拒绝。
 - 修复状态的 `legacy_navigation_sha256` 参与范围摘要。旧源干净时该字段不存在，两种状态不能相互替代。切换和恢复执行前均复核原文件，旧 Vite 停止后仍保留原检出及挂载。无需还原、提交或隐藏现场文件。GPU 模式仍要求干净检出。
 
-按[磁盘工具](disk.md)核算 B0、B1、增量、恢复及临时空间的同时峰值。每个新增输出都需受约束。未获得硬限额的构建、导入和普通目录完整恢复均不应继续。已缓存镜像可只读检查。零写入检查不能代替切换时的资源预算。
+默认按[磁盘工具](disk.md)核算 B0、B1、增量、恢复及临时空间的同时峰值。每个新增输出都需受约束。普通目录恢复和默认流程的构建、导入均需硬限额。直接更新仅对宿主镜像交付和预建改用逐批容量预检与监控。已缓存镜像可只读检查。零写入检查不能代替切换时的资源预算。
 
 ## 离线生成关闭配置
 
@@ -46,9 +48,10 @@ python -IB scripts/dev9001_release.py stage --dev-root "$DEV" \
 | 字段 | 值 |
 | --- | --- |
 | environment、mode、scope_sha256 | dev-9001，冻结的 cpu 或 gpu 模式和对应的范围摘要 |
-| revision、tree | 受信的最终合并提交和树，须与工具所在干净检出一致。主线合并、远端 CI 和镜像来源审批仍要独立核实 |
+| revision、tree | 受信的应用提交和树，须与干净检出或直接更新的独立工具提交父版本一致。主线合并、远端 CI 和镜像来源审批仍要独立核实 |
 | parent、agent | 默认同一域下不同的真实 HTTPS 主机名，均使用 9001 端口。不得使用演练源 |
-| images | backend、worker、edge、supervisor、router、gateway、m4 的本地不可变镜像 ID。形如 sha256 加冒号和 64 位小写十六进制。逐个核对 revision、tree 标签，不拉取 |
+| update_mode、tool_revision | 仅用于 HTTP 直接更新，前者固定为 `direct-no-backup`，后者仅在工具提交单独固定时提供。详见[直接更新](direct_update.md) |
+| images | 直接更新仅含 backend、worker、edge。默认流程另含 supervisor、router、gateway、m4。均使用本地不可变镜像 ID。形如 sha256 加冒号和 64 位小写十六进制。逐个核对 revision、tree 标签，不拉取 |
 | web_sha256 | 三包原始 manifest.json 的 SHA-256，使用原工具逐个核对成品和回退来源 |
 | plan_sha256、policy_file_sha256 | 原始计划和非示例策略文件的 SHA-256。包另给出与数据库对照的规范化策略摘要，以及逐户绑定的文件系统 UUID 集合摘要 |
 | existing_volumes | 已有专盘必须为 21。首次安装经独立核实没有旧专盘时填 0，不能用此值掩盖缺盘 |

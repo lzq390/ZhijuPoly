@@ -112,6 +112,11 @@ def test_assemble_binds_real_validators_without_emitting_owner_rows(tmp_path, mo
     assert "NEXPOLY_DEV9001_ADMISSION_PROBE" not in output["environment_fragments"]["supervisor"]
     assert all("listen 9001 default_server" in value and "ssl" not in value and
                "router.sock" not in value for value in http["edge"].values())
+    args["update_mode"] = r.DIRECT
+    args["images"] = {key: args["images"][key] for key in r.DIRECT_SERVICES}
+    direct = prepare()
+    assert direct["release"]["update_mode"] == r.DIRECT
+    assert direct["default"] == "closed" and not direct["activation_permitted"]
     args.clear()
     args.update(https)
     policy["version"] = r.dev9001_policy_version(owners=owners[1:], control=owners[0])
