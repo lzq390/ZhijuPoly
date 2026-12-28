@@ -51,7 +51,8 @@ class Site:
                               protected={"9000": PIN, "9011": PIN},
                               candidates={k: str(i)*64 for i, k in enumerate(h.SERVICES, 5)})
         c.validate(self.inventory, self.package)
-        self.rows = {k: dict(status="running" if k in c.OLD else "created", started="original", health="healthy")
+        self.rows = {k: dict(status="running" if k in c.OLD else "created", health="healthy",
+                             started="original" if k in c.OLD else "0001-01-01T00:00:00Z")
                      for k in c.OLD | c.NEW | {h.BACK}}
         self.events = []
         self.bridge = {"adapter": "unit"}
@@ -87,7 +88,10 @@ class Site:
         self.events.append(("bridge", start))
 
     def rollback_accounts(self):
-        assert self.current and self.rows[S.API]["status"] == "running"
+        assert self.rows[S.API]["status"] == "running"
+        if not self.current:
+            assert self.state["pending"]["action"] == "resume-old"
+            assert self.state["transaction"]["after"] == self.current_drain()
         self.events.append(("accounts", None))
         if self.failure == "accounts":
             raise ValueError("accounts")
@@ -148,6 +152,8 @@ class Site:
         pin = S.digest(evidence) if evidence else None
         auth = dict(action=action, state_sha256=S.digest(self.state), inventory_sha256=PIN, receipt_sha256=pin,
                     expires=int(time.time())+300)
+        if "update_mode" in self.release:
+            auth["update_mode"] = self.release["update_mode"]
         c.authorize(auth, action, self.state, pin, PIN)
         c.execute(self, deepcopy(self.state), action, auth, evidence, pin, lambda s: setattr(self, "state", deepcopy(s)))
 
@@ -328,6 +334,35 @@ def test_reclose_allows_only_a_known_worker_exit(site):
     site.do("freeze-new")
     assert site.current and not site.state["running"]
     assert ("stop", h.NEW_WORKER) not in site.events
+
+
+@pytest.mark.parametrize("role", [h.NEW_WORKER, h.CLOSED])
+def test_park_requires_same_generation_for_prior_exit(site, role):
+    site.do("deploy", site.prepare())
+    site.rows[role].update(status="exited", started="other")
+    with pytest.raises(ValueError, match="Unrelated exit"):
+        site.do("freeze-new")
+    site.rows[role]["started"] = site.state["running"][role]
+    site.do("freeze-new")
+    assert ("stop", role) not in site.events
+    assert site.current and not site.state["running"]
+    site.do("L2")
+    assert site.state["phase"] == "rollback-held"
+
+
+def test_worker_exit_between_status_and_stop_during_park(site, monkeypatch):
+    site.do("deploy", site.prepare())
+    status = site.status
+
+    def read_status(api):
+        if site.rows[h.CLOSED]["status"] == "exited":
+            site.rows[h.NEW_WORKER]["status"] = "exited"
+        return status(api)
+
+    monkeypatch.setattr(site, "status", read_status)
+    site.do("freeze-new")
+    assert ("stop", h.NEW_WORKER) not in site.events
+    assert site.current and not site.state["running"]
 
 
 def test_drain_waits_for_zero_and_rechecks_owner(site):
