@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import gzip
 import hashlib
 import io
 import os
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +102,110 @@ with tempfile.TemporaryFile() as out:
                        timeout=10, check=True)
 
 
+class DirectCapacityTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        data = Path(root.name)
+        self.ticket = dict(environment="dev-9001", update_mode="direct-no-backup", mode="cpu",
+                           parent="http://114.214.255.154:9001", agent="http://114.214.255.154:9001",
+                           http_dev=True, existing_volumes=21)
+        self.peak = 2 * disk.MIB
+        self.row = dict(enough(), docker_free_bytes=disk.FLOOR + disk.DIRECT_GROWTH + self.peak)
+        self.enterContext(patch.object(disk, "_require_operator"))
+        self.enterContext(patch.object(disk, "DATA", data))
+        self.enterContext(patch.object(disk, "CONTAINERD", data))
+        self.devices = self.enterContext(patch.object(disk, "_devices", return_value=(data.stat().st_dev,) * 2))
+        self.sample = self.enterContext(patch.object(disk, "_sample", side_effect=lambda _: self.row.copy()))
+
+    def test_direct_capacity_includes_peak_growth_and_metadata(self):
+        self.assertEqual(disk.DIRECT_GROWTH, 8 * 1024**3)
+        reserve = disk.MIB
+        self.row["data_free_bytes"] = disk.FLOOR + reserve + 8 * disk.MIB + (reserve + 99) // 100
+        result = disk.admit_direct(self.ticket, docker_bytes=self.peak, data_bytes=reserve)
+        self.assertEqual(result["docker_margin_bytes"], 0)
+        self.assertEqual(result["data_margin_bytes"], 0)
+        self.assertFalse(result["hard_limit"])
+        for key in self.row:
+            self.row[key] -= 1
+            with self.subTest(key=key), self.assertRaises(disk.DiskError):
+                disk.admit_direct(self.ticket, docker_bytes=self.peak, data_bytes=reserve)
+            self.row[key] += 1
+        with self.assertRaises(disk.DiskError):
+            disk.admit(data_bytes=reserve, docker_bytes=self.peak)
+
+    def test_direct_requires_explicit_mode_and_valid_budget_before_probe(self):
+        for key, value in (("environment", "prod"), ("update_mode", None), ("http_dev", 1), ("mode", "gpu"),
+                           ("agent", "http://114.214.255.154:9011"), ("parent", "http://114.214.255.154:9000"),
+                           ("existing_volumes", 21.0), ("existing_volumes", 0)):
+            with self.subTest(key=key), self.assertRaises(disk.DiskError):
+                disk.admit_direct({**self.ticket, key: value}, docker_bytes=1)
+        for peak, data in ((-1, 0), (True, 0), (2**63, 0), (1, -1), (1, False), (1, 2**63), (0, 1)):
+            with self.subTest(peak=peak, data=data), self.assertRaises(disk.DiskError):
+                with disk.monitor_direct(self.ticket, docker_bytes=peak, data_bytes=data):
+                    self.fail("invalid direct plan admitted")
+        self.devices.assert_not_called()
+
+    def test_direct_monitor_holds_exclusive_lock_and_rechecks_remaining_work(self):
+        with disk.monitor_direct(self.ticket, docker_bytes=self.peak) as guard:
+            with self.assertRaisesRegex(disk.DiskError, "another 9001"):
+                with disk.monitor_direct(self.ticket, docker_bytes=1):
+                    self.fail("overlapping writes")
+            self.row["docker_free_bytes"] -= disk.MIB
+            self.assertEqual(guard.check(remaining_docker_bytes=disk.MIB)["docker_margin_bytes"], 0)
+        with self.assertRaisesRegex(disk.DiskError, "closed"):
+            guard.check()
+        self.assertEqual(guard.report()["minimum"], self.row)
+        self.assertGreaterEqual(guard.report()["samples"], 3)
+        self.assertIsNone(guard.report()["failure"])
+        with self.assertRaises(disk.DiskError):
+            with disk.monitor_direct(self.ticket, docker_bytes=disk.MIB) as second:
+                self.row["docker_free_bytes"] -= 1
+                second.check(remaining_docker_bytes=disk.MIB)
+        self.assertTrue(second.report()["failure"])
+
+    def test_direct_background_failure_is_latched_before_the_next_request(self):
+        # Put the transient fault only on the watchdog thread. A manual check
+        # would otherwise see normal capacity and launch the next write.
+        foreground = threading.current_thread()
+        for fault in ("docker_free_bytes", "data_free_bytes", "available_memory_bytes", "sample_error"):
+            observed = threading.Event()
+
+            def sample(_devices):
+                row = self.row.copy()
+                if threading.current_thread() is not foreground and not observed.is_set():
+                    observed.set()
+                    if fault == "sample_error":
+                        raise OSError("unavailable")
+                    row[fault] = (disk.MEMORY_FLOOR if fault == "available_memory_bytes" else
+                                  disk.FLOOR + (disk.DIRECT_GROWTH if fault == "docker_free_bytes" else 0)) - 1
+                return row
+
+            self.sample.side_effect = sample
+            with self.subTest(fault=fault), patch.object(disk, "DIRECT_INTERVAL", 0.01):
+                with self.assertRaises(disk.DiskError):
+                    with disk.monitor_direct(self.ticket, docker_bytes=self.peak) as guard:
+                        self.assertTrue(observed.wait(timeout=2))
+                        with self.assertRaises(disk.DiskError):
+                            guard.check()
+                        # Even if the caller swallows the fault, exiting must fail.
+                self.assertTrue(guard.report()["failure"])
+
+    def test_direct_blocks_containerd_drift_and_post_action_failure(self):
+        with patch.object(disk, "CONTAINERD", disk.DATA / ".."):
+            with self.assertRaisesRegex(disk.DiskError, "containerd"):
+                disk.admit_direct(self.ticket, docker_bytes=self.peak)
+        with self.assertRaises(disk.DiskError):
+            with disk.monitor_direct(self.ticket, docker_bytes=self.peak):
+                self.row["docker_free_bytes"] = disk.FLOOR - 1
+        self.row["docker_free_bytes"] += self.peak + disk.DIRECT_GROWTH + 1
+        with self.assertRaisesRegex(RuntimeError, "operation failed"):
+            with disk.monitor_direct(self.ticket, docker_bytes=self.peak):
+                raise RuntimeError("operation failed")
+        with disk.monitor_direct(self.ticket, docker_bytes=self.peak) as retry:
+            retry.check()
+
+
 class BoundedOutputTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -118,6 +224,42 @@ class BoundedOutputTests(unittest.TestCase):
         p = patch.object(disk, *args, **kwargs)
         self.addCleanup(p.stop)
         return p.start()
+
+    def test_layer_zero_write_and_bounded_verified_staging(self):
+        raw = b"sample" * disk.MIB
+        blob = gzip.compress(raw)
+        packed = "sha256:" + hashlib.sha256(blob).hexdigest()
+        diff_id = "sha256:" + hashlib.sha256(raw).hexdigest()
+        info = disk._layer(io.BytesIO(blob), len(blob), packed, diff_id, len(raw))
+        self.limit.assert_called_once_with(0)
+        self.assertFalse(info["staged"] or info["docker_write_authorized"])
+        self.assertEqual(info["tar_bytes"], len(raw))
+        self.assertFalse(self.out.exists())
+        self.limit.reset_mock()
+        verified = disk._layer(io.BytesIO(blob), len(blob), packed, diff_id, len(raw), output=self.out)
+        self.limit.assert_called_once_with(len(blob))
+        self.assertTrue(verified["staged"])
+        self.assertEqual(self.out.read_bytes(), blob)
+        self.assertFalse(verified["docker_write_authorized"])
+
+    def test_layer_never_publishes_unverified_bytes(self):
+        raw = b"a" * (2 * disk.MIB + 13)
+        blob = gzip.compress(raw)
+        packed = "sha256:" + hashlib.sha256(blob).hexdigest()
+        diff_id = "sha256:" + hashlib.sha256(raw).hexdigest()
+        for data, size, digest, diff, cap in [
+            (blob, len(blob), packed, diff_id, len(raw) - 1),
+            (blob, len(blob), diff_id, diff_id, len(raw)),
+            (blob, len(blob), packed, packed, len(raw)),
+            (blob + blob, len(blob) * 2, packed, diff_id, len(raw)),
+            (blob, len(blob) - 1, packed, diff_id, len(raw)),
+            (blob[:-1], len(blob), packed, diff_id, len(raw)),
+            (blob[:-1], len(blob) - 1, packed, diff_id, len(raw)),
+            (b"bad", 3, packed, diff_id, len(raw)),
+        ]:
+            with self.subTest(size=size, cap=cap), self.assertRaises(disk.DiskError):
+                disk._layer(io.BytesIO(data), size, digest, diff, cap, output=self.out)
+            self.assertFalse(self.out.exists())
 
     def test_archive_reserves_before_read_and_publishes_once(self):
         payload = b"abc" * 177

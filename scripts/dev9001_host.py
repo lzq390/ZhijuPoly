@@ -346,9 +346,7 @@ class Host:
         for name in ("", BACK, CLOSED, "control", "inputs") + (() if self.http_dev else ("tls",)):
             private_dir(self.root / name)
         release = self.release
-        require(r.web.source_revision() == release["revision"]
-                and r.web.git("rev-parse", "HEAD^{tree}").decode().strip() == release["tree"]
-                and not r.web.git("status", "--porcelain", "--untracked-files=normal"), "Changed release")
+        require(r.release_source(release) == (release["revision"], release["tree"]), "Changed release")
         plan, policy = (self.root / "inputs" / name for name in ("plan.json", "policy.json"))
         keys = [r.runtime._private(self.root / "inputs" / name, 257).removesuffix(b"\n") for name in API_INPUTS[2:]]
         require(len(set(keys)) == 3 and all(re.fullmatch(rb"[a-zA-Z0-9_-]{32,256}", k) for k in keys),
@@ -367,9 +365,8 @@ class Host:
             r.origins(release["parent"], release["agent"], http_dev=self.http_dev)
             r.read(plan, release["plan_sha256"])
             r.read(policy, release["policy_file_sha256"])
-            r.image_ids(release["images"], release["revision"], release["tree"])
-            r.web.verify(self.root / "web", release["parent"], release["agent"], release["web_sha256"],
-                         http_dev=self.http_dev)
+            r.image_ids(release["images"], release["revision"], release["tree"], direct=r.direct_mode(release))
+            r.verify_portals(self.root / "web", release)
         if not self.http_dev:
             r.read(self.root / "ca.pem", self.inventory["ca_sha256"])
         for name in (CLOSED, BACK):

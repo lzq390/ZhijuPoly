@@ -545,6 +545,8 @@ jobs:
             scripts/tests/test_dev9001_chain.py \
             scripts/tests/test_dev9001_chain_archive.py \
             scripts/tests/test_dev9001_cutover.py \
+            scripts/tests/test_dev9001_candidates.py \
+            scripts/tests/test_dev9001_direct.py \
             scripts/tests/test_dev9001_disk.py \
             scripts/tests/test_dev9001_dual_gate.py \
             scripts/tests/test_dev9001_free_probe.py \
@@ -563,6 +565,7 @@ jobs:
             scripts/tests/test_dev9001_workspace.py \
             scripts/tests/test_build_dev9001_web.py \
             ops/openscience-per-user-dev/dev9001/test_authority_db.py \
+            ops/openscience-per-user-dev/dev9001/test_direct_roles.py \
             ops/openscience-per-user-dev/dev9001/test_close_access.py \
             ops/openscience-per-user-dev/dev9001/test_rollback_bridge.py \
             ops/openscience-per-user-dev/dev9001/test_runtime_db.py \
@@ -576,6 +579,14 @@ jobs:
                       "test_closes_all_and_is_idempotent", "test_closed_handover_never_restarts_the_database",
                       "test_real_process_hard_limit_in_disposable_child",
                       "test_closed_cutover_and_rollback_never_overlap_writers",
+                      "test_direct_no_backup_same_database_switch_and_rollback",
+                      "test_direct_role_plan_and_install",
+                      "test_engine_payloads_match_host_projection_and_keep_credentials_private",
+                      "test_layer_zero_write_and_bounded_verified_staging",
+                      "test_direct_background_failure_is_latched_before_the_next_request",
+                      "test_engine_warning_cannot_be_cleared_by_retry",
+                      "test_direct_handoff_detects_drift_before_drain[worker]",
+                      "test_direct_creation_uses_only_stopped_candidates_and_idempotent_journal",
                       "test_control_commit_retries_without_repeating_write",
                       "test_native_gpu1_admissions_cannot_schedule_gpu0_or_mask_other_claims",
                       "test_export_reuses_inode_and_publishes_only_verified_image",

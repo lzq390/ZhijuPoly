@@ -24,6 +24,7 @@ from task_usage.entitlement_policy import load_policy, policy_sha256
 from task_usage.entitlements import dev9001_policy_version
 
 ENV = "dev-9001"
+DIRECT = "direct-no-backup"
 SERVICES = {"backend", "worker", "edge", "supervisor", "router", "gateway", "m4"}
 DOMAINS = {"database", "roles", "files", "objects", "jobs", "receipts", "config", "versions"}
 INFLIGHT = {"rf_queued", "rf_running", "deliveries", "model_reservations", "delegations",
@@ -79,8 +80,55 @@ def origins(parent, agent, *, http_dev=False):
     return pair
 
 
-def image_ids(images, revision, tree):
-    fields(images, SERVICES)
+def direct_mode(ticket):
+    """Absence preserves the original checkpointed release contract."""
+    if "update_mode" not in ticket:
+        return False
+    require(ticket["update_mode"] == DIRECT and ticket["environment"] == ENV
+            and http_mode(ticket) and ticket["mode"] == "cpu"
+            and type(ticket["existing_volumes"]) is int and ticket["existing_volumes"] == 21,
+            "Direct update requires the existing 21-volume HTTP CPU site")
+    origins(ticket["parent"], ticket["agent"], http_dev=True)
+    return True
+
+
+DIRECT_SERVICES = frozenset(("backend", "worker", "edge"))
+DIRECT_TOOLS = frozenset("scripts/" + name + ".py" for name in (
+    "dev9001_candidates", "dev9001_release", "dev9001_cutover", "dev9001_host",
+    "dev9001_disk", "build_dev9001_web",
+))
+
+
+def image_services(ticket):
+    return DIRECT_SERVICES if direct_mode(ticket) else SERVICES
+
+
+def release_source(ticket):
+    """Require a clean tree. An optional controller-only commit is pinned separately."""
+    head = web.source_revision()
+    require(not web.git("status", "--porcelain", "--untracked-files=normal"), "Dirty source")
+    if "tool_revision" in ticket:
+        require(direct_mode(ticket) and head == ticket["tool_revision"]
+                and re.fullmatch("[a-f0-9]{40}", head), "Wrong direct controller")
+        revision = ticket["revision"]
+        require(re.fullmatch("[a-f0-9]{40}", revision)
+                and web.git("rev-list", "--parents", "-n1", "HEAD").decode().split() == [head, revision],
+                "Controller must directly follow the runtime revision")
+        changes = web.git("diff", "--name-only", "--no-renames", "-z", revision, head).decode().split("\0")
+        require(changes[-1] == "" and changes[:-1] and set(changes[:-1]) <= DIRECT_TOOLS,
+                "Controller changed application files")
+        return revision, web.git("rev-parse", "--verify", revision + "^{tree}").decode().strip()
+    return head, web.git("rev-parse", "--verify", "HEAD^{tree}").decode().strip()
+
+
+def verify_portals(bundles, ticket):
+    extra = {"runtime_revision": ticket["revision"]} if "tool_revision" in ticket else {}
+    web.verify(bundles, ticket["parent"], ticket["agent"], digest(ticket["web_sha256"]),
+               http_dev=http_mode(ticket), **extra)
+
+
+def image_ids(images, revision, tree, *, direct=False):
+    fields(images, DIRECT_SERVICES if direct else SERVICES)
     # Multiple services can use the very same image. Do not resolve tags or pull.
     require(all(isinstance(x, str) and IMAGE.fullmatch(x) for x in images.values()), "Mutable image")
     fmt = ('{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} '
@@ -93,19 +141,20 @@ def image_ids(images, revision, tree):
 
 def assemble(ticket, dev_root, bundles, plan, policy):
     http_dev = http_mode(ticket)
+    direct = direct_mode(ticket)
     fields(ticket, ("environment", "revision", "tree", "parent", "agent", "images", "scope_sha256",
-                    "mode", "web_sha256", "plan_sha256", "policy_file_sha256", "existing_volumes") + (("http_dev",) if http_dev else ()))
+                    "mode", "web_sha256", "plan_sha256", "policy_file_sha256", "existing_volumes")
+           + (("http_dev",) if http_dev else ()) + (("update_mode",) if direct else ())
+           + (("tool_revision",) if direct and "tool_revision" in ticket else ()))
     parent, agent = origins(ticket["parent"], ticket["agent"], http_dev=http_dev)
     require(ticket["environment"] == ENV and ticket["mode"] in ("gpu", "cpu"), "Wrong target")
     require(type(ticket["existing_volumes"]) is int and ticket["existing_volumes"] in (0, 21),
             "Unknown original storage")
-    rev = web.source_revision()
-    tree = web.git("rev-parse", "--verify", "HEAD^{tree}").decode().strip()
+    rev, tree = release_source(ticket)
     require((rev, tree) == (ticket["revision"], ticket["tree"]), "Unpinned source")
-    require(not web.git("status", "--porcelain", "--untracked-files=normal"), "Dirty source")
     live = scope.verify(dev_root, digest(ticket["scope_sha256"]), mode=ticket["mode"])
-    image_ids(ticket["images"], rev, tree)
-    web.verify(bundles, parent, agent, digest(ticket["web_sha256"]), http_dev=http_dev)
+    image_ids(ticket["images"], rev, tree, direct=direct)
+    verify_portals(bundles, ticket)
     # The plan has to identify A-T and the distinct, permanently closed control.
     roster = read(plan, ticket["plan_sha256"])
     require(len(roster) <= 65536, "Oversized roster")
@@ -116,6 +165,13 @@ def assemble(ticket, dev_root, bundles, plan, policy):
     require(reviewed["version"] == dev9001_policy_version(owners=owners, control=control),
             "Policy differs from the 9001 roster or control")
     require(live == scope.verify(dev_root, ticket["scope_sha256"], mode=ticket["mode"]), "Baseline drift")
+    return render_package(ticket, live, media, reviewed)
+
+
+def render_package(ticket, live, media, reviewed):
+    """Render verified inputs without host I/O. Host preflight still calls assemble."""
+    parent, agent = ticket["parent"], ticket["agent"]
+    http_dev = http_mode(ticket)
     old = {k: live["targets"][k]["id"] for k in scope.TARGETS}
     dependency = live["dependencies"][scope.DB]["id"]
     require(len({dependency, *old.values()}) == 4, "Shared target")
@@ -197,6 +253,34 @@ def stopped(receipt, revision):
     require(all(type(v) is int and v == 0 for v in receipt["inflight"].values()), "Outstanding writers")
 
 
+def direct_evidence(operation, package, receipt):
+    """Bind a stopped site to its database and media without claiming recoverability."""
+    common = {"environment", "operation", "package_sha256", "scope_sha256", "actor", "status",
+              "inflight", "all_closed", "update_mode", "database_id", "database_oid",
+              "observed_us", "volumes"}
+    extra = ({"old_targets"} if operation == "deploy" else
+             {"deploy_receipt_sha256", "compatible", "new_writers_stopped", "legacy_api_id",
+              "rollback_web_sha256", "legacy_socket_check_sha256", "accept_cpu_degradation"})
+    fields(receipt, common | extra)
+    require(receipt["update_mode"] == DIRECT and receipt["database_id"] == package["old"]["observe_only"][scope.DB]
+            and type(receipt["database_oid"]) is int and 0 < receipt["database_oid"] < 2**32
+            and type(receipt["observed_us"]) is int and receipt["observed_us"] > 0,
+            "Invalid direct update evidence")
+    if operation == "L2":
+        digest(receipt["deploy_receipt_sha256"])
+    volumes = receipt["volumes"]
+    fields(volumes, runtime.ROLES)
+    media = {}
+    for role, item in volumes.items():
+        fields(item, {"filesystem_uuid", "generation"})
+        uuid = item["filesystem_uuid"]
+        require(runtime._uuid(uuid) and uuid not in media.values()
+                and type(item["generation"]) is int and item["generation"] >= 0,
+                "Invalid direct update volume")
+        media[role] = uuid
+    require(scope.digest(media) == package["media_sha256"], "Direct update storage changed")
+
+
 def handover(operation, package, trusted, receipt):
     """Validate independently frozen evidence. Never infer a live grant from a receipt."""
     require(package["environment"] == ENV and package["default"] == "closed", "Invalid package")
@@ -211,14 +295,23 @@ def handover(operation, package, trusted, receipt):
     # Neither a broken model nor a missing backup may prevent an emergency closure.
     if operation == "L1":
         return {**result, "edge": edge.render(parent, agent, "closed", http_dev=http_dev), "authorization": "revoke-and-verify"}
+    direct = direct_mode(release)
+    if direct:
+        result.update(update_mode=DIRECT, restore_database=False, backup_available=False)
     if operation == "L3":
+        if direct:
+            return {**result, "maintenance": True, "preserve": "live-data", "restore": "unavailable"}
         return {**result, "maintenance": True, "preserve": "B1", "restore": "independent-target-only"}
     require(operation in ("deploy", "L2"), "Unknown operation")
     require(receipt["environment"] == ENV and receipt["package_sha256"] == trusted
             and receipt["operation"] == operation, "Mismatched handover")
     stopped(receipt, revision)
-    b0 = receipt["B0"]
-    backup(b0, "B0", package)
+    if direct:
+        direct_evidence(operation, package, receipt)
+    else:
+        require("update_mode" not in receipt, "Wrong update mode")
+        b0 = receipt["B0"]
+        backup(b0, "B0", package)
     require(receipt["all_closed"] is True and receipt["scope_sha256"] == release["scope_sha256"],
             "Unverified access state or baseline")
     old = package["old"]["targets"]
@@ -231,16 +324,17 @@ def handover(operation, package, trusted, receipt):
         require(receipt["old_targets"] == package["old"]["targets"], "Old identity mismatch")
         return {**result, "maintenance": True, "old_targets": receipt["old_targets"],
                 "edge": edge.render(parent, agent, "closed", http_dev=http_dev), "variant": "closed"}
-    b1 = receipt["B1"]
-    backup(b1, "B1", package)
-    require(b1["cutoff"] > b0["cutoff"] and receipt["parent_b0_sha256"] == scope.digest(b0),
-            "B1 must follow its own B0")
-    for role, before in b0["volumes"].items():
-        after = b1["volumes"][role]
-        require(after["filesystem_uuid"] == before["filesystem_uuid"]
-                and after["generation"] >= before["generation"], "Media change or generation regression")
+    if not direct:
+        b1 = receipt["B1"]
+        backup(b1, "B1", package)
+        require(b1["cutoff"] > b0["cutoff"] and receipt["parent_b0_sha256"] == scope.digest(b0),
+                "B1 must follow its own B0")
+        for role, before in b0["volumes"].items():
+            after = b1["volumes"][role]
+            require(after["filesystem_uuid"] == before["filesystem_uuid"]
+                    and after["generation"] >= before["generation"], "Media change or generation regression")
     require(receipt["compatible"] is True and receipt["new_writers_stopped"] is True,
-            "Use L3 for unsafe data")
+            "Keep maintenance for incompatible data or outstanding writers")
     degraded = release["mode"] == "cpu"
     require(not degraded or receipt.get("accept_cpu_degradation") is True, "Cannot assume GPU parity")
     # Legacy Vite points to the shared assistant. Keep it stopped. The rollback
@@ -248,7 +342,7 @@ def handover(operation, package, trusted, receipt):
     require(receipt["rollback_web_sha256"] == digest(release["web_sha256"])
             and receipt["legacy_api_id"] == old[scope.API], "Mismatched legacy endpoint")
     adapter = digest(receipt["legacy_socket_check_sha256"])
-    return {**result, "maintenance": True, "preserve": "B1", "restore_database": False,
+    return {**result, "maintenance": True, "preserve": "live-data" if direct else "B1", "restore_database": False,
             "legacy_start_order": ids[:2], "keep_stopped": old[scope.FRONTEND],
             "cpu_degraded": degraded, "variant": "rollback", "legacy_socket_check_sha256": adapter,
             "edge": edge.render(parent, agent, "rollback", http_dev=http_dev)}

@@ -227,7 +227,7 @@ def patch_rollback(frontend, revision):
     return {name: digest(frontend / name) for name in changes}
 
 
-def verify(output, parent, agent, expected, *, http_dev=False):
+def verify(output, parent, agent, expected, *, http_dev=False, runtime_revision=None):
     """Read only local files and Git objects. Trust the separately supplied manifest digest."""
     validate_origins(parent, agent, http_dev=http_dev)
     if not re.fullmatch(r"[a-fA-F0-9]{64}", expected):
@@ -243,6 +243,12 @@ def verify(output, parent, agent, expected, *, http_dev=False):
         raise ValueError("Manifest SHA-256 mismatch")
     manifest = json.loads(raw)
     revision = source_revision()
+    if runtime_revision is not None:
+        if (not http_dev or not re.fullmatch("[a-f0-9]{40}", runtime_revision)
+                or git("rev-parse", "--verify", "HEAD^").decode().strip() != runtime_revision
+                or git("diff", "--name-only", runtime_revision, revision, "--", *SOURCES, NAV_PATCH)):
+            raise ValueError("Unrelated portal source")
+        revision = runtime_revision
     if (not isinstance(manifest, dict) or set(manifest) != {"candidate", "node", "parent", "agent", "bundles"}
             or manifest["candidate"] != revision or manifest["parent"] != parent or manifest["agent"] != agent
             or not isinstance(manifest["node"], str) or not manifest["node"].startswith("v22.")

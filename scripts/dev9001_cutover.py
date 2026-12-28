@@ -31,15 +31,20 @@ ACTIONS = {
     "resume-old": ("rollback-held", "rollback-live"),
     "drain-rollback": ("rollback-live", "rollback-draining"),
 }
+DIRECT_START_BYTES = 1024**3
 START = {"deploy": (NEW_API, NEW_WORKER, CLOSED), "L2": (scope.API, scope.BATCH, BACK)}
 STOP = {"freeze-old": (scope.FRONTEND, scope.BATCH, scope.API), "freeze-new": (CLOSED, NEW_WORKER, NEW_API)}
 REDRAIN = {"drain-new": ("new-held", "resume-new"), "drain-rollback": ("rollback-held", "resume-old")}
 
 
 def validate(inventory, package):
-    r.fields(inventory, {"scope", "protected", "dev_root", "database_oid", "control_sha256", "ca_sha256",
-                         "package_sha256", "actor", "api_mounts", "candidates", "worker_login"})
     base, ticket = inventory["scope"], package["release"]
+    required = {"scope", "protected", "dev_root", "database_oid", "control_sha256", "ca_sha256",
+                "package_sha256", "actor", "api_mounts", "candidates", "worker_login"}
+    if r.direct_mode(ticket):
+        required.add("candidate_plan_sha256")
+        r.digest(inventory.get("candidate_plan_sha256"))
+    r.fields(inventory, required)
     r.fields(inventory["protected"], {"9000", "9011"})
     r.fields(inventory["candidates"], SERVICES)
     r.fields(base["targets"], OLD)
@@ -86,7 +91,11 @@ def running(rows, *, parking=False, rollback=False):
 
 
 def authorize(approval, action, state, receipt_pin, inventory_pin):
-    r.fields(approval, ("action", "state_sha256", "inventory_sha256", "receipt_sha256", "expires"))
+    keys = {"action", "state_sha256", "inventory_sha256", "receipt_sha256", "expires"}
+    if "update_mode" in state:
+        keys.add("update_mode")
+        require(approval.get("update_mode") == state["update_mode"] == r.DIRECT, "Wrong update mode")
+    r.fields(approval, keys)
     require(action in ACTIONS and approval["action"] == action
             and approval["state_sha256"] == scope.digest(state)
             and approval["inventory_sha256"] == inventory_pin
@@ -114,11 +123,64 @@ def save(path, state):
         os.close(fd)
 
 
+def inspect_services(host, state=None):
+    rows = host.containers()
+    # An exited candidate is absent from the live set but may already have
+    # written to the shared database. Check until the first deployment.
+    if r.direct_mode(host.release) and (state is None or state["phase"] in ("original", "old-draining")
+                                        or (state["phase"] == "old-off" and not state["pending"])):
+        require(all(rows[k]["status"] == "created" and rows[k]["started"] == "0001-01-01T00:00:00Z"
+                    for k in SERVICES), "Candidate has already started")
+    return rows
+
+
 def initial(host, inventory_pin):
-    live = running(host.containers())
+    live = running(inspect_services(host))
     require(live == {k: v["started"] for k, v in host.base["targets"].items()}, "Wrong initial state")
-    return {"inventory_sha256": inventory_pin, "phase": "original", "running": live, "pending": None,
-            "drain": None, "history": []}
+    state = {"inventory_sha256": inventory_pin, "phase": "original", "running": live, "pending": None,
+             "drain": None, "history": []}
+    if r.direct_mode(host.release):
+        state["update_mode"] = r.DIRECT
+    return state
+
+
+def direct_checkpoint(receipt, receipt_pin):
+    require(receipt["operation"] == "deploy" and receipt["update_mode"] == r.DIRECT,
+            "Wrong direct update receipt")
+    return {"receipt_sha256": r.digest(receipt_pin), "observed_us": receipt["observed_us"],
+            "generations": {k: v["generation"] for k, v in receipt["volumes"].items()}}
+
+
+def check_mode(state, ticket, *, closing=False, directory=None):
+    if r.direct_mode(ticket):
+        require(state.get("update_mode") == r.DIRECT and not {"B0", "B1"} & state.keys(),
+                "Expected direct checkpoint")
+        # Never reopen writes from an incomplete journal. Re-draining a live
+        # service and parking it must still be possible after a failed start.
+        if closing:
+            return
+        pending = state["pending"] or {}
+        starting = pending.get("action") == "deploy"
+        before_deploy = state["phase"] == "old-off" and pending.get("action") not in ("deploy", "freeze-new")
+        if state["phase"] in ("original", "old-draining") or before_deploy:
+            require("direct_deploy" not in state, "Unexpected earlier direct update")
+            return
+        prior = state.get("direct_deploy")
+        r.fields(prior, {"receipt_sha256", "observed_us", "generations"})
+        r.fields(prior["generations"], r.runtime.ROLES)
+        require(type(prior["observed_us"]) is int and 0 < prior["observed_us"] <= time.time_ns() // 1000
+                and all(type(g) is int and g >= 0 for g in prior["generations"].values()),
+                "Incomplete direct update checkpoint")
+        pins = ([pending["receipt_sha256"]] if starting else
+                [event["receipt_sha256"] for event in state["history"]
+                 if event.get("action") == "deploy" or event.get("interrupted") == "deploy"])
+        require(pins == [r.digest(prior["receipt_sha256"])], "Direct update receipt changed")
+        if directory is not None:
+            receipt = r.document(directory / "deploy.json", prior["receipt_sha256"])
+            require(prior == direct_checkpoint(receipt, prior["receipt_sha256"]),
+                    "Direct update checkpoint differs from receipt")
+    else:
+        require("update_mode" not in state and "direct_deploy" not in state, "Unexpected direct checkpoint")
 
 
 def owned(status, host, expected, *, idle=True):
@@ -135,18 +197,30 @@ def handover(action, host, state, receipt):
     handoff = r.handover(action, host.package, host.inventory["package_sha256"], receipt)
     require(receipt["actor"] == host.inventory["actor"]
             and scope.digest(receipt["status"]) == state["status_sha256"], "Unrelated drain receipt")
-    kind = "B0" if action == "deploy" else "B1"
-    require(state["frozen_us"] <= receipt[kind]["cutoff"] <= time.time_ns() // 1000, "Wrong backup epoch")
+    if r.direct_mode(host.release):
+        require(receipt["database_oid"] == host.inventory["database_oid"]
+                and state["frozen_us"] <= receipt["observed_us"] <= time.time_ns() // 1000,
+                "Direct update database or freeze changed")
+        if action == "L2":
+            prior = state["direct_deploy"]
+            require(receipt["deploy_receipt_sha256"] == prior["receipt_sha256"]
+                    and receipt["observed_us"] > prior["observed_us"]
+                    and all(row["generation"] >= prior["generations"][role]
+                            for role, row in receipt["volumes"].items()), "Unrelated direct update or older media")
+    else:
+        kind = "B0" if action == "deploy" else "B1"
+        require(state["frozen_us"] <= receipt[kind]["cutoff"] <= time.time_ns() // 1000, "Wrong backup epoch")
+        if action == "L2":
+            require(state["B0"] == scope.digest(receipt["B0"]), "Unrelated B0 or adapter")
     if action == "L2":
-        require(state["B0"] == scope.digest(receipt["B0"])
-                and handoff["legacy_socket_check_sha256"] == scope.digest(host.bridge),
-                "Unrelated B0 or adapter")
+        require(handoff["legacy_socket_check_sha256"] == scope.digest(host.bridge), "Unrelated B0 or adapter")
 
 
-def execute(host, state, action, approval, receipt, receipt_pin, persist):
+def execute(host, state, action, approval, receipt, receipt_pin, persist, *, capacity=None):
+    check_mode(state, host.release, closing=action in REDRAIN or action == "freeze-new")
     before, after = ACTIONS[action]
     # A healthy new API may be parked under its original drain, even if the
-    # portal failed smoke checks. It must still produce B1 before L2.
+    # portal failed smoke checks. L2 still needs a fresh handover.
     pending = (state["pending"] or {}).get("action")
     park = action == "freeze-new" and state["phase"] in ("new-held", "old-off") and (
         pending in ("deploy", "freeze-new") or (pending is None and state["phase"] == "new-held"))
@@ -159,32 +233,46 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
     if action in START:
         handover(action, host, state, receipt)
         if action == "deploy":
-            state["B0"] = scope.digest(receipt["B0"])
+            if r.direct_mode(host.release):
+                state["direct_deploy"] = direct_checkpoint(receipt, receipt_pin)
+            else:
+                state["B0"] = scope.digest(receipt["B0"])
 
     def observe():
-        rows = host.containers()
+        rows = inspect_services(host, state)
         # A failed worker/edge may already have exited. A different start
         # time or a missing API still blocks all recovery operations.
-        if action in REDRAIN:
-            for role in ((CLOSED, NEW_WORKER) if action == "drain-new" else (BACK, scope.BATCH)):
+        if action in REDRAIN or action == "freeze-new":
+            for role in ((BACK, scope.BATCH) if action == "drain-rollback" else (CLOSED, NEW_WORKER)):
                 if rows[role]["status"] == "exited" and role in state["running"]:
                     require(rows[role]["started"] == state["running"][role], "Unrelated exit")
-                    del state["running"][role]
+                    # A deliberate stop is reconciled by its own checkpoint.
+                    if role != state.get("changing", {}).get("role"):
+                        del state["running"][role]
         return running(rows, parking=action in ("drain-new", "freeze-new"),
                        rollback=action == "drain-rollback")
 
     def check():
         require(observe() == state["running"], "Startup generation or service set changed")
-        r.disk.admit(data_bytes=0)
+        if capacity is None:
+            r.disk.admit(data_bytes=0)
+        else:
+            capacity.check()
         check_time(approval)
 
     def change(role, start):
         check()
+        if not start and role not in state["running"]:
+            # A same-generation exit can occur between status() and check().
+            return
         host.fence(state["drain"], closed=action != "freeze-old")
         if role in (scope.BATCH, NEW_WORKER) and start:
             host.worker_stopped()
         state["changing"] = {"role": role, "start": start}
         persist(state)
+        if capacity is not None:
+            capacity.check(remaining_docker_bytes=DIRECT_START_BYTES)
+        check_time(approval)
         host.change(role, start)
         current = observe()
         wanted = dict(state["running"])
@@ -217,6 +305,8 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         persist(state)
     if park and pending == "deploy":
         require(NEW_API in state["running"], "Missing status authority")
+        if r.direct_mode(host.release):
+            state["history"].append({"interrupted": "deploy", "receipt_sha256": state["pending"]["receipt_sha256"]})
     check()
     if interrupted:
         # Resume may have committed before the worker lost its heartbeat.
@@ -240,6 +330,8 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
             require(old == state["opened"], "Write control changed before re-drain")
         state["transaction"] = {"before": old, "after": new}
         persist(state)
+        if capacity is not None:
+            capacity.check(remaining_docker_bytes=DIRECT_START_BYTES)
         check_time(approval)
 
     committed = False
@@ -292,6 +384,9 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
                 if starting:
                     check()
                     host.fence(state["drain"], closed=True)
+                    if capacity is not None:
+                        capacity.check(remaining_docker_bytes=DIRECT_START_BYTES)
+                    check_time(approval)
                     host.bridge_up(start=not state.get("bridge"))
                     state["bridge"] = scope.digest(host.bridge)
                     persist(state)
@@ -305,8 +400,9 @@ def execute(host, state, action, approval, receipt, receipt_pin, persist):
         host.smoke(edge)
         if not committed:
             owned(host.status(api), host, state["drain"])
-            if action == "resume-old":
-                host.rollback_accounts()
+        if action == "resume-old":
+            host.rollback_accounts()
+        if not committed:
             check()
             host.fence(state["drain"], action="resume", closed=True, checkpoint=checkpoint)
         state["drain"] = None
@@ -350,12 +446,25 @@ def main(argv=None):
             state = (json.loads(r.runtime._private(path, 65536), object_pairs_hook=r.unique)
                      if os.path.lexists(path) else initial(host, args.inventory_sha256))
             require(state["inventory_sha256"] == args.inventory_sha256, "Wrong inventory")
+            # Never let a changed credential or missing plan block re-draining
+            # the new site or parking it. Forward transitions require the seal.
+            if r.direct_mode(host.release) and args.apply in (None, "drain-old", "freeze-old", "deploy", "resume-new"):
+                from dev9001_candidates import verify_handoff
+                verify_handoff(root, inv, package, require_created=state["phase"] in ("original", "old-draining"))
+            check_mode(state, package["release"], closing=args.apply in REDRAIN or args.apply == "freeze-new",
+                       directory=root)
             if args.apply:
                 approval = r.document(root / "approval.json", args.approval_sha256)
                 pin = approval["receipt_sha256"]
                 authorize(approval, args.apply, state, pin, args.inventory_sha256)
                 receipt = r.document(root / (args.apply + ".json"), pin) if pin else None
-                execute(host, state, args.apply, approval, receipt, pin, lambda s: save(path, s))
+                params = (host, state, args.apply, approval, receipt, pin, lambda s: save(path, s))
+                # Keep the emergency stop path independent of startup headroom.
+                if r.direct_mode(host.release) and (args.apply in START or args.apply.startswith("resume-")):
+                    with r.disk.monitor_direct(host.release, docker_bytes=DIRECT_START_BYTES) as capacity:
+                        execute(*params, capacity=capacity)
+                else:
+                    execute(*params)
             else:
                 host.preflight(state["phase"] == "original")
                 if state["pending"]:
@@ -363,9 +472,10 @@ def main(argv=None):
                                       "writes_blocked": host.current_drain()["enabled"],
                                       "requires_reconciliation": True}, sort_keys=True))
                     return 1
-                require(running(host.containers()) == state["running"], "State drift")
+                require(running(inspect_services(host, state)) == state["running"], "State drift")
                 host.fence(state["drain"], closed=state["phase"] not in ("original", "old-draining", "old-off"))
             print(json.dumps({"phase": state["phase"], "pending": state["pending"],
+                              "update_mode": state.get("update_mode", "checkpointed"),
                               "state_sha256": scope.digest(state), "applied": args.apply,
                               "legacy_socket_check_sha256": scope.digest(host.bridge)}, sort_keys=True))
         return 0

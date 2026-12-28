@@ -8,6 +8,7 @@ from dataclasses import replace
 from hashlib import sha256
 import os
 from pathlib import Path
+from secrets import token_urlsafe
 import subprocess
 import tempfile
 from time import monotonic, sleep
@@ -16,7 +17,9 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
 
+import direct_roles
 import runtime_db
 from app import dev9001_config, dev9001_runtime
 from app.auth.cutover import apply_identity_cutover
@@ -26,6 +29,8 @@ from app.postgres_migrations import MIGRATIONS_DIR, apply_postgres_migrations
 from app.retrosynthesis_migrations import migrate_retrosynthesis
 
 IMAGE = "postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
+DIRECT_REVISION = "a" * 40
+DIRECT_LAB, DIRECT_CONTROL = direct_roles.plan(DIRECT_REVISION)
 
 
 @contextmanager
@@ -53,6 +58,10 @@ def _recoverable_cluster():
             "--tmpfs", f"/tmp:uid={uid},gid={gid},mode=0700,size=512m",
             "--tmpfs", "/var/lib/postgresql/data:size=1m", "--entrypoint", "sh", IMAGE, "-ec",
             "initdb -D /tmp/pg --locale=C --encoding=UTF8 --auth-host=reject --auth-local=trust >/dev/null; "
+            # Require SCRAM only for the two new fixture logins. Other disposable
+            # clients still use the existing private, socket-only test setup.
+            f"echo 'local nexpoly_dev {DIRECT_LAB},{DIRECT_CONTROL} scram-sha-256' > /tmp/hba; "
+            "cat /tmp/pg/pg_hba.conf >> /tmp/hba; mv /tmp/hba /tmp/pg/pg_hba.conf; "
             "exec postgres -D /tmp/pg -k /pgsocket -c listen_addresses= -c unix_socket_permissions=0700",
         ], text=True).strip()
         try:
@@ -170,6 +179,51 @@ def _scope_guards(conn, owner, control):
                  turn_id, model, protocol, reserved_input, max_output, request_tag, workspace_generation_fingerprint)
                 VALUES (%s,'dev-9001',%s,%s,%s,'session','turn','external','responses',1,1,%s,repeat('d',64))
                 """, (uuid4(), owner, uuid4(), owner, os.urandom(32)))
+
+
+def _verify_direct_roles(conn, dsn):
+    """Exercise the real installer on the same disposable, pre-extension cluster."""
+    identifier, oid = conn.execute("""SELECT system_identifier::text, d.oid
+        FROM pg_control_system(), pg_database d WHERE d.datname=current_database()""").fetchone()
+    target = direct_roles.Target(conn.info.host, identifier, oid, "offline", DIRECT_REVISION)
+    lab_password, control_password = token_urlsafe(40), token_urlsafe(40)
+
+    def install():
+        return direct_roles.install(conn, target=target, lab_password=lab_password.encode(),
+                                    control_password=control_password.encode())
+
+    if direct_roles.inspect(conn, target=target) != "absent":
+        raise AssertionError("Expected fresh direct-update identities")
+    # The failure occurs after both CREATE ROLEs, at effective ACL verification.
+    conn.execute("GRANT SELECT ON auth.sessions TO PUBLIC")
+    with _reject(ValueError):
+        install()
+    conn.execute("REVOKE SELECT ON auth.sessions FROM PUBLIC")
+    if direct_roles.inspect(conn, target=target) != "absent":
+        raise AssertionError("Rejected installation left a partial login")
+    if install() != "verified" or direct_roles.inspect(conn, target=target) != "verified":
+        raise AssertionError("Direct-update login verification failed")
+    with _reject(ValueError):
+        install()
+    with psycopg.connect(dsn(DIRECT_LAB), password=lab_password, autocommit=True, row_factory=dict_row) as lab:
+        if not lab.pgconn.used_password:
+            raise AssertionError("Lab fixture bypassed SCRAM")
+        dev9001_runtime._check_lab(lab)
+        with _reject(psycopg.errors.InsufficientPrivilege):
+            lab.execute("UPDATE governance.deployment_control SET drain_enabled=false WHERE false")
+    with psycopg.connect(dsn(DIRECT_CONTROL), password=control_password, autocommit=True) as operator:
+        if not operator.pgconn.used_password:
+            raise AssertionError("Control fixture bypassed SCRAM")
+        operator.execute("SELECT singleton, available, heartbeat_at FROM polymerization_batch.worker_status")
+        operator.execute("SELECT * FROM governance.deployment_control")
+        operator.execute("""UPDATE governance.deployment_control SET drain_enabled=false, activated_at=NULL,
+            updated_at=now(), activated_by=NULL, reason=NULL, release_sha=NULL WHERE false""")
+        for query in ("SELECT engine FROM polymerization_batch.worker_status",
+                      "UPDATE governance.deployment_control SET control_key=control_key WHERE false",
+                      "SELECT * FROM auth.sessions", "SELECT * FROM lab.sample_measurements"):
+            with _reject(psycopg.errors.InsufficientPrivilege):
+                operator.execute(query)
+    print("PASS direct-update PG16 role rollback, SCRAM, minimum grants and duplicate rejection")
 
 
 def _prepare_control(conn, owners, control):
@@ -436,6 +490,7 @@ def _exercise(dsn, restore_ledger):
         with _reject(ValueError):
             runtime_db.install(other, owners, control)
     with psycopg.connect(dsn(), autocommit=True) as conn:
+        _verify_direct_roles(conn, dsn)
         with _reject(ValueError):
             runtime_db.install(conn, owners, str(uuid4()))
         # Interrupt after all DDL, constraints and bindings, before recording
